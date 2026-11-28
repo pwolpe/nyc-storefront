@@ -47,6 +47,7 @@
 		TREND_OPACITY_EXPR,
 		HOVER_CLEAR_SEGMENTS_PAINT,
 		HOVER_HOT_SEGMENTS_PAINT,
+		hoverBorderColorExpr,
 		spotlightOpacityExpr,
 		prepareStreetGridBasemap,
 		type MapColorMode
@@ -444,6 +445,9 @@
 				mode === 'trend' ? 'visible' : 'none'
 			);
 		}
+		if (map.getLayer('clusters-hover-outline')) {
+			map.setPaintProperty('clusters-hover-outline', 'line-color', hoverBorderColorExpr(mode));
+		}
 		if (activeId) {
 			map.setPaintProperty(
 				'clusters-fill',
@@ -484,19 +488,12 @@
 					0.35
 				]);
 			}
-			map.setPaintProperty('clusters-outline', 'line-color', [
-				'case',
-				['==', ['get', 'id'], activeId],
-				'#111111',
-				'rgba(17, 17, 17, 0.14)'
-			]);
-			map.setPaintProperty('clusters-outline', 'line-width', [
-				'case',
-				['==', ['get', 'id'], activeId],
-				1.5,
-				0.75
-			]);
+			map.setPaintProperty('clusters-outline', 'line-color', 'rgba(17, 17, 17, 0.14)');
+			map.setPaintProperty('clusters-outline', 'line-width', 0.75);
 			map.setFilter('clusters-hover-casing', ['==', ['get', 'id'], activeId]);
+			if (map.getLayer('clusters-hover-outline')) {
+				map.setFilter('clusters-hover-outline', ['==', ['get', 'id'], activeId]);
+			}
 			if (map.getLayer('hover-clear-segments')) {
 				map.setFilter('hover-clear-segments', [
 					'all',
@@ -513,6 +510,9 @@
 			}
 		} else {
 			map.setFilter('clusters-hover-casing', ['==', ['get', 'id'], '__none__']);
+			if (map.getLayer('clusters-hover-outline')) {
+				map.setFilter('clusters-hover-outline', ['==', ['get', 'id'], '__none__']);
+			}
 			if (map.getLayer('hover-clear-segments')) {
 				map.setFilter('hover-clear-segments', ['==', ['get', 'cid'], '__none__']);
 			}
@@ -605,16 +605,14 @@
 				underRoadsId
 			);
 
-			// Crisp white outer hairline behind the graphite border so edges read cleanly over any street
 			map.addLayer(
 				{
-					id: 'clusters-hover-casing',
+					id: 'clusters-outline',
 					type: 'line',
 					source: 'clusters',
-					filter: ['==', ['get', 'id'], '__none__'],
 					paint: {
-						'line-color': 'rgba(255, 255, 255, 0.92)',
-						'line-width': 3.5
+						'line-color': 'rgba(17, 17, 17, 0.24)',
+						'line-width': 0.85
 					}
 				},
 				underLabelsId
@@ -652,14 +650,37 @@
 				underLabelsId
 			);
 
+			// Crisp white halo cleanly separating the heavier hovered frame from interior streets
 			map.addLayer(
 				{
-					id: 'clusters-outline',
+					id: 'clusters-hover-casing',
 					type: 'line',
 					source: 'clusters',
+					filter: ['==', ['get', 'id'], '__none__'],
+					layout: {
+						'line-join': 'round'
+					},
 					paint: {
-						'line-color': 'rgba(17, 17, 17, 0.24)',
-						'line-width': 0.85
+						'line-color': 'rgba(255, 255, 255, 0.94)',
+						'line-width': 5.0
+					}
+				},
+				underLabelsId
+			);
+
+			// Dedicated heavier hovered frame colored to match the cluster's trend/vacancy state
+			map.addLayer(
+				{
+					id: 'clusters-hover-outline',
+					type: 'line',
+					source: 'clusters',
+					filter: ['==', ['get', 'id'], '__none__'],
+					layout: {
+						'line-join': 'round'
+					},
+					paint: {
+						'line-color': hoverBorderColorExpr(colorMode),
+						'line-width': 2.5
 					}
 				},
 				underLabelsId

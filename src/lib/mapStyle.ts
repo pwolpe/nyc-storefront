@@ -64,6 +64,40 @@ export const TREND_OPACITY_EXPR: maplibregl.ExpressionSpecification = [
 	0.46 // >= +4 pts
 ];
 
+export function hoverBorderColorExpr(
+	mode: MapColorMode = 'trend'
+): maplibregl.ExpressionSpecification {
+	if (mode === 'trend') {
+		return [
+			'case',
+			['<=', ['coalesce', ['get', 'yoy_change'], 0], -0.04],
+			'#0b5d3c', // strongly improving
+			['<=', ['coalesce', ['get', 'yoy_change'], 0], -0.015],
+			'#16794b', // improving
+			['>=', ['coalesce', ['get', 'yoy_change'], 0], 0.04],
+			'#8c1420', // sharply worsening
+			['>=', ['coalesce', ['get', 'yoy_change'], 0], 0.015],
+			'#c4281c', // worsening
+			['>=', ['coalesce', ['get', 'vacancy_rate'], 0], 0.16],
+			'#7a1f45', // flat YoY but chronically stuck >= 16%
+			'#111111' // steady / healthy
+		];
+	}
+	return [
+		'step',
+		['coalesce', ['get', 'vacancy_rate'], 0],
+		'#111111', // < 10%
+		0.10,
+		'#d95333', // 10–15%
+		0.15,
+		'#c9361b', // 15–20%
+		0.20,
+		'#a81e18', // 20–28%
+		0.28,
+		'#700d18' // 28%+
+	];
+}
+
 export function spotlightOpacityExpr(
 	activeId: string,
 	mode: MapColorMode = 'vacancy',
