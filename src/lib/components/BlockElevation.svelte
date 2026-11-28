@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { warmBuilding } from '$lib/clientCache';
 	import type {
@@ -88,21 +88,25 @@
 		}, 760);
 	}
 
-	// Reset Time Machine to latest year whenever walking to another block or new years load
+	// Reset Time Machine to latest year ONLY when walking to another block
 	$effect(() => {
 		const _segId = segment.id;
-		const latest = latestAvailYear;
 		void _segId;
-		stopPlayback();
-		if (!tmTouched || selectedYear > latest) {
-			selectedYear = latest;
-		}
+		untrack(() => {
+			stopPlayback();
+			selectedYear = latestAvailYear;
+			tmTouched = false;
+		});
 	});
 
+	// Snap to latestAvailYear when availableYears finishes loading (only if user hasn't scrubbed/played)
 	$effect(() => {
-		const _segId = segment.id;
-		void _segId;
-		tmTouched = false;
+		const latest = latestAvailYear;
+		untrack(() => {
+			if (!tmTouched && !isPlaying && selectedYear !== latest) {
+				selectedYear = latest;
+			}
+		});
 	});
 
 	onMount(() => {
@@ -838,7 +842,7 @@
 					{/each}
 				</div>
 			</div>
-			<div class="tm-stat" class:historical={selectedYear < 2025}>
+			<div class="tm-stat" class:historical={selectedYear < latestAvailYear}>
 				<strong>{selectedYear}</strong>
 				<span>
 					{activeYearTotals.vac}/{activeYearTotals.tot} empty ({activeYearTotals.pct}%)
