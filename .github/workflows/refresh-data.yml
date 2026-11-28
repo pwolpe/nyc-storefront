@@ -1,0 +1,121 @@
+name: Daily Data Freshness Check
+
+on:
+  schedule:
+    # Daily at 14:17 UTC (~9:17 AM EST / 10:17 AM EDT)
+    - cron: '17 14 * * *'
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: 'Force a full data rebuild and PR even if no new quarter/year is detected'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: data-refresh
+  cancel-in-progress: false
+
+jobs:
+  check-and-pr:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BRANCH_NAME: auto/data-refresh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Check if an open refresh PR already exists
+        id: pr_state
+        run: |
+          PR_NUM=$(gh pr list --head "$BRANCH_NAME" --state open --json number --jq '.[0].number // ""')
+          echo "pr_num=$PR_NUM" >> "$GITHUB_OUTPUT"
+          if [ -n "$PR_NUM" ]; then
+            git fetch origin "$BRANCH_NAME"
+            echo "baseline_ref=origin/$BRANCH_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "baseline_ref=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Probe Comptroller & DOF for new data
+        id: check
+        run: |
+          ARGS=""
+          if [ -n "${{ steps.pr_state.outputs.baseline_ref }}" ]; then
+            ARGS="$ARGS --baseline-ref ${{ steps.pr_state.outputs.baseline_ref }}"
+          fi
+          if [ "${{ inputs.force_rebuild }}" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          node scripts/check-fresh-data.mjs $ARGS
+
+      - name: Exit early when already up to date
+        if: steps.check.outputs.has_updates != 'true'
+        run: |
+          echo "No new NYC Comptroller quarter or full DOF year found. Nothing to do."
+
+      - name: Install dependencies
+        if: steps.check.outputs.has_updates == 'true'
+        run: npm ci
+
+      - name: Sync Comptroller quarterly data
+        if: steps.check.outputs.has_updates == 'true'
+        run: node scripts/sync-data.mjs --comptroller-only
+
+      - name: Rebuild DOF clusters & history
+        if: steps.check.outputs.has_updates == 'true'
+        run: |
+          node scripts/fetch-dof-history.mjs
+          node scripts/build-clusters.mjs --from-tmp
+          node scripts/build-tenants-index.mjs
+
+      - name: Verify typecheck & tests
+        if: steps.check.outputs.has_updates == 'true'
+        run: |
+          npm run check
+          npm test
+
+      - name: Generate PR summary
+        if: steps.check.outputs.has_updates == 'true'
+        run: node scripts/pr-summary.mjs > /tmp/pr_body.md
+
+      - name: Push branch and open or update Pull Request
+        if: steps.check.outputs.has_updates == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH_NAME"
+          git add static/data/
+          if git diff --cached --quiet; then
+            echo "No static/data changes to commit."
+            exit 0
+          fi
+          git commit -m "${{ steps.check.outputs.pr_title }}"
+          git push --force origin "$BRANCH_NAME"
+
+          if [ -n "${{ steps.pr_state.outputs.pr_num }}" ]; then
+            gh pr edit "${{ steps.pr_state.outputs.pr_num }}" \
+              --title "${{ steps.check.outputs.pr_title }}" \
+              --body-file /tmp/pr_body.md
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH_NAME" \
+              --title "${{ steps.check.outputs.pr_title }}" \
+              --body-file /tmp/pr_body.md \
+              --assignee "${{ github.repository_owner }}"
+          fi

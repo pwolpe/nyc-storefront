@@ -52,6 +52,7 @@ export interface ClustersFile {
 	syncedAt: string;
 	meta: {
 		source: string;
+		latestDofYear?: number;
 		totalStorefronts: number;
 		vacantStorefronts: number;
 		citywideRate: number;

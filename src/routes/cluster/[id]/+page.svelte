@@ -20,6 +20,11 @@
 
 	const cluster = $derived(data.shard.cluster);
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
+	const dofYear = $derived(
+		data.clustersData.meta.latestDofYear ??
+			data.clustersData.meta.dofHistory?.[data.clustersData.meta.dofHistory.length - 1]?.year ??
+			2025
+	);
 
 	// Find specific anchor buildings driving this cluster's vacancy (so AI explains *what* went dark or came online!)
 	const topVacantBuildings = $derived.by(() => {
@@ -266,7 +271,7 @@
 			<!-- 1. Cluster Summary -->
 			<div class="cluster-head surface">
 				<div class="ch-top">
-					<span class="kicker">{cluster.borough} · Cluster · DOF 2025</span>
+					<span class="kicker">{cluster.borough} · Cluster · DOF {dofYear}</span>
 					<ShareButton
 						compact
 						summary="{cluster.name} ({cluster.borough}): {pct(cluster.vacancy_rate, 1)} storefront vacancy ({cluster.vacant_storefronts}/{cluster.total_storefronts} empty)"
@@ -286,7 +291,7 @@
 				<div class="stat-row">
 					<div
 						class="stat-cell"
-						title="Deduplicated NYC DOF 2025 storefront filings (citywide DOF avg: {pct(cityRate, 1)})"
+						title="Deduplicated NYC DOF {dofYear} storefront filings (citywide DOF avg: {pct(cityRate, 1)})"
 					>
 						<b class="big {rateTone(cluster.vacancy_rate)}">{pct(cluster.vacancy_rate, 1)}</b>
 						<span>DOF Vacancy ({ptsDiff(cluster.vacancy_rate, cityRate)})</span>

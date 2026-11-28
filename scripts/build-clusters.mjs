@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import polygonClipping from 'polygon-clipping';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant } from '../src/lib/dofDedupe.js';
+import { detectDofYears } from './dof-years.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT_DIR = path.join(ROOT, 'static', 'data');
@@ -385,8 +386,7 @@ function computeGridAngleDeg(clusterProps, segs) {
 
 async function loadInputs() {
 	const tractsPath = '/tmp/nyc_tracts_2020.geojson';
-	const p1 = '/tmp/dof_2025_full_p1.json';
-	const p2 = '/tmp/dof_2025_full_p2.json';
+	const metaPath = '/tmp/dof_latest_meta.json';
 	const cscl1 = '/tmp/cscl_streets_p1.json';
 	const cscl2 = '/tmp/cscl_streets_p2.json';
 
@@ -400,27 +400,48 @@ async function loadInputs() {
 		return json;
 	};
 
+	let dofMeta;
+	if (FROM_TMP && fs.existsSync(metaPath)) {
+		dofMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+	} else {
+		dofMeta = await detectDofYears();
+		fs.writeFileSync(metaPath, JSON.stringify(dofMeta, null, 2));
+	}
+	const latestYear = dofMeta.latestYear;
+	const latestFilter = dofMeta.latestFilter;
+	const histYearNums = dofMeta.histYears.map((h) => h.year);
+
+	const p1 = fs.existsSync('/tmp/dof_latest_full_p1.json')
+		? '/tmp/dof_latest_full_p1.json'
+		: `/tmp/dof_${latestYear}_full_p1.json`;
+	const p2 = fs.existsSync('/tmp/dof_latest_full_p2.json')
+		? '/tmp/dof_latest_full_p2.json'
+		: `/tmp/dof_${latestYear}_full_p2.json`;
+
+	const whereLatest = encodeURIComponent(`reporting_year='${latestFilter}' AND latitude IS NOT NULL`);
 	const baseDof =
-		"https://data.cityofnewyork.us/resource/92iy-9c3n.json?$select=latitude,longitude,vacant_on_12_31,filing_due_date,borough_block_lot,bbl,borough,nta,nbhd,property_number,property_street,property_street_address_or,primary_business_activity&$where=reporting_year='2025'+AND+latitude+IS+NOT+NULL&$order=:id&$limit=50000";
+		`https://data.cityofnewyork.us/resource/92iy-9c3n.json?` +
+		`$select=latitude,longitude,vacant_on_12_31,filing_due_date,borough_block_lot,bbl,borough,nta,nbhd,property_number,property_street,property_street_address_or,primary_business_activity` +
+		`&$where=${whereLatest}&$order=:id&$limit=50000`;
 	const baseCscl =
 		"https://data.cityofnewyork.us/resource/inkn-q76z.json?$select=stname_label,full_street_name,the_geom&$where=rw_type='1'+AND+stname_label+IS+NOT+NULL&$order=:id&$limit=50000";
 
 	const [tractsGeo, d1, d2, s1, s2] = await Promise.all([
 		loadOrFetch(tractsPath, 'https://data.cityofnewyork.us/api/geospatial/63ge-mke6?method=export&format=GeoJSON', '2020 Tracts'),
-		loadOrFetch(p1, `${baseDof}&$offset=0`, 'DOF 2025 p1'),
-		loadOrFetch(p2, `${baseDof}&$offset=50000`, 'DOF 2025 p2'),
+		loadOrFetch(p1, `${baseDof}&$offset=0`, `DOF ${latestYear} p1`),
+		loadOrFetch(p2, `${baseDof}&$offset=50000`, `DOF ${latestYear} p2`),
 		loadOrFetch(cscl1, `${baseCscl}&$offset=0`, 'CSCL Streets p1'),
 		loadOrFetch(cscl2, `${baseCscl}&$offset=50000`, 'CSCL Streets p2')
 	]);
 
 	// Deduplicate Feb 15 supplemental filings whenever a BBL also filed its June Annual RPIE
 	const rawRows = [...d1, ...d2];
-	const rows = dedupeDofRows(rawRows, { fixedYear: 2025 });
-	console.log(`DOF 2025 deduplicated: ${rawRows.length.toLocaleString()} raw -> ${rows.length.toLocaleString()} authoritative Dec 31 filings`);
+	const rows = dedupeDofRows(rawRows, { fixedYear: latestYear });
+	console.log(`DOF ${latestYear} deduplicated: ${rawRows.length.toLocaleString()} raw -> ${rows.length.toLocaleString()} authoritative Dec 31 filings`);
 
-	// Optional cached historical DOF years (2021-2024) + Comptroller NTA Q3 2026 quarterly deltas
+	// Optional cached historical DOF years (prior 4 years) + Comptroller NTA quarterly deltas
 	const histYears = {};
-	for (const y of [2021, 2022, 2023, 2024]) {
+	for (const y of histYearNums) {
 		const f = `/tmp/dof_hist_${y}.json`;
 		if (fs.existsSync(f)) {
 			histYears[y] = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -435,7 +456,15 @@ async function loadInputs() {
 		}
 	}
 
-	return { tractsGeo, rows, csclStreets: [...s1, ...s2], histYears, ntaQuarterlyMap };
+	return {
+		tractsGeo,
+		rows,
+		csclStreets: [...s1, ...s2],
+		histYears,
+		histYearNums,
+		latestYear,
+		ntaQuarterlyMap
+	};
 }
 
 function partitionCity(activeTracts, sharedEdgeLen, cityRate, opts) {
@@ -754,7 +783,8 @@ function computeClusterBorders(c, gridAngleDeg, segGrid) {
 }
 
 async function main() {
-	const { tractsGeo, rows, csclStreets, histYears, ntaQuarterlyMap } = await loadInputs();
+	const { tractsGeo, rows, csclStreets, histYears, histYearNums, latestYear, ntaQuarterlyMap } =
+		await loadInputs();
 
 	// 1. Index all 2020 Census Tracts
 	const CELL = 0.006;
@@ -1044,7 +1074,7 @@ async function main() {
 			const rOffY = offX * sinR + offY * cosR;
 			const side = isEastWestStreet ? (rOffY >= 0 ? 'North' : 'South') : rOffX >= 0 ? 'East' : 'West';
 
-			const activity = cleanDofActivity(r.primary_business_activity, 2025, isVac) || (isVac ? 'Vacant' : 'Open');
+			const activity = cleanDofActivity(r.primary_business_activity, latestYear, isVac) || (isVac ? 'Vacant' : 'Open');
 
 			seg.storefronts.push({
 				address: cleanAddress(r),
@@ -1224,8 +1254,9 @@ async function main() {
 		for (const tid of c.tractIds) tractToClusterId.set(tid, cid);
 	});
 
-	// 4.5 Compute 5-year DOF history (2021-2025) per cluster + 2024 baseline per block + Comptroller NTA Q3 2026 overlay
-	const HIST_YEARS = [2021, 2022, 2023, 2024];
+	// 4.5 Compute 5-year DOF history per cluster + prior-year baseline per block + Comptroller NTA overlay
+	const HIST_YEARS = histYearNums;
+	const PREV_YEAR = latestYear - 1;
 	const clusterHist = new Map();
 	for (const c of clusterList) {
 		const byY = {};
@@ -1263,8 +1294,8 @@ async function main() {
 				if (isVac) slot.vacant += 1;
 			}
 
-			// Match 2024 storefronts onto exact 1-block CSCL segments for block-level YoY trend
-			if (y === 2024) {
+			// Match prior-year storefronts onto exact 1-block CSCL segments for block-level YoY trend
+			if (y === PREV_YEAR) {
 				const st = cleanStreet(rawStreet);
 				const [px, py] = toXY(lng, lat);
 				const sx0 = Math.floor(lng / S_CELL);
@@ -1316,7 +1347,7 @@ async function main() {
 		}
 	}
 	dofHistory.push({
-		year: 2025,
+		year: latestYear,
 		total: answeredTotal,
 		vacant: answeredVacant,
 		rate: Math.round(cityRate * 10000) / 10000
@@ -1336,17 +1367,17 @@ async function main() {
 			}
 		}
 		hist.push({
-			year: 2025,
+			year: latestYear,
 			total: c.props.total_storefronts,
 			vacant: c.props.vacant_storefronts,
 			rate: c.props.vacancy_rate
 		});
 		c.props.history = hist;
 
-		const y24 = byY[2024];
+		const yPrev = byY[PREV_YEAR];
 		c.props.yoy_change =
-			y24 && y24.total >= 5
-				? Math.round((c.props.vacancy_rate - y24.vacant / y24.total) * 10000) / 10000
+			yPrev && yPrev.total >= 5
+				? Math.round((c.props.vacancy_rate - yPrev.vacant / yPrev.total) * 10000) / 10000
 				: null;
 
 		// Join storefront-weighted Comptroller NTA Q3 2026 rate & QoQ delta
@@ -1824,10 +1855,12 @@ async function main() {
 	const crossingCount = clusterList.filter((c) => c.props.crossed_nta_count >= 2).length;
 	const avgComp = clusterList.reduce((s, c) => s + c.props.compactness, 0) / Math.max(1, clusterList.length);
 
+	const firstHistYr = HIST_YEARS[0] ?? latestYear - 4;
 	const clustersOut = {
 		syncedAt: new Date().toISOString(),
 		meta: {
-			source: 'NYC DOF 2021–2025 Geocoded Storefronts (92iy-9c3n) + NYC Street Centerlines (inkn-q76z) + PLUTO (64uk-42ks)',
+			source: `NYC DOF ${firstHistYr}–${latestYear} Geocoded Storefronts (92iy-9c3n) + NYC Street Centerlines (inkn-q76z) + PLUTO (64uk-42ks)`,
+			latestDofYear: latestYear,
 			totalStorefronts: answeredTotal,
 			vacantStorefronts: answeredVacant,
 			citywideRate: Math.round(cityRate * 10000) / 10000,

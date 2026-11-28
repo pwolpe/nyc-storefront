@@ -284,6 +284,7 @@ async function fetchBlockTenants(uniqueBbls: string[]): Promise<BlockTenantsResp
 		}
 	}
 
-	const availableYears = [...allYearsSet].filter((y) => y >= 2019 && y <= 2025).sort((a, b) => a - b);
+	const maxYr = new Date().getFullYear() + 1;
+	const availableYears = [...allYearsSet].filter((y) => y >= 2019 && y <= maxYr).sort((a, b) => a - b);
 	return { byBbl, years: availableYears };
 }

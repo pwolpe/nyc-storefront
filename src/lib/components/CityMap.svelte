@@ -23,6 +23,11 @@
 	}
 
 	let { clustersData, comptroller = null }: Props = $props();
+	const dofYear = $derived(
+		clustersData.meta.latestDofYear ??
+			clustersData.meta.dofHistory?.[clustersData.meta.dofHistory.length - 1]?.year ??
+			2025
+	);
 
 	let mapContainer: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
@@ -601,7 +606,7 @@
 		<div class="readout surface-float">
 			<div class="ro-top">
 				<div class="ro-title">
-					<span class="ro-borough">{hovered.borough} · DOF 2025</span>
+					<span class="ro-borough">{hovered.borough} · DOF {dofYear}</span>
 					<strong>{hovered.name}</strong>
 				</div>
 				<div class="ro-rate-col">
@@ -769,7 +774,7 @@
 				</div>
 			{:else}
 				<div class="ro-title">
-					<span class="ro-borough">NYC DOF 2025 · {clustersData.meta.clusterCount} CLUSTERS</span>
+					<span class="ro-borough">NYC DOF {dofYear} · {clustersData.meta.clusterCount} CLUSTERS</span>
 					<strong>Commercial Storefront Vacancy</strong>
 				</div>
 				<div class="ro-meta">
@@ -823,7 +828,7 @@
 				<span class="lg-step"><i style="background:rgba(196,40,28,0.75)"></i>20–28%</span>
 				<span class="lg-step"><i style="background:rgba(140,20,32,0.88)"></i>28%+</span>
 			{:else}
-				<span class="lg-label">2024 → 2025</span>
+				<span class="lg-label">{dofYear - 1} → {dofYear}</span>
 				<span class="lg-step"><i style="background:rgba(14,110,72,0.78)"></i>≤-4 pts</span>
 				<span class="lg-step"><i style="background:rgba(31,138,91,0.45)"></i>Improving</span>
 				<span class="lg-step"><i class="clear"></i>Steady</span>

@@ -470,16 +470,19 @@ async function fetchFreshDossier(
 				priorAddresses: missing.length ? missing : [...new Set(peak.units.map((u) => u.address))]
 			};
 		}
-	} else if (dofHistory.length === 1 && dofHistory[0].year < 2025) {
-		const prior = dofHistory[0];
-		droppedSignal = {
-			priorYear: prior.year,
-			priorCount: prior.total,
-			latestYear: 2025,
-			latestCount: 0,
-			droppedCount: prior.total,
-			priorAddresses: [...new Set(prior.units.map((u) => u.address))]
-		};
+	} else {
+		const expectedLatestDofYr = Math.max(2025, new Date().getFullYear() - 1);
+		if (dofHistory.length === 1 && dofHistory[0].year < expectedLatestDofYr) {
+			const prior = dofHistory[0];
+			droppedSignal = {
+				priorYear: prior.year,
+				priorCount: prior.total,
+				latestYear: expectedLatestDofYr,
+				latestCount: 0,
+				droppedCount: prior.total,
+				priorAddresses: [...new Set(prior.units.map((u) => u.address))]
+			};
+		}
 	}
 
 	let consecutiveVacantYears = 0;

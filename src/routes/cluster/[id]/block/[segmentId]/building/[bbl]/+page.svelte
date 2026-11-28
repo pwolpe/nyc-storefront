@@ -680,9 +680,19 @@
 	const zoningPlain = $derived(explainZoning(dossier?.zoning));
 	const bldgClassPlain = $derived(explainBldgClass(dossier?.bldgClass));
 
-	// Visual 2019–2025 horizontal occupancy timeline + crisp trajectory verdict
+	const latestDofYear = $derived.by(() => {
+		const metaYr =
+			data.clustersData.meta.latestDofYear ??
+			data.clustersData.meta.dofHistory?.[data.clustersData.meta.dofHistory.length - 1]?.year ??
+			2025;
+		const histMax = (dossier?.dofHistory ?? []).reduce((m, h) => Math.max(m, h.year), metaYr);
+		return histMax;
+	});
+
+	// Visual 2019–latest horizontal occupancy timeline + crisp trajectory verdict
 	const timelineYears = $derived.by(() => {
-		const years = [2019, 2020, 2021, 2022, 2023, 2024, 2025];
+		const years: number[] = [];
+		for (let y = 2019; y <= latestDofYear; y++) years.push(y);
 		const map = new Map<number, BuildingDofYear>();
 		for (const y of dossier?.dofHistory ?? []) map.set(y.year, y);
 
@@ -718,9 +728,9 @@
 		Math.max(1, ...timelineYears.map((t) => t.rec?.total ?? 0))
 	);
 
-	// Active year for the interactive strip underneath the 2019–2025 bar chart
+	// Active year for the interactive strip underneath the occupancy bar chart
 	const inspectedYearCell = $derived.by(() => {
-		const targetYr = hoveredYear ?? pinnedYear ?? dossier?.dofHistory[0]?.year ?? 2025;
+		const targetYr = hoveredYear ?? pinnedYear ?? dossier?.dofHistory[0]?.year ?? latestDofYear;
 		return timelineYears.find((c) => c.year === targetYr) ?? timelineYears[timelineYears.length - 1];
 	});
 
@@ -1256,7 +1266,7 @@
 			<section class="timeline-card surface">
 				<div class="tl-head">
 					<div class="tl-title-wrap">
-						<span class="kicker">Storefront Occupancy · 2019–2025</span>
+						<span class="kicker">Storefront Occupancy · 2019–{latestDofYear}</span>
 						{#if buildingTrajectory}
 							<div class="tl-verdict tone-{buildingTrajectory.tone}">
 								<strong>{buildingTrajectory.badge}</strong>
@@ -1274,7 +1284,7 @@
 				<div
 					class="occ-chart"
 					role="group"
-					aria-label="Interactive yearly storefront occupancy chart from 2019 to 2025"
+					aria-label="Interactive yearly storefront occupancy chart from 2019 to {latestDofYear}"
 					onmouseleave={() => (hoveredYear = null)}
 				>
 					{#each timelineYears as cell (cell.year)}

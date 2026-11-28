@@ -20,6 +20,7 @@ import { dedupeDofRows } from '../src/lib/dofDedupe.js';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT_DIR = path.join(ROOT, 'static', 'data');
 const FROM_TMP = process.argv.includes('--from-tmp');
+const COMPTROLLER_ONLY = process.argv.includes('--comptroller-only');
 
 const URLS = {
 	ntaGeoJson:
@@ -310,7 +311,7 @@ async function main() {
 		getJson(URLS.ntaGeoJson, '/tmp/nta_quarterly.geojson'),
 		getJson(URLS.sbNetChange, '/tmp/sb_net_change.json'),
 		getBuffer(URLS.sheetXlsx, '/tmp/comptroller_data.xlsx'),
-		getJson(URLS.dofCorridors, '/tmp/dof_corridors.json')
+		COMPTROLLER_ONLY ? Promise.resolve([]) : getJson(URLS.dofCorridors, '/tmp/dof_corridors.json')
 	]);
 
 	// 1. Join SB net change onto NTA GeoJSON and slim down properties
@@ -371,11 +372,13 @@ async function main() {
 		});
 	}
 
-	const ntaGeoOut = {
-		type: 'FeatureCollection',
-		features: slimFeatures
-	};
-	fs.writeFileSync(path.join(OUT_DIR, 'nyc-ntas.geojson'), JSON.stringify(ntaGeoOut));
+	if (!COMPTROLLER_ONLY) {
+		const ntaGeoOut = {
+			type: 'FeatureCollection',
+			features: slimFeatures
+		};
+		fs.writeFileSync(path.join(OUT_DIR, 'nyc-ntas.geojson'), JSON.stringify(ntaGeoOut));
+	}
 
 	// 2. Parse Comptroller Google Sheet
 	const wb = parseXlsx(xlsxPath);
@@ -450,9 +453,18 @@ async function main() {
 		.sort((a, b) => (a.vacancy_rate_change ?? 0) - (b.vacancy_rate_change ?? 0))
 		.slice(0, 10);
 
+	// Derive sourceUpdated from ArcGIS reporting_date when available
+	let sourceUpdated = new Date().toISOString().slice(0, 10);
+	const rawRepDate = (ntaGeo.features || []).find((f) => f.properties?.reporting_date)?.properties
+		?.reporting_date;
+	if (rawRepDate) {
+		const d = new Date(rawRepDate);
+		if (!Number.isNaN(d.getTime())) sourceUpdated = d.toISOString().slice(0, 10);
+	}
+
 	const summaryOut = {
 		syncedAt: new Date().toISOString(),
-		sourceUpdated: '2026-11-24',
+		sourceUpdated,
 		latestQuarter: latest.quarter,
 		headline: latest,
 		quarters,
@@ -465,6 +477,15 @@ async function main() {
 		}
 	};
 	fs.writeFileSync(path.join(OUT_DIR, 'comptroller-summary.json'), JSON.stringify(summaryOut));
+
+	if (COMPTROLLER_ONLY) {
+		console.log('\n=== COMPTROLLER SUMMARY SYNCED ===');
+		console.log(`Latest Quarter: ${latest.quarter} (sourceUpdated: ${sourceUpdated})`);
+		console.log(
+			`Citywide: ${latest.vacantStorefronts.toLocaleString()} / ${latest.totalStorefronts.toLocaleString()} = ${(latest.vacancyRate * 100).toFixed(2)}%`
+		);
+		return;
+	}
 
 	// 3. Build Corridors ("Walk the Strip") from deduplicated DOF rows
 	const cleanDofRows = dedupeDofRows(dofRows);

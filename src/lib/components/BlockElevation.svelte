@@ -36,7 +36,10 @@
 		clusterId
 	}: Props = $props();
 
-	// ⏳ Block Time Machine (2019–2025 playable scrubber)
+	// ⏳ Block Time Machine (playable scrubber across available DOF years)
+	const latestAvailYear = $derived(
+		availableYears.length > 0 ? Math.max(...availableYears) : 2025
+	);
 	let selectedYear = $state<number>(2025);
 	let isPlaying = $state<boolean>(false);
 	let tmTouched = $state<boolean>(false);
@@ -44,7 +47,7 @@
 
 	const timelineYears = $derived.by(() => {
 		if (availableYears.length >= 2) {
-			return availableYears.includes(2025) ? availableYears : [...availableYears, 2025];
+			return availableYears;
 		}
 		return [] as number[];
 	});
@@ -80,12 +83,20 @@
 		}, 760);
 	}
 
-	// Reset Time Machine to 2025 whenever walking to another block
+	// Reset Time Machine to latest year whenever walking to another block or new years load
+	$effect(() => {
+		const _segId = segment.id;
+		const latest = latestAvailYear;
+		void _segId;
+		stopPlayback();
+		if (!tmTouched || selectedYear > latest) {
+			selectedYear = latest;
+		}
+	});
+
 	$effect(() => {
 		const _segId = segment.id;
 		void _segId;
-		stopPlayback();
-		selectedYear = 2025;
 		tmTouched = false;
 	});
 
@@ -141,7 +152,7 @@
 	}
 
 	function projectLotToYear(lot: BlockLot, year: number): BlockLot {
-		if (year >= 2025) return lot;
+		if (year >= latestAvailYear) return lot;
 		const bbls = new Set<string>();
 		if (lot.bbl) bbls.add(lot.bbl);
 		for (const sf of lot.storefronts) {

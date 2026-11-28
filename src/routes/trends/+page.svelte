@@ -8,6 +8,11 @@
 
 	const comp = $derived(data.comptroller);
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
+	const dofHistory = $derived(data.clustersData.meta.dofHistory ?? []);
+	const latestDofYear = $derived(
+		data.clustersData.meta.latestDofYear ?? dofHistory[dofHistory.length - 1]?.year ?? 2025
+	);
+	const firstDofYear = $derived(dofHistory[0]?.year ?? latestDofYear - 4);
 
 	// Quarter selector for interactive chart hover
 	let hoveredQIdx = $state<number | null>(null);
@@ -905,7 +910,7 @@
 			<div class="section-head">
 				<div>
 					<span class="kicker">
-						NYC DOF Tax Filings · {moversSpan === '1yr' ? '2024 → 2025' : '2021 → 2025'} · {flowScope === 'Citywide' ? '45+ Storefront Clusters' : `${flowScope} Clusters`}
+						NYC DOF Tax Filings · {moversSpan === '1yr' ? `${latestDofYear - 1} → ${latestDofYear}` : `${firstDofYear} → ${latestDofYear}`} · {flowScope === 'Citywide' ? '45+ Storefront Clusters' : `${flowScope} Clusters`}
 					</span>
 					<h2>
 						{flowScope === 'Citywide' ? 'Biggest Cluster Movers' : `Biggest ${flowScope} Movers`}
@@ -1030,7 +1035,7 @@
 		{/if}
 
 		<footer class="trends-footnote">
-			<strong>About the two datasets:</strong> Citywide quarterly trends, openings/closings, and category rates come from the NYC Comptroller's Storefront Vacancy Dashboard ({comp?.latestQuarter ?? '2026 Q3'}, covering {numFmt(latest?.totalStorefronts)} tracked storefronts). Street-cluster and block-level 5-year trends come from NYC Department of Finance Local Law 157 landlord filings (2021–2025, {numFmt(data.clustersData.meta.totalStorefronts)} geocoded storefronts).
+			<strong>About the two datasets:</strong> Citywide quarterly trends, openings/closings, and category rates come from the NYC Comptroller's Storefront Vacancy Dashboard ({comp?.latestQuarter ?? '2026 Q3'}, covering {numFmt(latest?.totalStorefronts)} tracked storefronts). Street-cluster and block-level 5-year trends come from NYC Department of Finance Local Law 157 landlord filings ({firstDofYear}–{latestDofYear}, {numFmt(data.clustersData.meta.totalStorefronts)} geocoded storefronts).
 		</footer>
 	</main>
 </div>

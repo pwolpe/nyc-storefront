@@ -6,6 +6,9 @@
 	let { data }: { data: PageData } = $props();
 	const meta = $derived(data.clustersData.meta);
 	const cityRate = $derived(meta.citywideRate);
+	const dofYear = $derived(
+		meta.latestDofYear ?? meta.dofHistory?.[meta.dofHistory.length - 1]?.year ?? 2025
+	);
 	const hl = $derived(data.comptroller?.headline ?? null);
 </script>
 
@@ -64,7 +67,7 @@
 						</p>
 					</div>
 					<div class="hood-card">
-						<strong>NYC Dept. of Finance · {pct(cityRate, 1)} (2025)</strong>
+						<strong>NYC Dept. of Finance · {pct(cityRate, 1)} ({dofYear})</strong>
 						<p>
 							Annual landlord tax filings covering {numFmt(meta.totalStorefronts)} registered storefronts
 							({numFmt(meta.vacantStorefronts)} empty). It is the only public dataset published building by
@@ -150,7 +153,7 @@
 						<strong>Block-level architecture</strong>
 						<p>
 							Every street elevation is raycast live from NYC MapPLUTO parcel polygons, showing true
-							building widths, heights, corner wraps, and a playable 2019–2025 Time Machine.
+							building widths, heights, corner wraps, and a playable 2019–{dofYear} Time Machine.
 						</p>
 					</div>
 					<div class="hood-card">
@@ -184,7 +187,7 @@
 				<dl class="src-grid">
 					<dt>Storefront Registry</dt>
 					<dd>
-						NYC Dept. of Finance (2019–2025 filings, cleaned of duplicate Feb/June reports and
+						NYC Dept. of Finance (2019–{dofYear} filings, cleaned of duplicate Feb/June reports and
 						scrambled 2023+ activity codes)
 					</dd>
 
