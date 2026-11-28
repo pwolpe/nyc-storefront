@@ -199,6 +199,12 @@
 
 					<dt>Ownership &amp; Tenants</dt>
 					<dd>NYC HPD Registrations, DOHMH, DCWP, Open Restaurants, DOB Permits, OATH, and 311</dd>
+
+					<dt>Post-{dofYear} Filings</dt>
+					<dd>
+						NY State Liquor Authority pending licenses, NYC DOB NOW commercial permits &amp; signs,
+						DOHMH, and DCWP (refreshed daily)
+					</dd>
 				</dl>
 			</div>
 

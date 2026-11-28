@@ -7,6 +7,7 @@
 		BlockNavLinks,
 		BlockNavTarget,
 		BlockTenantInfo,
+		OpeningSignal,
 		SegmentDetail,
 		SegmentSummary,
 		TenantRecord
@@ -18,6 +19,8 @@
 		sideA: BlockLot[];
 		sideB: BlockLot[];
 		tenantsByBbl?: Record<string, BlockTenantInfo>;
+		openingsByBbl?: Record<string, OpeningSignal>;
+		dofYear?: number;
 		availableYears?: number[];
 		plutoLoaded: boolean;
 		loading: boolean;
@@ -30,6 +33,8 @@
 		sideA,
 		sideB,
 		tenantsByBbl = {},
+		openingsByBbl = {},
+		dofYear = 2025,
 		availableYears = [],
 		plutoLoaded,
 		loading,
@@ -305,6 +310,30 @@
 		return t.name;
 	}
 
+	function getLotOpening(lot: BlockLot): OpeningSignal | null {
+		if (selectedYear < latestAvailYear || lot.vacantCount <= 0) return null;
+		const b = (lot.bbl || '').split('.')[0].trim();
+		if (b && openingsByBbl[b]) return openingsByBbl[b];
+		for (const sf of lot.storefronts) {
+			if (!sf.vacant || !sf.bbl) continue;
+			const sb = sf.bbl.split('.')[0].trim();
+			if (sb && openingsByBbl[sb]) return openingsByBbl[sb];
+		}
+		return null;
+	}
+
+	function openingShortTag(sig: OpeningSignal): string {
+		if (sig.sources.includes('SLA')) return 'SLA';
+		if (sig.kind === 'opening') return 'NEW';
+		if (sig.kind === 'sign') return 'SIGN';
+		return 'DOB';
+	}
+
+	const hasAnyFiling = $derived(
+		selectedYear >= latestAvailYear &&
+			[...displaySideA, ...displaySideB].some((l) => getLotOpening(l) !== null)
+	);
+
 	// Citywide 4-way + cross-street spatial navigation (precomputed across ALL 371 clusters at build time
 	// so you can walk seamlessly across cluster borders, stopping only at water, parks, or dead ends!)
 	const spatialNav = $derived.by<BlockNavLinks>(() => {
@@ -414,6 +443,9 @@
 		<div class="elev-legend">
 			<span class="leg"><i class="sw vacant"></i>Vacant</span>
 			<span class="leg"><i class="sw chronic"></i>3+ yr empty</span>
+			{#if hasAnyFiling}
+				<span class="leg"><i class="sw filing"></i>Post-{dofYear} filing</span>
+			{/if}
 			<span class="leg"><i class="sw occupied"></i>Open</span>
 			<span class="leg"><i class="sw mixed"></i>Mixed</span>
 			<span class="leg"><i class="sw residential"></i>Residential</span>
@@ -434,6 +466,7 @@
 	<div class="readout-bar" aria-live="polite">
 		{#if activeLot}
 			{@const ctx = getLotContext(activeLot)}
+			{@const activeOpening = getLotOpening(activeLot)}
 			{@const streak = activeLot.vacantCount > 0 ? vacancyStreakLabel(ctx) : null}
 			<div class="rb-left">
 				<span class="rb-side">{activeLot.sideLabel}</span>
@@ -445,7 +478,14 @@
 			</div>
 
 			<div class="rb-mid">
-				{#if streak}
+				{#if activeOpening}
+					<span
+						class="sf-chip filing"
+						title="{activeOpening.sources.join(' + ')}{activeOpening.date ? ` · ${activeOpening.date}` : ''} — {activeOpening.detail}"
+					>
+						{activeOpening.sources.join('+')}: {activeOpening.label}
+					</span>
+				{:else if streak}
 					<span class="sf-chip vacant">{streak}</span>
 				{/if}
 				{#if ctx.tenants.length > 0}
@@ -524,7 +564,7 @@
 				<div class="street-stage">
 					<!-- TOP SIDEWALK (Side A: North or West) -->
 					<div class="side-banner top">
-						<span>{sideALabel} Side · {segment.streetName}{#if selectedYear < 2025} · {selectedYear}{/if}</span>
+						<span>{sideALabel} Side · {segment.streetName}{#if selectedYear < latestAvailYear} · {selectedYear}{/if}</span>
 						<span>
 							{displaySideA.length} bldgs · {displaySideA.reduce((s, l) => s + l.vacantCount, 0)}/{displaySideA.reduce((s, l) => s + l.vacantCount + l.occupiedCount, 0)} vacant
 						</span>
@@ -539,7 +579,8 @@
 							{@const isOtherCluster = Boolean(lot.clusterId && lot.clusterId !== clusterId)}
 							{@const lotCtx = getLotContext(lot)}
 							{@const topTenant = lotCtx.tenants[0] ?? null}
-							{@const yrStreak = selectedYear < 2025 ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
+							{@const lotOpening = getLotOpening(lot)}
+							{@const yrStreak = selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
 							{@const isChronic = lot.vacantCount > 0 && yrStreak >= 3}
 							{@const flipState = flippedByLotId.get(lot.id) ?? null}
 							<button
@@ -548,11 +589,12 @@
 								class:selected={isSel}
 								class:corner={lot.isCorner}
 								class:narrow={isNarrow}
-								class:chronic={isChronic}
+								class:chronic={isChronic && !lotOpening}
+								class:has-filing={Boolean(lotOpening)}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
-								title="{lot.address}{topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
+								title="{lot.address}{lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
 								onmouseleave={handleLotLeave}
 								onfocus={() => handleLotHover(lot)}
@@ -567,11 +609,17 @@
 										<span class="flip-pill {flipState}" title="{flipState === 'emptied' ? 'Went vacant' : 'Filled'} in {selectedYear}">
 											{flipState === 'emptied' ? '+EMPTY' : 'FILLED'}
 										</span>
+									{:else if lotOpening && widthPct >= 3.6}
+										<span class="filing-badge" title="{lotOpening.sources.join(' + ')}: {lotOpening.label}">
+											{openingShortTag(lotOpening)}
+										</span>
 									{:else if isChronic && widthPct >= 3.8}
 										<span class="age-pill" title="Vacant {yrStreak} years">{yrStreak}y</span>
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
-									{#if topTenant && widthPct >= 5.2}
+									{#if lotOpening && widthPct >= 5.2}
+										<span class="bldg-tenant filing">{lotOpening.label}</span>
+									{:else if topTenant && widthPct >= 5.2}
 										<span class="bldg-tenant" class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
 											{topTenant.name}
 										</span>
@@ -647,7 +695,8 @@
 							{@const isOtherCluster = Boolean(lot.clusterId && lot.clusterId !== clusterId)}
 							{@const lotCtx = getLotContext(lot)}
 							{@const topTenant = lotCtx.tenants[0] ?? null}
-							{@const yrStreak = selectedYear < 2025 ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
+							{@const lotOpening = getLotOpening(lot)}
+							{@const yrStreak = selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
 							{@const isChronic = lot.vacantCount > 0 && yrStreak >= 3}
 							{@const flipState = flippedByLotId.get(lot.id) ?? null}
 							<button
@@ -656,11 +705,12 @@
 								class:selected={isSel}
 								class:corner={lot.isCorner}
 								class:narrow={isNarrow}
-								class:chronic={isChronic}
+								class:chronic={isChronic && !lotOpening}
+								class:has-filing={Boolean(lotOpening)}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
-								title="{lot.address}{topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
+								title="{lot.address}{lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
 								onmouseleave={handleLotLeave}
 								onfocus={() => handleLotHover(lot)}
@@ -690,11 +740,17 @@
 										<span class="flip-pill {flipState}" title="{flipState === 'emptied' ? 'Went vacant' : 'Filled'} in {selectedYear}">
 											{flipState === 'emptied' ? '+EMPTY' : 'FILLED'}
 										</span>
+									{:else if lotOpening && widthPct >= 3.6}
+										<span class="filing-badge" title="{lotOpening.sources.join(' + ')}: {lotOpening.label}">
+											{openingShortTag(lotOpening)}
+										</span>
 									{:else if isChronic && widthPct >= 3.8}
 										<span class="age-pill" title="Vacant {yrStreak} years">{yrStreak}y</span>
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
-									{#if topTenant && widthPct >= 5.2}
+									{#if lotOpening && widthPct >= 5.2}
+										<span class="bldg-tenant filing">{lotOpening.label}</span>
+									{:else if topTenant && widthPct >= 5.2}
 										<span class="bldg-tenant" class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
 											{topTenant.name}
 										</span>
@@ -711,7 +767,7 @@
 
 					<!-- BOTTOM SIDEWALK (Side B: South or East) -->
 					<div class="side-banner bottom">
-						<span>{sideBLabel} Side · {segment.streetName}{#if selectedYear < 2025} · {selectedYear}{/if}</span>
+						<span>{sideBLabel} Side · {segment.streetName}{#if selectedYear < latestAvailYear} · {selectedYear}{/if}</span>
 						<span>
 							{displaySideB.length} bldgs · {displaySideB.reduce((s, l) => s + l.vacantCount, 0)}/{displaySideB.reduce((s, l) => s + l.vacantCount + l.occupiedCount, 0)} vacant
 						</span>
@@ -1022,6 +1078,16 @@
 		background: #6b0f1a;
 	}
 
+	.sw.filing {
+		background: repeating-linear-gradient(
+			-45deg,
+			#b4690e 0px,
+			#b4690e 2px,
+			#f2c572 2px,
+			#f2c572 4px
+		);
+	}
+
 	.sw.occupied {
 		background: var(--green);
 	}
@@ -1160,6 +1226,16 @@
 	.sf-chip.vacant {
 		background: var(--red-bg);
 		color: var(--red);
+	}
+
+	.sf-chip.filing {
+		background: #fdf6e7;
+		border: 1px solid #e7c27d;
+		color: #7c4a03;
+		font-weight: 600;
+		max-width: 240px;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.tenant-chip {
@@ -1489,6 +1565,11 @@
 		color: var(--muted);
 	}
 
+	.bldg-tenant.filing {
+		color: #7c4a03;
+		font-weight: 600;
+	}
+
 	.ground-floor {
 		flex: none;
 		height: 10px;
@@ -1526,6 +1607,37 @@
 
 	.lot-bldg.chronic {
 		border-color: rgba(122, 17, 29, 0.55);
+	}
+
+	.lot-bldg.has-filing {
+		background: #fffcf5;
+		border-color: #d9a756;
+	}
+
+	.lot-bldg.has-filing .gf-vac {
+		background: repeating-linear-gradient(
+			-45deg,
+			#b4690e 0px,
+			#b4690e 2.5px,
+			#f0c06d 2.5px,
+			#f0c06d 5px
+		);
+	}
+
+	.filing-badge {
+		position: absolute;
+		top: 3px;
+		right: 3px;
+		font-family: var(--font-mono);
+		font-size: 7px;
+		font-weight: 700;
+		letter-spacing: 0.03em;
+		line-height: 1;
+		padding: 1.5px 3.5px;
+		border-radius: 2.5px;
+		background: #9a5708;
+		color: #ffffff;
+		pointer-events: none;
 	}
 
 	.age-pill {

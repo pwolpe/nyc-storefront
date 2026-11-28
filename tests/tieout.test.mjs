@@ -72,4 +72,16 @@ describe('Gates Down NYC — 3-Level City → Straightened Cluster Grid → IRL 
 			assert.ok(stat.size > 5_000 && stat.size < 150_000, `${file} unexpected size: ${stat.size}`);
 		}
 	});
+
+	it('ships a valid citywide post-DOF openings index', () => {
+		const openings = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'nyc-openings-index.json'), 'utf8'));
+		const entries = Object.entries(openings.byBbl || {});
+		assert.equal(openings.count, entries.length, 'count should match byBbl keys');
+		assert.ok(entries.length >= 100, `Expected >= 100 verified post-DOF filings, got ${entries.length}`);
+		for (const [bbl, rec] of entries.slice(0, 50)) {
+			assert.match(bbl, /^[1-5]\d{9}$/);
+			assert.ok(typeof rec.label === 'string' && rec.label.length > 0);
+			assert.ok(Array.isArray(rec.sources) && rec.sources.length > 0);
+		}
+	});
 });

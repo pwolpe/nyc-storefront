@@ -12,6 +12,21 @@
 	const cluster = $derived(data.shard.cluster);
 	const seg = $derived(data.segment);
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
+	const dofYear = $derived(
+		data.clustersData.meta.latestDofYear ??
+			data.clustersData.meta.dofHistory?.[data.clustersData.meta.dofHistory.length - 1]?.year ??
+			2025
+	);
+	const openingsByBbl = $derived(data.openings?.byBbl ?? {});
+	const blockFilingCount = $derived.by(() => {
+		const seen = new Set<string>();
+		for (const sf of seg.storefronts) {
+			if (!sf.vacant || !sf.bbl) continue;
+			const b = sf.bbl.split('.')[0].trim();
+			if (openingsByBbl[b]) seen.add(b);
+		}
+		return seen.size;
+	});
 	const lotsData = $derived(data.lotsData);
 
 	let tenantsByBbl = $state<Record<string, BlockTenantInfo>>({});
@@ -228,6 +243,14 @@
 					{#if seg.isDividing}
 						<span class="div-tag">Border street</span>
 					{/if}
+					{#if blockFilingCount > 0}
+						<span
+							class="filing-pill"
+							title="{blockFilingCount} vacant storefront{blockFilingCount === 1 ? '' : 's'} on this block {blockFilingCount === 1 ? 'has' : 'have'} verified post-{dofYear} commercial filings (DOB, NY SLA, DOHMH, or DCWP)"
+						>
+							{blockFilingCount} post-{dofYear} {blockFilingCount === 1 ? 'filing' : 'filings'}
+						</span>
+					{/if}
 				</div>
 				<div class="hero-sub">
 					<a href="/cluster/{cluster.id}" class="back-link">← {cluster.name}</a>
@@ -262,6 +285,8 @@
 			sideA={activeSideA}
 			sideB={activeSideB}
 			{tenantsByBbl}
+			{openingsByBbl}
+			{dofYear}
 			{availableYears}
 			{plutoLoaded}
 			loading={loadingLots}
@@ -362,6 +387,17 @@
 	.delta-pill.worse {
 		background: var(--red-bg);
 		color: var(--red);
+	}
+
+	.filing-pill {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		padding: 3px 8px;
+		border-radius: 5px;
+		background: var(--amber-bg);
+		border: 1px solid #ecc994;
+		color: #7c4a03;
 	}
 
 	.delta-pill.better {

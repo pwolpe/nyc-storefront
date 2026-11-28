@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { PersistentCache } from '$lib/server/cache';
+import { lookupOpeningSignal } from '$lib/server/openingsIndex';
 import {
 	callOpenRouter,
 	getDefaultModel,
@@ -144,6 +145,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		}
 	}
 
+	const postDofFiling = lookupOpeningSignal(bbl);
 	const compactFacts = {
 		address: payload.address,
 		borough: payload.borough,
@@ -153,6 +155,15 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		owner: payload.isCondo ? 'Condo association' : payload.ownerName,
 		consecutiveVacantYears: payload.consecutiveVacantYears,
 		blockContext: payload.blockContext,
+		postDofFiling: postDofFiling
+			? {
+					label: postDofFiling.label,
+					detail: postDofFiling.detail,
+					sources: postDofFiling.sources,
+					date: postDofFiling.date,
+					raw: postDofFiling.raw
+				}
+			: null,
 		dofYears: (payload.dofYears || []).slice(0, 7),
 		tenants: (payload.tenants || []).slice(0, 6),
 		permits: (payload.permits || []).slice(0, 4),

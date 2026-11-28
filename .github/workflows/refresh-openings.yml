@@ -1,0 +1,62 @@
+name: Daily Post-DOF Filings Sync
+
+on:
+  schedule:
+    # Daily at 13:47 UTC (~8:47 AM EST / 9:47 AM EDT)
+    - cron: '47 13 * * *'
+  workflow_dispatch:
+    inputs:
+      reclassify_all:
+        description: 'Re-run LLM classification across all candidate buildings'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: openings-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-openings:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Refresh post-DOF commercial filings index
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ "${{ inputs.reclassify_all }}" = "true" ]; then
+            node scripts/build-openings-index.mjs --reclassify-all
+          else
+            node scripts/build-openings-index.mjs
+          fi
+
+      - name: Run guardrail tests
+        run: npm test
+
+      - name: Commit and push if filings changed
+        run: |
+          if git diff --quiet -- static/data/nyc-openings-index.json; then
+            echo "No new post-DOF commercial filings today. Skipping commit."
+            exit 0
+          fi
+          COUNT=$(node -e "const j=JSON.parse(require('fs').readFileSync('static/data/nyc-openings-index.json','utf8')); console.log(j.count);")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add static/data/nyc-openings-index.json
+          git commit -m "Daily filings sync: ${COUNT} post-DOF commercial signals"
+          git push origin main

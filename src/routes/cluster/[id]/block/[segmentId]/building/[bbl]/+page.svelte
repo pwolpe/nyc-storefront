@@ -689,6 +689,12 @@
 		return histMax;
 	});
 
+	const openingSignal = $derived.by(() => {
+		const bbl = (dossier?.bbl || '').split('.')[0].trim();
+		if (!bbl) return null;
+		return data.openings?.byBbl?.[bbl] ?? null;
+	});
+
 	// Visual 2019–latest horizontal occupancy timeline + crisp trajectory verdict
 	const timelineYears = $derived.by(() => {
 		const years: number[] = [];
@@ -1198,6 +1204,40 @@
 						<div class="block-context tone-{blockShareNote.tone}">
 							<span class="bc-dot"></span>
 							<span>{blockShareNote.text}</span>
+						</div>
+					{/if}
+
+					<!-- Verified Post-DOF Commercial Filing Activity (NY SLA / DOB / DOHMH / DCWP) -->
+					{#if openingSignal}
+						<div class="filing-callout">
+							<div class="fc-head">
+								<span class="fc-tag">
+									POST-{data.openings?.dofYear ?? latestDofYear} FILING · {openingSignal.sources.join(' + ')}
+								</span>
+								{#if openingSignal.date}
+									<span class="fc-date">{openingSignal.date}</span>
+								{/if}
+							</div>
+							<div class="fc-body">
+								<strong>{openingSignal.label}</strong>
+								{#if openingSignal.detail}
+									<span class="fc-sep">—</span>
+									<span>{openingSignal.detail}</span>
+								{/if}
+							</div>
+							{#if openingSignal.raw && openingSignal.raw.length > 0}
+								<details class="fc-raw">
+									<summary>View city record ({openingSignal.raw.length})</summary>
+									<ul>
+										{#each openingSignal.raw as r}
+											<li>
+												<code>{r.src}{r.date ? ` · ${r.date}` : ''}</code>
+												<span>{r.text}</span>
+											</li>
+										{/each}
+									</ul>
+								</details>
+							{/if}
 						</div>
 					{/if}
 
@@ -2356,6 +2396,100 @@
 	.cite-pill:hover {
 		border-color: var(--ink);
 		color: var(--ink);
+	}
+
+	.filing-callout {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 9px 12px;
+		background: #fdf8ee;
+		border: 1px solid #ead2a4;
+		border-left: 3px solid #b4690e;
+		border-radius: var(--radius-sm);
+		font-size: 12.5px;
+		color: var(--ink);
+	}
+
+	.fc-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.fc-tag {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		color: #8a4f06;
+	}
+
+	.fc-date {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
+	}
+
+	.fc-body {
+		line-height: 1.45;
+		color: var(--ink-soft);
+	}
+
+	.fc-body strong {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.fc-sep {
+		margin: 0 5px;
+		color: var(--muted-light);
+	}
+
+	.fc-raw {
+		margin-top: 2px;
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.fc-raw summary {
+		cursor: pointer;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
+		user-select: none;
+	}
+
+	.fc-raw summary:hover {
+		color: var(--ink);
+	}
+
+	.fc-raw ul {
+		margin: 5px 0 0;
+		padding: 0;
+		list-style: none;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.fc-raw li {
+		display: flex;
+		align-items: baseline;
+		gap: 6px;
+		line-height: 1.4;
+		font-size: 11px;
+	}
+
+	.fc-raw code {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		color: #8a4f06;
+		background: #f5ebd4;
+		padding: 1px 5px;
+		border-radius: 3px;
 	}
 
 	.dropped-alert {

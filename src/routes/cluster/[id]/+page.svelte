@@ -12,7 +12,7 @@
 	let highlightedStreetSlug = $state<string | null>(null);
 	let highlightedSegId = $state<string | null>(null);
 	let highlightedNeighborId = $state<string | null>(null);
-	let blockListTab = $state<'hot' | 'worsening' | 'improving'>('hot');
+	let blockListTab = $state<'hot' | 'worsening' | 'improving' | 'filings'>('hot');
 	let aiTakeaway = $state('');
 	let aiTakeawayCites = $state<Array<{ title: string; url: string }>>([]);
 	let aiTakeawayId = $state('');
@@ -215,12 +215,53 @@
 			.slice(0, 5)
 	);
 
+	const openingsByBbl = $derived(data.openings?.byBbl ?? {});
+	const filingBySegId = $derived.by(() => {
+		const map = new Map<string, { count: number; topLabel: string; topSources: string }>();
+		for (const seg of data.shard.segments) {
+			const det = data.shard.segmentDetails[seg.id];
+			if (!det) continue;
+			const seenBbls = new Set<string>();
+			let topLabel = '';
+			let topSources = '';
+			for (const sf of det.storefronts) {
+				if (!sf.vacant || !sf.bbl) continue;
+				const b = sf.bbl.split('.')[0].trim();
+				if (seenBbls.has(b)) continue;
+				const sig = openingsByBbl[b];
+				if (!sig) continue;
+				seenBbls.add(b);
+				if (!topLabel) {
+					topLabel = sig.label;
+					topSources = sig.sources.join('+');
+				}
+			}
+			if (seenBbls.size > 0) {
+				map.set(seg.id, { count: seenBbls.size, topLabel, topSources });
+			}
+		}
+		return map;
+	});
+
+	const filingBlocks = $derived.by(() =>
+		[...data.shard.segments]
+			.filter((s) => filingBySegId.has(s.id))
+			.sort(
+				(a, b) =>
+					(filingBySegId.get(b.id)?.count ?? 0) - (filingBySegId.get(a.id)?.count ?? 0) ||
+					b.vacant - a.vacant
+			)
+			.slice(0, 8)
+	);
+
 	const visibleBlocks = $derived(
-		blockListTab === 'worsening'
-			? worseningBlocks
-			: blockListTab === 'improving'
-				? improvingBlocks
-				: hardestHitBlocks
+		blockListTab === 'filings'
+			? filingBlocks
+			: blockListTab === 'worsening'
+				? worseningBlocks
+				: blockListTab === 'improving'
+					? improvingBlocks
+					: hardestHitBlocks
 	);
 
 	function segColor(r: number): string {
@@ -436,11 +477,24 @@
 							>
 								Improving
 							</button>
+							{#if filingBlocks.length > 0}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={blockListTab === 'filings'}
+									class:active={blockListTab === 'filings'}
+									onclick={() => (blockListTab = 'filings')}
+									title="Blocks with DOF-vacant buildings that have post-{dofYear} DOB, NY SLA, DOHMH, or DCWP filings"
+								>
+									Filings ({filingBlocks.length})
+								</button>
+							{/if}
 						</div>
 					</div>
 					{#if visibleBlocks.length > 0}
 						<div class="hb-list">
 							{#each visibleBlocks as s (s.id)}
+								{@const fInfo = filingBySegId.get(s.id)}
 								<a
 									href="/cluster/{cluster.id}/block/{s.id}"
 									class="hb-row"
@@ -456,18 +510,29 @@
 								>
 									<span
 										class="hb-dot"
-										style="background:{blockListTab === 'improving'
-											? '#0e6e48'
-											: blockListTab === 'worsening'
-												? '#c4281c'
-												: segColor(s.rate)}"
+										style="background:{blockListTab === 'filings'
+											? '#b4690e'
+											: blockListTab === 'improving'
+												? '#0e6e48'
+												: blockListTab === 'worsening'
+													? '#c4281c'
+													: segColor(s.rate)}"
 									></span>
 									<div class="hb-copy">
 										<strong>{s.streetName}</strong>
-										<span>{s.between}</span>
+										<span>
+											{#if blockListTab === 'filings' && fInfo}
+												{s.between} · {fInfo.topLabel}
+											{:else}
+												{s.between}
+											{/if}
+										</span>
 									</div>
 									<div class="hb-stat">
-										{#if blockListTab === 'hot'}
+										{#if blockListTab === 'filings' && fInfo}
+											<b class="filing-stat">{fInfo.count} {fInfo.count === 1 ? 'filing' : 'filings'}</b>
+											<small>{fInfo.topSources}</small>
+										{:else if blockListTab === 'hot'}
 											<b>{pct(s.rate, 0)}</b>
 											<small>
 												{s.vacant}/{s.total}
@@ -491,7 +556,7 @@
 						</div>
 					{:else}
 						<p class="hb-empty">
-							No blocks in this cluster {blockListTab === 'worsening' ? 'worsened' : 'improved'} meaningfully between 2024 and 2025.
+							No blocks in this cluster {blockListTab === 'worsening' ? 'worsened' : 'improved'} meaningfully between {dofYear - 1} and {dofYear}.
 						</p>
 					{/if}
 				</section>
@@ -836,6 +901,10 @@
 
 	.net-val.worse {
 		color: var(--red);
+	}
+
+	.hb-stat b.filing-stat {
+		color: #8a4f06;
 	}
 
 	.net-sub {

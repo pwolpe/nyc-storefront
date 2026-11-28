@@ -48,6 +48,31 @@ export interface ClusterProps {
 	bbox: [number, number, number, number];
 }
 
+export interface OpeningRawFiling {
+	src: 'SLA' | 'DOB' | 'DOHMH' | 'DCWP';
+	date: string;
+	text: string;
+}
+
+export interface OpeningSignal {
+	label: string;
+	detail: string;
+	kind: 'opening' | 'license' | 'sign' | 'buildout';
+	sources: Array<'SLA' | 'DOB' | 'DOHMH' | 'DCWP'>;
+	date: string;
+	raw: OpeningRawFiling[];
+	sig?: string;
+}
+
+export interface OpeningsIndexFile {
+	generatedAt: string;
+	dofYear: number;
+	sinceDate: string;
+	count: number;
+	byBbl: Record<string, OpeningSignal>;
+	rejected?: Record<string, string>;
+}
+
 export interface ClustersFile {
 	syncedAt: string;
 	meta: {
