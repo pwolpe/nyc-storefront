@@ -904,55 +904,6 @@
 			detail: `Consistently open (${first.year}–${latest.year})`
 		};
 	});
-
-	// Key milestones for the timeline ribbon (tenants, latest permit, dropped signal, recurring OATH)
-	const milestones = $derived.by(() => {
-		if (!dossier) return [];
-		const list: Array<{
-			tag: string;
-			label: string;
-			meta: string;
-			tone: 'ink' | 'red' | 'green' | 'amber';
-			href?: string;
-		}> = [];
-
-		for (const t of dossier.tenants.slice(0, 3)) {
-			const span =
-				t.firstDate && t.lastDate && t.firstDate.slice(0, 4) !== t.lastDate.slice(0, 4)
-					? `${t.firstDate.slice(0, 4)}–${t.lastDate.slice(0, 4)}`
-					: t.lastDate
-						? t.lastDate.slice(0, 7)
-						: t.source;
-			list.push({
-				tag: explainSourceTag(t.source),
-				label: t.name,
-				meta: `${t.category} · ${span}`,
-				tone: t.status === 'former' ? 'amber' : 'ink',
-				href: googleMapsPlaceUrl(t.name)
-			});
-		}
-
-		if (notableEnforcement) {
-			list.push({
-				tag: 'City Ticket',
-				label: notableEnforcement.name,
-				meta: `${notableEnforcement.count} notices · ${formatMonthYear(notableEnforcement.latestDate)}`,
-				tone: 'red'
-			});
-		}
-
-		if (dossier.permits[0]) {
-			const p = dossier.permits[0];
-			list.push({
-				tag: 'Permit',
-				label: explainPermitType(p.jobType, p.workType),
-				meta: `${p.date ? formatMonthYear(p.date) : 'Issued'} · ${p.status}`,
-				tone: 'green'
-			});
-		}
-
-		return list;
-	});
 </script>
 
 <svelte:head>
@@ -1058,11 +1009,6 @@
 						{#if currentStatus}
 							<span class="status-pill tone-{currentStatus.tone}">{currentStatus.label}</span>
 						{/if}
-						{#if buildingTrajectory}
-							<span class="traj-pill tone-{buildingTrajectory.tone}" title={buildingTrajectory.detail}>
-								{buildingTrajectory.badge}
-							</span>
-						{/if}
 					</div>
 
 					<div class="sub-meta">
@@ -1087,9 +1033,13 @@
 								<span class="xr-caret">{xrayOpen ? '▴' : '▾'}</span>
 							</button>
 						{/if}
-						<span class="sep">·</span>
-						<span class="mono" title="NYC Borough-Block-Lot tax parcel ID">Tax Lot {dossier.bbl}</span>
 					</div>
+					{#if blockShareNote}
+						<p class="block-context-note tone-{blockShareNote.tone}">
+							<span class="bc-dot" aria-hidden="true"></span>
+							<span>{blockShareNote.text}</span>
+						</p>
+					{/if}
 
 					{#if xrayOpen && xray}
 						<div class="xray-drawer" role="region" aria-label="Landlord portfolio X-Ray">
@@ -1153,8 +1103,35 @@
 						</div>
 					{/if}
 
-					<!-- Auto-synthesized Building Story + Unified Web-Grounded AI Field Note -->
+					<!-- Unified Current Status & Field Note Card (merges Post-DOF Filing + AI Field Note into one calm briefing) -->
 					<div class="story-box" class:ai-upgraded={Boolean(aiFieldNote)} class:ai-loading={aiFieldLoading && aiConfigured && !aiFieldNote}>
+						{#if openingSignal}
+							<details class="filing-line">
+								<summary class="fl-summary">
+									<span class="fl-dot" aria-hidden="true"></span>
+									<span class="fl-src">
+										{openingSignal.sources.join('+')}{openingSignal.date ? ` ${openingSignal.date.slice(0, 7)}` : ''}
+									</span>
+									<span class="fl-text">
+										<strong>{openingSignal.label}</strong>{#if openingSignal.detail} · {openingSignal.detail}{/if}
+									</span>
+									{#if openingSignal.raw && openingSignal.raw.length > 0}
+										<span class="fl-toggle">Record</span>
+									{/if}
+								</summary>
+								{#if openingSignal.raw && openingSignal.raw.length > 0}
+									<ul class="fl-raw">
+										{#each openingSignal.raw as r}
+											<li>
+												<code>{r.src}{r.date ? ` · ${r.date}` : ''}</code>
+												<span>{r.text}</span>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</details>
+						{/if}
+
 						{#if aiFieldNote}
 							<div class="fn-head">
 								<span class="fn-kicker">
@@ -1198,48 +1175,6 @@
 							{/each}
 						{/if}
 					</div>
-
-					<!-- 1-Line Share of the Block Context Callout -->
-					{#if blockShareNote}
-						<div class="block-context tone-{blockShareNote.tone}">
-							<span class="bc-dot"></span>
-							<span>{blockShareNote.text}</span>
-						</div>
-					{/if}
-
-					<!-- Verified Post-DOF Commercial Filing Activity (NY SLA / DOB / DOHMH / DCWP) -->
-					{#if openingSignal}
-						<div class="filing-callout">
-							<div class="fc-head">
-								<span class="fc-tag">
-									POST-{data.openings?.dofYear ?? latestDofYear} FILING · {openingSignal.sources.join(' + ')}
-								</span>
-								{#if openingSignal.date}
-									<span class="fc-date">{openingSignal.date}</span>
-								{/if}
-							</div>
-							<div class="fc-body">
-								<strong>{openingSignal.label}</strong>
-								{#if openingSignal.detail}
-									<span class="fc-sep">—</span>
-									<span>{openingSignal.detail}</span>
-								{/if}
-							</div>
-							{#if openingSignal.raw && openingSignal.raw.length > 0}
-								<details class="fc-raw">
-									<summary>View city record ({openingSignal.raw.length})</summary>
-									<ul>
-										{#each openingSignal.raw as r}
-											<li>
-												<code>{r.src}{r.date ? ` · ${r.date}` : ''}</code>
-												<span>{r.text}</span>
-											</li>
-										{/each}
-									</ul>
-								</details>
-							{/if}
-						</div>
-					{/if}
 
 					<!-- Automated Discrepancy Alert (when storefront units vanished between filings) -->
 					{#if dossier.droppedSignal}
@@ -1294,6 +1229,7 @@
 						{/if}
 						<a href={cityRecordUrl} target="_blank" rel="noopener noreferrer">City Record ↗</a>
 						<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">NYC DOB Profile ↗</a>
+						<span class="ext-bbl" title="NYC Borough-Block-Lot tax parcel ID">BBL {dossier.bbl}</span>
 					</div>
 				</div>
 
@@ -1570,32 +1506,6 @@
 								</div>
 							</div>
 						{/if}
-					</div>
-				{/if}
-
-				{#if milestones.length > 0}
-					<div class="milestone-row">
-						{#each milestones as m}
-							{#if m.href}
-								<a
-									href={m.href}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="ms-pill ms-link tone-{m.tone}"
-									title="View {m.label} on Google Maps"
-								>
-									<span class="mp-tag">{m.tag}</span>
-									<strong>{m.label} <span class="biz-ext">↗</span></strong>
-									<span class="mp-meta">{m.meta}</span>
-								</a>
-							{:else}
-								<div class="ms-pill tone-{m.tone}">
-									<span class="mp-tag">{m.tag}</span>
-									<strong>{m.label}</strong>
-									<span class="mp-meta">{m.meta}</span>
-								</div>
-							{/if}
-						{/each}
 					</div>
 				{/if}
 			</section>
@@ -1929,36 +1839,33 @@
 		background: var(--amber);
 	}
 
-	.block-context {
+	.block-context-note {
+		margin: -2px 0 2px;
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 7px 11px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--rule);
-		background: var(--panel);
+		gap: 7px;
 		font-size: 12px;
-		color: var(--ink-soft);
+		color: var(--muted);
 		line-height: 1.35;
 	}
 
 	.bc-dot {
-		width: 7px;
-		height: 7px;
+		width: 6px;
+		height: 6px;
 		border-radius: 50%;
 		flex: none;
 		background: var(--muted);
 	}
 
-	.block-context.tone-better .bc-dot {
+	.block-context-note.tone-better .bc-dot {
 		background: var(--green);
 	}
 
-	.block-context.tone-worse .bc-dot {
+	.block-context-note.tone-worse .bc-dot {
 		background: var(--red);
 	}
 
-	.block-context.tone-mixed .bc-dot {
+	.block-context-note.tone-mixed .bc-dot {
 		background: var(--amber);
 	}
 
@@ -2398,96 +2305,95 @@
 		color: var(--ink);
 	}
 
-	.filing-callout {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		padding: 9px 12px;
-		background: #fdf8ee;
-		border: 1px solid #ead2a4;
-		border-left: 3px solid #b4690e;
-		border-radius: var(--radius-sm);
-		font-size: 12.5px;
-		color: var(--ink);
-	}
-
-	.fc-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-	}
-
-	.fc-tag {
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		font-weight: 700;
-		letter-spacing: 0.06em;
-		color: #8a4f06;
-	}
-
-	.fc-date {
-		font-family: var(--font-mono);
-		font-size: 10px;
-		color: var(--muted);
-	}
-
-	.fc-body {
-		line-height: 1.45;
+	.filing-line {
+		border-bottom: 1px solid var(--rule);
+		padding-bottom: 8px;
+		margin-bottom: 2px;
+		font-size: 12px;
 		color: var(--ink-soft);
 	}
 
-	.fc-body strong {
+	.fl-summary {
+		display: flex;
+		align-items: baseline;
+		gap: 7px;
+		list-style: none;
+		cursor: pointer;
+		line-height: 1.4;
+	}
+
+	.fl-summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.fl-dot {
+		flex: none;
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #b4690e;
+		transform: translateY(-1px);
+	}
+
+	.fl-src {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		color: #8a4f06;
+		letter-spacing: 0.02em;
+	}
+
+	.fl-text {
+		flex: 1;
+		min-width: 0;
+		color: var(--muted);
+	}
+
+	.fl-text strong {
 		color: var(--ink);
 		font-weight: 600;
 	}
 
-	.fc-sep {
-		margin: 0 5px;
-		color: var(--muted-light);
-	}
-
-	.fc-raw {
-		margin-top: 2px;
-		font-size: 11px;
-		color: var(--muted);
-	}
-
-	.fc-raw summary {
-		cursor: pointer;
+	.fl-toggle {
+		flex: none;
 		font-family: var(--font-mono);
 		font-size: 10px;
-		color: var(--muted);
-		user-select: none;
+		color: var(--muted-light);
+		text-decoration: underline;
+		text-decoration-color: var(--line);
+		text-underline-offset: 2px;
 	}
 
-	.fc-raw summary:hover {
+	.fl-summary:hover .fl-toggle {
 		color: var(--ink);
 	}
 
-	.fc-raw ul {
-		margin: 5px 0 0;
-		padding: 0;
+	.fl-raw {
+		margin: 7px 0 2px 13px;
+		padding: 6px 0 0 10px;
+		border-left: 1px solid var(--line);
 		list-style: none;
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
 	}
 
-	.fc-raw li {
+	.fl-raw li {
 		display: flex;
 		align-items: baseline;
 		gap: 6px;
 		line-height: 1.4;
 		font-size: 11px;
+		color: var(--muted);
 	}
 
-	.fc-raw code {
+	.fl-raw code {
 		flex: none;
 		font-family: var(--font-mono);
 		font-size: 9.5px;
-		color: #8a4f06;
-		background: #f5ebd4;
+		color: var(--ink-soft);
+		background: var(--quiet);
 		padding: 1px 5px;
 		border-radius: 3px;
 	}
@@ -2516,11 +2422,10 @@
 	.mini-specs {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 8px 14px;
-		padding: 10px 12px;
-		background: var(--panel);
-		border: 1px solid var(--rule);
-		border-radius: var(--radius-sm);
+		gap: 10px 16px;
+		padding: 10px 0;
+		border-top: 1px solid var(--rule);
+		border-bottom: 1px solid var(--rule);
 	}
 
 	.ms-cell {
@@ -2567,32 +2472,14 @@
 		color: var(--accent);
 	}
 
-	/* 2. Visual 2019–2025 Storefront Occupancy & Trajectory Chart */
-	.traj-pill {
+	.ext-bbl {
 		font-family: var(--font-mono);
 		font-size: 11px;
-		font-weight: 600;
-		padding: 3px 9px;
-		border-radius: 5px;
-		background: var(--quiet);
-		color: var(--muted);
+		color: var(--muted-light);
+		margin-left: auto;
 	}
 
-	.traj-pill.tone-better {
-		background: var(--green-bg);
-		color: var(--green);
-	}
-
-	.traj-pill.tone-worse {
-		background: var(--red-bg);
-		color: var(--red);
-	}
-
-	.traj-pill.tone-chronic {
-		background: #f8ecea;
-		color: #8f1422;
-	}
-
+	/* 2. Visual Storefront Occupancy & Trajectory Chart */
 	.timeline-card {
 		padding: 14px 16px;
 		display: flex;
@@ -3155,56 +3042,6 @@
 		text-align: center;
 	}
 
-	.milestone-row {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-		padding-top: 8px;
-		border-top: 1px solid var(--rule);
-	}
-
-	.ms-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 4px 9px;
-		border-radius: 4px;
-		background: var(--page);
-		border: 1px solid var(--rule);
-		font-size: 11.5px;
-	}
-
-	.ms-pill.tone-red {
-		background: #fff8f6;
-		border-color: #f0c2b8;
-	}
-
-	.ms-pill strong {
-		font-weight: 600;
-		color: var(--ink);
-	}
-
-	.mp-tag {
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		font-weight: 700;
-		color: var(--muted);
-	}
-
-	.ms-pill.tone-red .mp-tag {
-		color: var(--red);
-	}
-
-	.ms-pill.tone-green .mp-tag {
-		color: var(--green);
-	}
-
-	.mp-meta {
-		font-family: var(--font-mono);
-		font-size: 10px;
-		color: var(--muted);
-	}
-
 	/* 3. Compact Tabbed Evidence Panel */
 	.evidence-card {
 		overflow: hidden;
@@ -3434,20 +3271,8 @@
 		transition: color 0.1s ease;
 	}
 
-	.biz-link:hover .biz-ext,
-	.ms-link:hover .biz-ext {
+	.biz-link:hover .biz-ext {
 		color: var(--accent);
-	}
-
-	.ms-link {
-		text-decoration: none;
-		color: inherit;
-		transition: border-color 0.1s ease, background 0.1s ease;
-	}
-
-	.ms-link:hover {
-		border-color: var(--ink);
-		background: var(--panel);
 	}
 
 	.er-desc {

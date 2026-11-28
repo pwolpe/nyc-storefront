@@ -9,9 +9,16 @@
 	} from '$lib/types';
 	import { pct } from '$lib/format';
 
+	interface SegmentFilingSummary {
+		count: number;
+		topLabel: string;
+		topSources: string;
+	}
+
 	interface Props {
 		shard: ClusterShard;
 		clustersData: ClustersFile;
+		filingBySegId?: Map<string, SegmentFilingSummary>;
 		highlightedStreetSlug?: string | null;
 		highlightedSegId?: string | null;
 		highlightedNeighborId?: string | null;
@@ -23,6 +30,7 @@
 	let {
 		shard,
 		clustersData,
+		filingBySegId = new Map(),
 		highlightedStreetSlug = null,
 		highlightedSegId = null,
 		highlightedNeighborId = null,
@@ -731,6 +739,14 @@
 			<span class="lg-item"><i style="background:#d9381e"></i>16–24%</span>
 			<span class="lg-item"><i style="background:#8f1422"></i>25%+</span>
 			<span class="lg-item quiet"><i style="background:#e5e5e0"></i>Res</span>
+			{#if filingBySegId.size > 0}
+				<span
+					class="lg-item filing-lg"
+					title="Block where a DOF-vacant storefront has a newer commercial filing (DOB, NY SLA, DOHMH, or DCWP)"
+				>
+					<i class="lg-dot"></i>New filing
+				</span>
+			{/if}
 		</div>
 	</div>
 
@@ -1025,6 +1041,35 @@
 				{/each}
 			</g>
 
+			<!-- Crisp Emerald Dots on Blocks with Verified Post-DOF Commercial Filings -->
+			{#if filingBySegId.size > 0}
+				<g class="filing-dots-layer" pointer-events="none">
+					{#each orderedSegments as item (item.seg.id)}
+						{#if filingBySegId.has(item.seg.id)}
+							{@const isActive = activeSeg?.id === item.seg.id}
+							{@const isSameStreet = !isActive && activeStreetSlug === item.seg.streetSlug}
+							{@const isDimmed = Boolean(activeStreetSlug && !isActive && !isSameStreet)}
+							<g opacity={isDimmed ? 0.28 : 1}>
+								<circle
+									cx={item.mid[0]}
+									cy={item.mid[1]}
+									r={isActive ? 10 : 8}
+									fill="rgba(18, 161, 98, 0.18)"
+								/>
+								<circle
+									cx={item.mid[0]}
+									cy={item.mid[1]}
+									r={isActive ? 5.6 : 4.7}
+									fill="#12a162"
+									stroke="#ffffff"
+									stroke-width={isActive ? 2.2 : 2}
+								/>
+							</g>
+						{/if}
+					{/each}
+				</g>
+			{/if}
+
 			<!-- Clickable Neighbor Territory Pills (painted ABOVE street context lines so stubs never slice through pill text) -->
 			<g class="neighbor-pills-layer" clip-path="url(#map-frame-clip)">
 				{#each blueprint.neighbors as item (item.nb.id)}
@@ -1093,7 +1138,18 @@
 							item.seg.vacantDelta !== null && item.seg.vacantDelta !== undefined && item.seg.vacantDelta !== 0
 								? ` · ${item.seg.vacantDelta > 0 ? `+${item.seg.vacantDelta}` : item.seg.vacantDelta} vs '24`
 								: ''}
-						{@const pillText = `${item.seg.streetName} (${item.seg.between}) · ${item.seg.vacant}/${item.seg.total} empty (${pct(item.seg.rate, 1)})${deltaTag} →`}
+						{@const fInfo = filingBySegId.get(item.seg.id)}
+						{@const shortFLabel = fInfo
+							? fInfo.topLabel.length > 26
+								? `${fInfo.topLabel.slice(0, 25)}…`
+								: fInfo.topLabel
+							: ''}
+						{@const filingTag = fInfo
+							? fInfo.count > 1
+								? ` · ${fInfo.count} filings (${shortFLabel})`
+								: ` · Filing: ${shortFLabel}`
+							: ''}
+						{@const pillText = `${item.seg.streetName} (${item.seg.between}) · ${item.seg.vacant}/${item.seg.total} empty (${pct(item.seg.rate, 1)})${deltaTag}${filingTag} →`}
 						{@const pillW = Math.max(170, Math.min(SVG_W - MARGIN_LEFT - 24, pillText.length * 6.6 + 28))}
 						{@const pillX = Math.max(MARGIN_LEFT + pillW / 2, Math.min(SVG_W - 16 - pillW / 2, item.mid[0]))}
 						{@const pillY = item.mid[1] < MARGIN_TOP + 34 ? item.mid[1] + 24 : item.mid[1] - 24}
@@ -1339,6 +1395,20 @@
 		height: 4px;
 		border-radius: 2px;
 		display: inline-block;
+	}
+
+	.lg-item.filing-lg {
+		color: #0e7a4d;
+		padding-left: 4px;
+		border-left: 1px solid var(--rule);
+	}
+
+	.lg-item i.lg-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: #12a162;
+		box-shadow: 0 0 0 2px rgba(18, 161, 98, 0.2);
 	}
 
 	.svg-stage {

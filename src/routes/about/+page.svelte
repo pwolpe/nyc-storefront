@@ -25,7 +25,7 @@
 				<span class="kicker">About</span>
 				<h1>Keeping New York’s ground floor alive</h1>
 				<p class="lead">
-					New York works best when ground-floor vacancy is super low: when corners are lit up,
+					New York works best when ground-floor vacancy is low: when corners are lit up,
 					small businesses can take a chance on a block, and streets feel alive. I built this site
 					in the hope that seeing the city clearly, block by block, helps us learn what’s working,
 					spot what’s stuck, and make New York even better.
@@ -104,45 +104,33 @@
 			<div class="prose">
 				<span class="kicker">How This Started</span>
 				<p>
-					This project started after reading Mark Levine’s
+					This started as a Thanksgiving Day project with Gemini Neon after reading Mark Levine’s
 					<a
 						href="https://x.com/marklevinenyc/status/2125612130007134597?s=46"
 						target="_blank"
 						rel="noopener noreferrer">post on NYC storefront vacancies ↗</a
 					>
-					and exploring the Comptroller’s official
+					and exploring the Comptroller’s
 					<a
 						href="https://comptroller.nyc.gov/services/for-the-public/storefront-vacancy/dashboard/"
 						target="_blank"
 						rel="noopener noreferrer">Storefront Vacancy Dashboard ↗</a
-					>. Because New York City makes so much of this data public, I wanted to see how much
-					deeper we could dig street by street and building by building, which turned into a fun
-					Thanksgiving Day project with Gemini Neon.
+					>
+					— I’ve followed Mark’s local data updates since his COVID-era posts and wanted to see how
+					much deeper NYC’s public data could take us, street by street and building by building.
 				</p>
 
 				<p>
-					I’ve appreciated Mark’s updates going back to his COVID-era posts, which were genuinely
-					helpful at a time when good local information was hard to come by, and I’m glad he’s
-					keeping storefront health in the public conversation.
-				</p>
-
-				<p>
-					I’m Paul Wolpe, a New Yorker who cares a lot about seeing this city thrive and bring in new
-					jobs, and the co-founder and treasurer of the
-					<strong>Wonderful West 15th Street Block Association</strong>, where you see up close
-					every day how much a single empty storefront, or one great new neighbor, shapes the feel
-					of a block.
-				</p>
-
-				<p>
-					This project is open source under the MIT license. The full source code, data pipeline,
-					and tests are public on
+					I’m Paul Wolpe, a New Yorker who wants to see this city thrive, and co-founder of the
+					<strong>Wonderful West 15th Street Block Association</strong>. Everything here is open
+					source (MIT) on
 					<a
 						href="https://github.com/pwolpe/nyc-storefront"
 						target="_blank"
 						rel="noopener noreferrer">GitHub ↗</a
-					>, so journalists, researchers, block associations, or other cities are welcome to use,
-					inspect, and build on it.
+					>
+					— journalists, researchers, block associations, and other cities are welcome to inspect
+					and build on it.
 				</p>
 			</div>
 

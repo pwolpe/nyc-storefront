@@ -299,6 +299,7 @@
 			<ClusterGridSvg
 				shard={data.shard}
 				clustersData={data.clustersData}
+				{filingBySegId}
 				{highlightedStreetSlug}
 				{highlightedSegId}
 				{highlightedNeighborId}
@@ -457,7 +458,7 @@
 								class:active={blockListTab === 'hot'}
 								onclick={() => (blockListTab = 'hot')}
 							>
-								Most Empty
+								Empty
 							</button>
 							<button
 								type="button"
@@ -486,7 +487,7 @@
 									onclick={() => (blockListTab = 'filings')}
 									title="Blocks with DOF-vacant buildings that have post-{dofYear} DOB, NY SLA, DOHMH, or DCWP filings"
 								>
-									Filings ({filingBlocks.length})
+									Filings <span class="tab-cnt">{filingBlocks.length}</span>
 								</button>
 							{/if}
 						</div>
@@ -511,7 +512,7 @@
 									<span
 										class="hb-dot"
 										style="background:{blockListTab === 'filings'
-											? '#b4690e'
+											? '#108a58'
 											: blockListTab === 'improving'
 												? '#0e6e48'
 												: blockListTab === 'worsening'
@@ -679,8 +680,9 @@
 
 	.hb-head {
 		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
+		flex-direction: column;
+		align-items: stretch;
+		gap: 7px;
 	}
 
 	.hb-sub {
@@ -904,7 +906,7 @@
 	}
 
 	.hb-stat b.filing-stat {
-		color: #8a4f06;
+		color: #0e7a4d;
 	}
 
 	.net-sub {
@@ -991,7 +993,10 @@
 	}
 
 	.hb-tabs {
-		display: inline-flex;
+		display: grid;
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(0, 1fr);
+		width: 100%;
 		gap: 2px;
 		padding: 2px;
 		background: var(--quiet);
@@ -1001,13 +1006,22 @@
 	.hb-tabs button {
 		border: 0;
 		background: transparent;
-		padding: 2px 7px;
+		padding: 4px 4px;
 		border-radius: 3.5px;
 		font-family: var(--font-mono);
 		font-size: 10px;
 		font-weight: 500;
 		color: var(--muted);
 		cursor: pointer;
+		white-space: nowrap;
+		text-align: center;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.hb-tabs button .tab-cnt {
+		color: var(--muted-light);
+		font-weight: 500;
 	}
 
 	.hb-tabs button.active {
@@ -1015,6 +1029,10 @@
 		color: var(--ink);
 		font-weight: 600;
 		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+	}
+
+	.hb-tabs button.active .tab-cnt {
+		color: #0e7a4d;
 	}
 
 	.hb-empty {
