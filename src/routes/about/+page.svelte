@@ -6,6 +6,7 @@
 	let { data }: { data: PageData } = $props();
 	const meta = $derived(data.clustersData.meta);
 	const cityRate = $derived(meta.citywideRate);
+	const hl = $derived(data.comptroller?.headline ?? null);
 </script>
 
 <svelte:head>
@@ -38,6 +39,39 @@
 					<div class="hs-cell">
 						<strong>{numFmt(meta.totalStorefronts)}</strong>
 						<span>DOF storefronts · {pct(cityRate, 1)} empty</span>
+					</div>
+				</div>
+			</div>
+
+			<div class="clusters-note">
+				<span class="kicker">Two Datasets, Two Rates</span>
+				<p>
+					You’ll see two different citywide vacancy numbers across this site —
+					<strong>{hl ? pct(hl.vacancyRate, 2) : '11.32%'}</strong> on the homepage and Trends page,
+					and <strong>{pct(cityRate, 1)}</strong> as the citywide baseline for clusters and blocks.
+					Both are right; they come from two different NYC datasets built for different jobs:
+				</p>
+				<div class="hood-grid">
+					<div class="hood-card">
+						<strong>
+							Comptroller / Live XYZ · {hl ? `${pct(hl.vacancyRate, 2)} (${hl.quarter})` : '11.32% (2026 Q3)'}
+						</strong>
+						<p>
+							An on-foot street census of {hl ? numFmt(hl.totalStorefronts) : '141,744'} physical storefronts
+							({hl ? numFmt(hl.vacantStorefronts) : '16,047'} empty), updated quarterly. Because it is only
+							published at the city, borough, and neighborhood level, we use it for the citywide
+							headline and Trends.
+						</p>
+					</div>
+					<div class="hood-card">
+						<strong>NYC Dept. of Finance · {pct(cityRate, 1)} (2025)</strong>
+						<p>
+							Annual landlord tax filings covering {numFmt(meta.totalStorefronts)} registered storefronts
+							({numFmt(meta.vacantStorefronts)} empty). It is the only public dataset published building by
+							building, so it powers every cluster, block elevation, and building dossier. It runs lower
+							than the Comptroller’s rate because fewer properties must file and landlords underreport
+							vacancies.
+						</p>
 					</div>
 				</div>
 			</div>
@@ -90,8 +124,8 @@
 				</p>
 
 				<p>
-					I’m a New Yorker who cares a lot about seeing this city thrive and bring in new jobs, and
-					the co-founder and treasurer of the
+					I’m Paul Wolpe, a New Yorker who cares a lot about seeing this city thrive and bring in new
+					jobs, and the co-founder and treasurer of the
 					<strong>Wonderful West 15th Street Block Association</strong>, where you see up close
 					every day how much a single empty storefront, or one great new neighbor, shapes the feel
 					of a block.
@@ -122,8 +156,10 @@
 					<div class="hood-card">
 						<strong>Cleaned city filings</strong>
 						<p>
-							NYC’s DOF storefront dataset double-counts ~1,800 vacant filings/yr across Feb/June
-							periods and shifted business-type codes in 2023. Both quirks are stripped out here.
+							In the raw DOF tax dataset, buildings that file both a February vacancy report and a
+							June annual return get counted twice (~1,700 duplicate vacancies/yr), and 2023+
+							business-type codes are scrambled. We strip out both quirks before building any cluster
+							or block view.
 						</p>
 					</div>
 					<div class="hood-card">
@@ -148,12 +184,12 @@
 				<dl class="src-grid">
 					<dt>Storefront Registry</dt>
 					<dd>
-						NYC Dept. of Finance (2019–2025 filings; deduplicated across Feb/June periods, with
-						2023–2025 mis-mapped activity codes suppressed)
+						NYC Dept. of Finance (2019–2025 filings, cleaned of duplicate Feb/June reports and
+						scrambled 2023+ activity codes)
 					</dd>
 
 					<dt>Quarterly Trends</dt>
-					<dd>NYC Comptroller Storefront Vacancy Census (2023 Q3 – 2026 Q3)</dd>
+					<dd>NYC Comptroller / Live XYZ Storefront Vacancy Census (2023 Q3 – 2026 Q3)</dd>
 
 					<dt>Parcels &amp; Streets</dt>
 					<dd>NYC Planning MapPLUTO &amp; CSCL Street Centerlines</dd>
@@ -257,7 +293,8 @@
 		color: var(--ink-soft);
 	}
 
-	.prose strong {
+	.prose strong,
+	.clusters-note p strong {
 		color: var(--ink);
 		font-weight: 600;
 	}

@@ -601,7 +601,7 @@
 		<div class="readout surface-float">
 			<div class="ro-top">
 				<div class="ro-title">
-					<span class="ro-borough">{hovered.borough}</span>
+					<span class="ro-borough">{hovered.borough} · DOF 2025</span>
 					<strong>{hovered.name}</strong>
 				</div>
 				<div class="ro-rate-col">
@@ -677,7 +677,7 @@
 				{@const hl = comptroller.headline}
 				<div class="pulse-top">
 					<div>
-						<span class="ro-borough">NYC STOREFRONTS · {hl.quarter}</span>
+						<span class="ro-borough">NYC COMPTROLLER · {hl.quarter}</span>
 						<div class="pulse-headline">
 							<strong class="pulse-rate">{pct(hl.vacancyRate, 2)}</strong>
 							<span class="pulse-delta {deltaTone(hl.rateChange, 0.0002)}">

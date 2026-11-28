@@ -266,7 +266,7 @@
 			<!-- 1. Cluster Summary -->
 			<div class="cluster-head surface">
 				<div class="ch-top">
-					<span class="kicker">{cluster.borough} · Cluster</span>
+					<span class="kicker">{cluster.borough} · Cluster · DOF 2025</span>
 					<ShareButton
 						compact
 						summary="{cluster.name} ({cluster.borough}): {pct(cluster.vacancy_rate, 1)} storefront vacancy ({cluster.vacant_storefronts}/{cluster.total_storefronts} empty)"
@@ -284,9 +284,12 @@
 				{/if}
 
 				<div class="stat-row">
-					<div class="stat-cell">
+					<div
+						class="stat-cell"
+						title="Deduplicated NYC DOF 2025 storefront filings (citywide DOF avg: {pct(cityRate, 1)})"
+					>
 						<b class="big {rateTone(cluster.vacancy_rate)}">{pct(cluster.vacancy_rate, 1)}</b>
-						<span>Vacancy ({ptsDiff(cluster.vacancy_rate, cityRate)})</span>
+						<span>DOF Vacancy ({ptsDiff(cluster.vacancy_rate, cityRate)})</span>
 					</div>
 					<div class="stat-cell">
 						<b class="big">{numFmt(cluster.vacant_storefronts)}</b>
