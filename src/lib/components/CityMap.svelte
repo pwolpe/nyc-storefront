@@ -1,3 +1,34 @@
+<script lang="ts" module>
+	import {
+		hoverGridToGeoJSON,
+		type CompactHoverGrid,
+		type HoverSegmentProps
+	} from '$lib/hoverHeatmap';
+
+	let hoverGridGeoCache: GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null =
+		null;
+	let hoverGridPromise: Promise<
+		GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null
+	> | null = null;
+
+	function loadCitywideHoverGrid(): Promise<
+		GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null
+	> {
+		if (hoverGridGeoCache) return Promise.resolve(hoverGridGeoCache);
+		if (!hoverGridPromise) {
+			hoverGridPromise = fetch('/data/nyc-hover-grid.json')
+				.then((r) => (r.ok ? (r.json() as Promise<CompactHoverGrid>) : null))
+				.then((grid) => {
+					if (!grid) return null;
+					hoverGridGeoCache = hoverGridToGeoJSON(grid);
+					return hoverGridGeoCache;
+				})
+				.catch(() => null);
+		}
+		return hoverGridPromise;
+	}
+</script>
+
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -6,12 +37,16 @@
 	import type { ClusterProps, ClustersFile, ComptrollerSummary } from '$lib/types';
 	import { pct, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import Sparkline from '$lib/components/Sparkline.svelte';
+	import { warmClusterShard } from '$lib/clientCache';
+	import { EMPTY_HOVER_SEGMENTS } from '$lib/hoverHeatmap';
 	import {
 		BASEMAP_STYLE,
 		VACANCY_COLOR_EXPR,
 		VACANCY_OPACITY_EXPR,
 		TREND_COLOR_EXPR,
 		TREND_OPACITY_EXPR,
+		HOVER_CLEAR_SEGMENTS_PAINT,
+		HOVER_HOT_SEGMENTS_PAINT,
 		spotlightOpacityExpr,
 		prepareStreetGridBasemap,
 		type MapColorMode
@@ -40,6 +75,8 @@
 	let edgeMarkers: maplibregl.Marker[] = [];
 	let previewTimer: ReturnType<typeof setTimeout> | null = null;
 	let previewingChipId = $state<string | null>(null);
+	let hoverGridReady = false;
+	let shardWarmTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function shortClusterLabel(name: string): string {
 		return name
@@ -408,12 +445,16 @@
 			);
 		}
 		if (activeId) {
-			map.setPaintProperty('clusters-fill', 'fill-opacity', spotlightOpacityExpr(activeId, mode));
+			map.setPaintProperty(
+				'clusters-fill',
+				'fill-opacity',
+				spotlightOpacityExpr(activeId, mode, hoverGridReady)
+			);
 			if (map.getLayer('clusters-chronic-hatch') && mode === 'trend') {
 				map.setPaintProperty('clusters-chronic-hatch', 'fill-opacity', [
 					'case',
 					['==', ['get', 'id'], activeId],
-					1.0,
+					hoverGridReady ? 0.2 : 1.0,
 					0.35
 				]);
 			}
@@ -424,18 +465,22 @@
 
 	function setColorMode(mode: MapColorMode) {
 		colorMode = mode;
-		applyMapColorMode(mode, hovered?.id ?? null);
+		applyMapColorMode(mode, hovered?.id ?? previewingChipId ?? null);
 	}
 
 	function setSpotlight(activeId: string | null) {
 		if (!map || !map.getLayer('clusters-fill')) return;
 		if (activeId) {
-			map.setPaintProperty('clusters-fill', 'fill-opacity', spotlightOpacityExpr(activeId, colorMode));
+			map.setPaintProperty(
+				'clusters-fill',
+				'fill-opacity',
+				spotlightOpacityExpr(activeId, colorMode, hoverGridReady)
+			);
 			if (map.getLayer('clusters-chronic-hatch') && colorMode === 'trend') {
 				map.setPaintProperty('clusters-chronic-hatch', 'fill-opacity', [
 					'case',
 					['==', ['get', 'id'], activeId],
-					1.0,
+					hoverGridReady ? 0.2 : 1.0,
 					0.35
 				]);
 			}
@@ -448,17 +493,40 @@
 			map.setPaintProperty('clusters-outline', 'line-width', [
 				'case',
 				['==', ['get', 'id'], activeId],
-				2.0,
+				1.5,
 				0.75
 			]);
 			map.setFilter('clusters-hover-casing', ['==', ['get', 'id'], activeId]);
+			if (map.getLayer('hover-clear-segments')) {
+				map.setFilter('hover-clear-segments', [
+					'all',
+					['==', ['get', 'cid'], activeId],
+					['==', ['get', 'rate'], 0]
+				]);
+			}
+			if (map.getLayer('hover-hot-segments')) {
+				map.setFilter('hover-hot-segments', [
+					'all',
+					['==', ['get', 'cid'], activeId],
+					['>', ['get', 'rate'], 0]
+				]);
+			}
 		} else {
 			map.setFilter('clusters-hover-casing', ['==', ['get', 'id'], '__none__']);
+			if (map.getLayer('hover-clear-segments')) {
+				map.setFilter('hover-clear-segments', ['==', ['get', 'cid'], '__none__']);
+			}
+			if (map.getLayer('hover-hot-segments')) {
+				map.setFilter('hover-hot-segments', ['==', ['get', 'cid'], '__none__']);
+			}
 			applyTrendLens(trendFilter);
 		}
 	}
 
 	onMount(() => {
+		// Kick off the compact citywide street-grid fetch immediately in parallel with basemap load
+		const hoverGridReq = loadCitywideHoverGrid();
+
 		map = new maplibregl.Map({
 			container: mapContainer,
 			style: BASEMAP_STYLE,
@@ -481,6 +549,24 @@
 				data: clustersData.clusters,
 				promoteId: 'id'
 			});
+
+			hoverGridReady = hoverGridGeoCache !== null;
+			map.addSource('hover-grid-segments', {
+				type: 'geojson',
+				data: hoverGridGeoCache ?? EMPTY_HOVER_SEGMENTS
+			});
+
+			if (!hoverGridReady) {
+				hoverGridReq.then((geo) => {
+					if (!geo || !map) return;
+					const src = map.getSource('hover-grid-segments') as maplibregl.GeoJSONSource | undefined;
+					if (!src) return;
+					src.setData(geo);
+					hoverGridReady = true;
+					const activeId = hovered?.id ?? previewingChipId ?? null;
+					if (activeId) setSpotlight(activeId);
+				});
+			}
 
 			map.addLayer(
 				{
@@ -528,8 +614,40 @@
 					filter: ['==', ['get', 'id'], '__none__'],
 					paint: {
 						'line-color': 'rgba(255, 255, 255, 0.92)',
-						'line-width': 4.5
+						'line-width': 3.5
 					}
+				},
+				underLabelsId
+			);
+
+			// Crisp clear commercial street grid inside the hovered cluster (GPU-filtered at 0ms)
+			map.addLayer(
+				{
+					id: 'hover-clear-segments',
+					type: 'line',
+					source: 'hover-grid-segments',
+					filter: ['==', ['get', 'cid'], '__none__'],
+					layout: {
+						'line-cap': 'butt',
+						'line-join': 'round'
+					},
+					paint: HOVER_CLEAR_SEGMENTS_PAINT
+				},
+				underLabelsId
+			);
+
+			// Crisp street-fitted vacancy corridors inside the hovered cluster (GPU-filtered at 0ms)
+			map.addLayer(
+				{
+					id: 'hover-hot-segments',
+					type: 'line',
+					source: 'hover-grid-segments',
+					filter: ['==', ['get', 'cid'], '__none__'],
+					layout: {
+						'line-cap': 'butt',
+						'line-join': 'round'
+					},
+					paint: HOVER_HOT_SEGMENTS_PAINT
 				},
 				underLabelsId
 			);
@@ -548,8 +666,6 @@
 			);
 
 			let hoveredId: string | null = null;
-			const warmedClusters = new Set<string>();
-			let clusterWarmTimer: ReturnType<typeof setTimeout> | null = null;
 			map.on('mousemove', 'clusters-fill', (e) => {
 				if (!map || !e.features?.length) return;
 				map.getCanvas().style.cursor = 'pointer';
@@ -560,19 +676,20 @@
 					hovered = c;
 					setSpotlight(id);
 					renderEdgeLabels(c);
-					if (clusterWarmTimer) clearTimeout(clusterWarmTimer);
-					if (!warmedClusters.has(id)) {
-						clusterWarmTimer = setTimeout(() => {
-							warmedClusters.add(id);
-							fetch(`/data/clusters/${id}.json`, { priority: 'low' as RequestPriority }).catch(() => {});
-						}, 110);
-					}
+					if (shardWarmTimer) clearTimeout(shardWarmTimer);
+					shardWarmTimer = setTimeout(() => {
+						warmClusterShard(id);
+					}, 110);
 				}
 			});
 
 			map.on('mouseleave', 'clusters-fill', () => {
 				if (!map) return;
 				map.getCanvas().style.cursor = '';
+				if (shardWarmTimer) {
+					clearTimeout(shardWarmTimer);
+					shardWarmTimer = null;
+				}
 				if (hoveredId) {
 					hoveredId = null;
 					hovered = null;
@@ -594,6 +711,7 @@
 
 	onDestroy(() => {
 		if (previewTimer) clearTimeout(previewTimer);
+		if (shardWarmTimer) clearTimeout(shardWarmTimer);
 		clearEdgeMarkers();
 		map?.remove();
 	});

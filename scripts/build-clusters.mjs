@@ -1890,6 +1890,43 @@ async function main() {
 
 	fs.writeFileSync(path.join(OUT_DIR, 'nyc-clusters.json'), JSON.stringify(clustersOut));
 
+	// 8. Write compact citywide hover street grid (single lightweight file for 0ms hover X-ray)
+	const hoverGrid = {};
+	for (const c of clusterList) {
+		const cid = c.props.id;
+		const shardPath = path.join(SHARD_DIR, `${cid}.json`);
+		const shard = JSON.parse(fs.readFileSync(shardPath, 'utf8'));
+		const entries = [];
+		for (const seg of shard.segments) {
+			if (!seg.line || seg.line.length < 2) continue;
+			const sfs = shard.segmentDetails?.[seg.id]?.storefronts ?? [];
+			let v = seg.vacant;
+			let t = seg.total;
+			let r = seg.rate;
+			if (seg.isDividing && sfs.length > 0) {
+				v = 0;
+				t = 0;
+				for (const sf of sfs) {
+					if (!sf.clusterId || sf.clusterId === cid) {
+						t++;
+						if (sf.vacant) v++;
+					}
+				}
+				r = t > 0 ? v / t : 0;
+			}
+			if (t <= 0) continue;
+			const rate = v > 0 ? Math.max(0.001, Math.round(r * 1000) / 1000) : 0;
+			const pts = seg.line.map(([lng, lat]) => [
+				Math.round(lng * 1e5) / 1e5,
+				Math.round(lat * 1e5) / 1e5
+			]);
+			entries.push([rate, pts]);
+		}
+		entries.sort((a, b) => a[0] - b[0]);
+		hoverGrid[cid] = entries;
+	}
+	fs.writeFileSync(path.join(OUT_DIR, 'nyc-hover-grid.json'), JSON.stringify(hoverGrid));
+
 	console.log('\n=== STRAIGHTENED GRID + IRL BLOCK SHARDS BUILT ===');
 	console.log(`Clusters: ${clusterList.length} | Active Street Blocks: ${activeSegmentCount.toLocaleString()} (${dividingSegmentCount} dividing)`);
 }

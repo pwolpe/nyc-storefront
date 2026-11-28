@@ -66,25 +66,40 @@ export const TREND_OPACITY_EXPR: maplibregl.ExpressionSpecification = [
 
 export function spotlightOpacityExpr(
 	activeId: string,
-	mode: MapColorMode = 'vacancy'
+	mode: MapColorMode = 'vacancy',
+	hasHeatOverlay = false
 ): maplibregl.ExpressionSpecification {
 	if (mode === 'trend') {
 		return [
 			'case',
 			['==', ['get', 'id'], activeId],
-			[
-				'step',
-				['coalesce', ['get', 'yoy_change'], 0],
-				0.54,
-				-0.04,
-				0.34,
-				-0.015,
-				0.07,
-				0.015,
-				0.35,
-				0.04,
-				0.56
-			],
+			hasHeatOverlay
+				? [
+						'step',
+						['coalesce', ['get', 'yoy_change'], 0],
+						0.12,
+						-0.04,
+						0.07,
+						-0.015,
+						0.03,
+						0.015,
+						0.07,
+						0.04,
+						0.11
+					]
+				: [
+						'step',
+						['coalesce', ['get', 'yoy_change'], 0],
+						0.54,
+						-0.04,
+						0.34,
+						-0.015,
+						0.07,
+						0.015,
+						0.35,
+						0.04,
+						0.56
+					],
 			[
 				'step',
 				['coalesce', ['get', 'yoy_change'], 0],
@@ -103,19 +118,21 @@ export function spotlightOpacityExpr(
 	return [
 		'case',
 		['==', ['get', 'id'], activeId],
-		[
-			'step',
-			['coalesce', ['get', 'vacancy_rate'], 0],
-			0.06, // subtle neutral tint when hovering a healthy (<10%) cluster
-			0.10,
-			0.22,
-			0.15,
-			0.34,
-			0.20,
-			0.46,
-			0.28,
-			0.58
-		],
+		hasHeatOverlay
+			? 0.04
+			: [
+					'step',
+					['coalesce', ['get', 'vacancy_rate'], 0],
+					0.06, // subtle neutral tint when hovering a healthy (<10%) cluster
+					0.10,
+					0.22,
+					0.15,
+					0.34,
+					0.20,
+					0.46,
+					0.28,
+					0.58
+				],
 		// Softly dim all other clusters while hovering one
 		[
 			'step',
@@ -132,6 +149,60 @@ export function spotlightOpacityExpr(
 		]
 	];
 }
+
+/**
+ * Quiet crisp hairlines for 0%-vacant commercial blocks inside the hovered cluster,
+ * sized tightly to fit inside the basemap street grid.
+ */
+export const HOVER_CLEAR_SEGMENTS_PAINT: maplibregl.LineLayerSpecification['paint'] = {
+	'line-color': '#c2c2ba',
+	'line-width': [
+		'interpolate',
+		['linear'],
+		['zoom'],
+		11,
+		0.75,
+		13,
+		1.3,
+		15,
+		2.6,
+		17,
+		5.0
+	],
+	'line-opacity': 0.72
+};
+
+/**
+ * Street-fitted vacancy corridors inside the hovered cluster.
+ * Uses a clean uniform street width matching the basemap roads so color carries intensity.
+ */
+export const HOVER_HOT_SEGMENTS_PAINT: maplibregl.LineLayerSpecification['paint'] = {
+	'line-color': [
+		'step',
+		['coalesce', ['get', 'rate'], 0],
+		'#e7a189', // > 0 to 10%
+		0.10,
+		'#e3653e', // 10–16%
+		0.16,
+		'#d42e1b', // 16–25%
+		0.25,
+		'#7d0e1c' // 25%+
+	],
+	'line-width': [
+		'interpolate',
+		['linear'],
+		['zoom'],
+		11,
+		1.0,
+		13,
+		1.7,
+		15,
+		3.4,
+		17,
+		6.2
+	],
+	'line-opacity': 0.96
+};
 
 /**
  * Upgrades OpenFreeMap Positron for clean NYC street navigation:
