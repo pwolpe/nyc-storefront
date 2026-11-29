@@ -471,6 +471,44 @@
 			</div>
 		{/if}
 
+		<!-- Neutral DOF Rent Stabilization Count History (2018–2024 tax bills) -->
+		{#if profile.rentStabilization}
+			{@const rs = profile.rentStabilization}
+			<div class="rs-box" aria-label="NYC DOF rent-stabilized unit history">
+				<div class="rs-top">
+					<span class="co-tag">DOF RENT STABILIZATION · {rs.earliestYear}–{rs.latestYear}</span>
+					<span class="rs-summary">
+						<strong>{rs.latestUnits}</strong>
+						{#if profile.residentialUnitCount > 0}
+							of {profile.residentialUnitCount}
+						{/if}
+						{rs.latestUnits === 1 ? 'unit' : 'units'} registered stabilized in {rs.latestYear}
+						{#if rs.earliestYear !== rs.latestYear}
+							<em class="rs-delta">
+								({rs.netChange === 0
+									? `unchanged since ${rs.earliestYear}`
+									: `${rs.netChange > 0 ? `+${rs.netChange}` : rs.netChange} vs ${rs.earliestYear}`})
+							</em>
+						{/if}
+					</span>
+				</div>
+				<div class="rs-years">
+					{#each rs.history as h (h.year)}
+						{@const ratio = h.units !== null && rs.peakUnits > 0 ? Math.max(0.08, h.units / rs.peakUnits) : 0}
+						<div class="rs-col" title="{h.year}: {h.units === null ? 'No filing' : `${h.units} stabilized units`}">
+							<span class="rs-num">{h.units ?? '—'}</span>
+							<div class="rs-bar-track">
+								{#if h.units !== null && h.units > 0}
+									<span class="rs-bar" style="height: {Math.round(ratio * 24)}px"></span>
+								{/if}
+							</div>
+							<span class="rs-yr">{h.year}</span>
+						</div>
+					{/each}
+				</div>
+			</div>
+		{/if}
+
 		<!-- Unit Views (Stacking Plan / All Units Table / Sales Tape) -->
 		{#if profile.units.length > 0}
 			<div class="res-controls">
@@ -870,6 +908,46 @@
 						</li>
 					{/each}
 				</ul>
+			</div>
+		{/if}
+
+		<!-- Same-Block Comparable Buildings (from recorded NYC DOF sales on this tax block) -->
+		{#if profile.blockComps && profile.blockComps.length > 0}
+			<div class="comps-section">
+				<p class="bsb-kicker">SAME-BLOCK RECORDED SALES COMPS</p>
+				<div class="comps-grid">
+					{#each profile.blockComps as comp}
+						{#if comp.href}
+							<a href={comp.href} class="comp-card clickable">
+								<div class="cc-top">
+									<strong class="cc-addr">{comp.address}</strong>
+									<span class="cc-kind">{comp.kind}</span>
+								</div>
+								<div class="cc-metrics">
+									<strong class="cc-price">{compactMoney(comp.medianPrice)}</strong>
+									{#if comp.medianPsf}
+										<span class="cc-psf">${comp.medianPsf.toLocaleString()}/sf</span>
+									{/if}
+									<span class="cc-cnt">{comp.salesCount} {comp.salesCount === 1 ? 'sale' : 'sales'} · {comp.latestDate.slice(0, 4)}</span>
+								</div>
+							</a>
+						{:else}
+							<div class="comp-card">
+								<div class="cc-top">
+									<strong class="cc-addr">{comp.address}</strong>
+									<span class="cc-kind">{comp.kind}</span>
+								</div>
+								<div class="cc-metrics">
+									<strong class="cc-price">{compactMoney(comp.medianPrice)}</strong>
+									{#if comp.medianPsf}
+										<span class="cc-psf">${comp.medianPsf.toLocaleString()}/sf</span>
+									{/if}
+									<span class="cc-cnt">{comp.salesCount} {comp.salesCount === 1 ? 'sale' : 'sales'} · {comp.latestDate.slice(0, 4)}</span>
+								</div>
+							</div>
+						{/if}
+					{/each}
+				</div>
 			</div>
 		{/if}
 	</section>
@@ -1811,6 +1889,159 @@
 		padding: 5px 10px;
 		border-radius: 6px;
 		cursor: pointer;
+	}
+
+	/* Neutral DOF Rent Stabilization Strip */
+	.rs-box {
+		padding: 10px 12px;
+		border-radius: 8px;
+		background: var(--quiet);
+		border: 1px solid var(--rule);
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.rs-top {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		font-size: 0.8rem;
+		color: var(--ink);
+	}
+
+	.rs-delta {
+		font-style: normal;
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		color: var(--muted);
+		margin-left: 4px;
+	}
+
+	.rs-years {
+		display: grid;
+		grid-template-columns: repeat(7, minmax(0, 1fr));
+		gap: 6px;
+		padding-top: 2px;
+	}
+
+	.rs-col {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 3px;
+	}
+
+	.rs-num {
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		font-weight: 600;
+		color: var(--ink-soft);
+	}
+
+	.rs-bar-track {
+		height: 24px;
+		width: 100%;
+		max-width: 28px;
+		display: flex;
+		align-items: flex-end;
+		justify-content: center;
+		border-bottom: 1px solid var(--rule);
+	}
+
+	.rs-bar {
+		width: 100%;
+		border-radius: 2px 2px 0 0;
+		background: var(--ink-soft);
+		opacity: 0.72;
+	}
+
+	.rs-yr {
+		font-family: var(--font-mono);
+		font-size: 0.62rem;
+		color: var(--muted);
+	}
+
+	/* Same-Block Comps Strip */
+	.comps-section {
+		border-top: 1px solid var(--rule);
+		padding-top: 12px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.comps-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+		gap: 8px;
+	}
+
+	.comp-card {
+		padding: 9px 11px;
+		border-radius: 8px;
+		background: var(--quiet);
+		border: 1px solid var(--rule);
+		text-decoration: none;
+		color: inherit;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		transition: border-color 0.14s, background 0.14s;
+	}
+
+	.comp-card.clickable:hover {
+		border-color: var(--ink);
+		background: var(--panel);
+	}
+
+	.cc-top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+	}
+
+	.cc-addr {
+		font-size: 0.8rem;
+		font-weight: 600;
+		color: var(--ink);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.cc-kind {
+		font-family: var(--font-mono);
+		font-size: 0.63rem;
+		text-transform: capitalize;
+		color: var(--muted);
+		flex-shrink: 0;
+	}
+
+	.cc-metrics {
+		display: flex;
+		align-items: baseline;
+		gap: 7px;
+		flex-wrap: wrap;
+		font-family: var(--font-mono);
+	}
+
+	.cc-price {
+		font-size: 0.84rem;
+		color: var(--ink);
+	}
+
+	.cc-psf {
+		font-size: 0.72rem;
+		color: var(--ink-soft);
+	}
+
+	.cc-cnt {
+		margin-left: auto;
+		font-size: 0.68rem;
+		color: var(--muted);
 	}
 
 	/* Skeleton */

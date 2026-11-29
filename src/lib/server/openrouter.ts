@@ -31,6 +31,19 @@ export function getDefaultModel(platform?: App.Platform, online = false): string
 	return base;
 }
 
+/**
+ * High-speed, ultra-low-cost model for deterministic JSON extraction, tense rewrites,
+ * vision facade checks, and synthesis when Google Places + NYC records already provide full ground truth.
+ */
+export function getFastModel(platform?: App.Platform): string {
+	const custom = (
+		env.OPENROUTER_FAST_MODEL ||
+		(platform?.env as Record<string, string> | undefined)?.OPENROUTER_FAST_MODEL ||
+		''
+	).trim();
+	return custom || 'google/gemini-2.5-flash-lite';
+}
+
 export function getModelList(platform?: App.Platform, online = false): string[] {
 	const custom = (
 		env.OPENROUTER_MODEL ||

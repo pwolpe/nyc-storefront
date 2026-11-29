@@ -6,7 +6,7 @@ import { PersistentCache } from '$lib/server/cache';
 import {
 	callOpenRouter,
 	extractJsonObject,
-	getDefaultModel,
+	getFastModel,
 	getOpenRouterKey
 } from '$lib/server/openrouter';
 
@@ -201,8 +201,8 @@ Inspect the ground floor of this photo and return strict JSON.`;
 
 		const ai = await callOpenRouter({
 			apiKey: orKey,
-			model: getDefaultModel(platform, false),
-			fallbackModels: ['openai/gpt-4o-mini', 'google/gemini-2.5-flash'],
+			model: getFastModel(platform),
+			fallbackModels: ['google/gemini-2.5-flash', 'openai/gpt-4o-mini'],
 			system,
 			user,
 			imageDataUrl: dataUrl,

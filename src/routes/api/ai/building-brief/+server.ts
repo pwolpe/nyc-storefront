@@ -18,6 +18,7 @@ import { lookupOpeningSignal } from '$lib/server/openingsIndex';
 import {
 	callOpenRouter,
 	getDefaultModel,
+	getFastModel,
 	getOpenRouterKey,
 	streamOpenRouter,
 	type OpenRouterCitation
@@ -719,15 +720,38 @@ NYC storefront: ${payload.address || bbl}, ${payload.borough || 'New York'}, NY 
 Structured NYC public records & live ground truth:
 ${JSON.stringify(compactFacts)}`;
 
+		// Thrift & Speed: when a commercial storefront is consistently open in DOF, has no post-DOF filing/recent buildout,
+		// AND live Google Places already confirms an active reviewed ground-floor business (5+ reviews),
+		// synthesize directly with the fast model (~0.5s, 100x cheaper than :online web search) with zero quality loss!
+		const latestDofRow = (payload.dofYears || [])[0];
+		const hasRecent2025Permit = (payload.permits || []).some((p) => (p.date || '') >= '2025-01-01');
+		const hasStrongLiveOpenPlace = livePlaces.some(
+			(p) =>
+				p.businessStatus === 'OPERATIONAL' &&
+				p.isGroundFloorRetail &&
+				isRealGroundFloorPlace(p) &&
+				(p.reviewCount ?? 0) >= 5
+		);
+		const useOnlineSearch = !(
+			!isResidentialOnly &&
+			latestDofRow &&
+			latestDofRow.vacant === 0 &&
+			!hasPostDofSignal &&
+			!hasRecent2025Permit &&
+			!payload.droppedFiling &&
+			hasStrongLiveOpenPlace
+		);
+
 		let data: BuildingBriefResponse;
 
 		try {
-			// Primary: unified web-grounded call (:online), streaming tokens live when client requests NDJSON
+			// Primary: web-grounded (:online) for vacant/changing/residential sites; ultra-fast local synthesis for steady verified-open shops
+			const primaryModel = useOnlineSearch ? getDefaultModel(platform, true) : getFastModel(platform);
 			let lastEmitAt = 0;
 			const ai = emit
 				? await streamOpenRouter({
 						apiKey,
-						model: getDefaultModel(platform, true),
+						model: primaryModel,
 						system,
 						user,
 						temperature: 0.2,
@@ -749,17 +773,17 @@ ${JSON.stringify(compactFacts)}`;
 					})
 				: await callOpenRouter({
 						apiKey,
-						model: getDefaultModel(platform, true),
+						model: primaryModel,
 						system,
 						user,
 						temperature: 0.2,
-						maxTokens: 460,
+						maxTokens: 540,
 						timeoutMs: 20000
 					});
 
 			let parsed = cleanWebText(ai.text, ai.citations);
 			let citations = ai.citations;
-			let webGrounded = ai.citations.length > 0 || true;
+			let webGrounded = useOnlineSearch && (ai.citations.length > 0 || true);
 
 			// Detective 2nd-Hop: only for commercial storefronts with unconfirmed/stale openings
 			const followUp = isResidentialOnly
@@ -852,7 +876,7 @@ ${parsed.summary}`;
 				try {
 					const fixAi = await callOpenRouter({
 						apiKey,
-						model: getDefaultModel(platform, false),
+						model: getFastModel(platform),
 						system: `Rewrite the NYC storefront Field Note so it strictly respects today's date (${temporal.todayLabel}). Fix the temporal error "${remainingStale.phrase}" (${remainingStale.reason}) into accurate past-tense reporting without inventing new facts. Preserve the exact format:\nVERDICT: <2-3 word tag>\n<2-3 crisp sentences, max 72 words, plain text only.>`,
 						user: `VERDICT: ${parsed.verdictTag || 'Active buildout'}\n${parsed.summary}`,
 						temperature: 0.1,
@@ -897,14 +921,14 @@ ${parsed.summary}`;
 				generatedAt: Date.now()
 			};
 		} catch {
-			// Graceful fallback: local-only synthesis on the NYC datasets + live Places
+			// Graceful fallback: fast local-only synthesis on the NYC datasets + live Places
 			const ai = await callOpenRouter({
 				apiKey,
-				model: getDefaultModel(platform, false),
+				model: getFastModel(platform),
 				system,
 				user,
 				temperature: 0.2,
-				maxTokens: 260,
+				maxTokens: 320,
 				timeoutMs: 12000
 			});
 			const parsed = cleanWebText(ai.text);

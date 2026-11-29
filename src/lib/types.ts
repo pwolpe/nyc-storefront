@@ -626,6 +626,26 @@ export interface DofComparableValuation {
 	marketValuePerSqft: number | null;
 }
 
+export interface RentStabilizationInfo {
+	latestYear: number;
+	latestUnits: number;
+	earliestYear: number;
+	earliestUnits: number;
+	peakUnits: number;
+	netChange: number;
+	history: Array<{ year: number; units: number | null }>;
+}
+
+export interface NearbyBuildingComp {
+	address: string;
+	kind: 'condo' | 'coop' | 'townhouse' | 'rental';
+	salesCount: number;
+	medianPrice: number;
+	medianPsf: number | null;
+	latestDate: string;
+	href: string | null;
+}
+
 export interface ResidentialProfile {
 	bbl: string;
 	ownershipKind: ResidentialOwnershipKind;
@@ -666,4 +686,6 @@ export interface ResidentialProfile {
 	} | null;
 	hpdViolations: HpdViolationsSummary | null;
 	dofComparable: DofComparableValuation | null;
+	rentStabilization: RentStabilizationInfo | null;
+	blockComps: NearbyBuildingComp[];
 }

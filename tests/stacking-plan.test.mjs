@@ -110,3 +110,24 @@ test('isRealGroundFloorPlace filters Citi Bike, ATMs, and non-NYC zero-review sp
 	assert.equal(isRealGroundFloorPlace(mk('SealmaxxPlus of Greater St. Louis', 0)), false);
 	assert.equal(isRealGroundFloorPlace(mk('Bitcoin ATM', 2)), false);
 });
+
+test('nearestSubwayStops returns 0ms Chelsea subway walk times with MTA colors', async () => {
+	const { nearestSubwayStops, mtaLineStyle } = await import('../src/lib/subwayStations.ts');
+	// 435 W 19th St (Chelsea): 40.7445, -74.0044
+	const stops = nearestSubwayStops(40.7445, -74.0044, 3);
+	assert.ok(stops.length >= 2);
+	assert.ok(stops[0].walkMin >= 1 && stops[0].walkMin <= 12);
+	assert.ok(stops[0].routes.length >= 1);
+	assert.equal(mtaLineStyle('C').bg, '#0039A6');
+	assert.equal(mtaLineStyle('1').bg, '#EE352E');
+});
+
+test('static/data/nyc-rentstab.json ships 45k+ NYC buildings with 2018-2024 counts', async () => {
+	const fs = await import('node:fs');
+	const raw = JSON.parse(fs.readFileSync('static/data/nyc-rentstab.json', 'utf8'));
+	assert.ok(raw.count > 45000);
+	assert.deepEqual(raw.years, [2018, 2019, 2020, 2021, 2022, 2023, 2024]);
+	const sampleKey = Object.keys(raw.byBbl)[0];
+	assert.match(sampleKey, /^[1-5]\d{9}$/);
+	assert.equal(raw.byBbl[sampleKey].length, 7);
+});

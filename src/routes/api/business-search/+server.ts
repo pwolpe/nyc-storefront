@@ -7,7 +7,7 @@ import { getOpeningsIndex } from '$lib/server/openingsIndex';
 import {
 	callOpenRouter,
 	extractJsonObject,
-	getDefaultModel,
+	getFastModel,
 	getOpenRouterKey
 } from '$lib/server/openrouter';
 import {
@@ -226,7 +226,7 @@ async function resolveHistoricVenueViaAi(
 	try {
 		const ai = await callOpenRouter({
 			apiKey: orKey,
-			model: getDefaultModel(platform, false),
+			model: getFastModel(platform),
 			system: `You are a New York City local history & retail directory expert.
 Given a user search string (which may contain minor typos or dropped apostrophes, e.g. "Billmarks West" -> "Billymark's West", "Chumleys" -> "Chumley's"), identify if it refers to a real current or former NYC storefront business, bar, restaurant, theater, or shop.
 Return strict JSON only:

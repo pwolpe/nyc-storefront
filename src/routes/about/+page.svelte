@@ -210,8 +210,10 @@
 					<dt>Condo, Co-op &amp; Unit Sales</dt>
 					<dd>
 						NYC DOF FY2027 Property Valuation &amp; Assessment Roll (unit square footage, common
-						interest %, tax class, owners), DOF Annualized &amp; Rolling Sales (through 2026),
-						DOF Co-op/Condo Comparable NOI valuations, and HPD Open Housing Maintenance Violations
+						interest %, tax class, owners), DOF Annualized &amp; Rolling Sales (through 2026) with
+						same-block comps, DOF Co-op/Condo Comparable NOI valuations, DOF Rent Stabilization
+						counts (2018–2024 via NYCDB / JustFix), HPD Open Housing Violations, and NY State MTA
+						Subway Stations (445 complexes)
 					</dd>
 
 					<dt>Ownership &amp; Shell LLCs</dt>

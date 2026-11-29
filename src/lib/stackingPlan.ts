@@ -10,9 +10,13 @@ export function isRealGroundFloorPlace(p: BuildingLivePlace): boolean {
 	if (!name) return false;
 	const lower = name.toLowerCase();
 	if (
-		/\b(citi\s*bike|citibike|atm|bitcoin\s*atm|amazon\s*locker|ups\s*drop|fedex\s*drop|usps\s*collection|mail\s*box|bus\s*stop|subway\s*station|electric\s*vehicle\s*charging|ev\s*charging|parking\s*meter)\b/i.test(
+		/\b(citi\s*bike|citibike|atm|bitcoin\s*atm|amazon\s*locker|ups\s*drop|fedex\s*drop|usps\s*collection|mail\s*box|bus\s*stop|bus\s*station|subway\s*station|electric\s*vehicle\s*charging|ev\s*charging|parking\s*meter|shared\s+apt|apartment\s+rental|\d+br\s+in\s+)\b/i.test(
 			lower
-		)
+		) ||
+		/^(?:\d+\s*(?:av|ave|st)|[ewns]\s*\d+\s*st)\s*\/\s*(?:\d+\s*(?:av|ave|st)|[ewns]\s*\d+\s*st)$/i.test(
+			name
+		) ||
+		/-\s*apartment$/i.test(lower)
 	) {
 		return false;
 	}

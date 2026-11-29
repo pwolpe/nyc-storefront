@@ -1,6 +1,8 @@
 import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
+import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
+import { lookupRentStabilization } from '$lib/server/rentStabIndex';
 import {
 	buildStackingPlan,
 	classifyUnitCategory,
@@ -15,6 +17,7 @@ import type { RequestHandler } from './$types';
 import type {
 	DofComparableValuation,
 	HpdViolationsSummary,
+	NearbyBuildingComp,
 	ResidentialOwnershipKind,
 	ResidentialProfile,
 	ResidentialUnit,
@@ -195,6 +198,115 @@ function normalizeSalesRows(
 	return out;
 }
 
+function cleanStreetAddrTitle(raw: string): string {
+	const base = (raw || '').split(',')[0].trim().replace(/\s+/g, ' ');
+	if (!base) return '';
+	return base
+		.toLowerCase()
+		.replace(/\b([a-z])/g, (c) => c.toUpperCase())
+		.replace(/\b(\d+)(St|Nd|Rd|Th)\b/g, (_, n, suf) => `${n}${suf.toLowerCase()}`)
+		.replace(/\bWest\b/g, 'W')
+		.replace(/\bEast\b/g, 'E')
+		.replace(/\bStreet\b/g, 'St')
+		.replace(/\bAvenue\b/g, 'Ave');
+}
+
+function inferCompKind(bldgClass: string): NearbyBuildingComp['kind'] | null {
+	const c = (bldgClass || '').trim().toUpperCase();
+	if (c.startsWith('R') && c !== 'R9') return 'condo';
+	if (c === 'C6' || c === 'C8' || c === 'D0' || c === 'D4' || c === 'R9') return 'coop';
+	if (c.startsWith('A') || c.startsWith('B') || c === 'C0') return 'townhouse';
+	if (c.startsWith('C') || c.startsWith('D')) return 'rental';
+	return null;
+}
+
+function buildBlockComps(
+	rollingRows: Record<string, string>[],
+	annualRows: Record<string, string>[],
+	excludeLots: Set<string> | null,
+	selfOwnership: ResidentialOwnershipKind
+): NearbyBuildingComp[] {
+	const seenSale = new Set<string>();
+	const groups = new Map<
+		string,
+		{
+			address: string;
+			kind: NearbyBuildingComp['kind'];
+			prices: number[];
+			psfs: number[];
+			latestDate: string;
+		}
+	>();
+
+	for (const r of [...rollingRows, ...annualRows]) {
+		const lot = String(parseInt((r.lot || '').trim(), 10) || '');
+		if (excludeLots && lot && excludeLots.has(lot)) continue;
+		const price = parseIntSafe(r.sale_price);
+		if (!price || price < 100000) continue;
+		const date = (r.sale_date || '').slice(0, 10);
+		if (!date) continue;
+		const cls = (
+			r.building_class_at_time_of ||
+			r.building_class_at_present ||
+			r.building_class_as_of_final ||
+			''
+		)
+			.trim()
+			.toUpperCase();
+		const kind = inferCompKind(cls);
+		if (!kind) continue;
+
+		const addr = cleanStreetAddrTitle(r.address || '');
+		if (!addr || !/^\d/.test(addr)) continue;
+		const normKey = addr.toLowerCase().replace(/[^a-z0-9]/g, '');
+		const saleKey = `${lot}|${date}|${price}`;
+		if (seenSale.has(saleKey)) continue;
+		seenSale.add(saleKey);
+
+		const sqft = parseIntSafe(r.gross_square_feet);
+		const psf = sqft && sqft >= 200 && sqft <= 30000 ? Math.round(price / sqft) : null;
+
+		let g = groups.get(normKey);
+		if (!g) {
+			g = { address: addr, kind, prices: [], psfs: [], latestDate: date };
+			groups.set(normKey, g);
+		}
+		g.prices.push(price);
+		if (psf && psf >= 150 && psf <= 15000) g.psfs.push(psf);
+		if (date > g.latestDate) g.latestDate = date;
+	}
+
+	const preferredKind: NearbyBuildingComp['kind'] | null =
+		selfOwnership === 'condo' ||
+		selfOwnership === 'coop' ||
+		selfOwnership === 'townhouse' ||
+		selfOwnership === 'rental'
+			? selfOwnership
+			: null;
+
+	return [...groups.values()]
+		.sort((a, b) => {
+			const aMatch = preferredKind && a.kind === preferredKind ? 1 : 0;
+			const bMatch = preferredKind && b.kind === preferredKind ? 1 : 0;
+			if (aMatch !== bMatch) return bMatch - aMatch;
+			if (b.prices.length !== a.prices.length) return b.prices.length - a.prices.length;
+			return b.latestDate.localeCompare(a.latestDate);
+		})
+		.slice(0, 3)
+		.map((g) => {
+			const hit = findLocationByAddressOrCoord(g.address);
+			return {
+				address: g.address,
+				kind: g.kind,
+				salesCount: g.prices.length,
+				medianPrice: medianOf(g.prices) || g.prices[0],
+				medianPsf: medianOf(g.psfs),
+				latestDate: g.latestDate,
+				href: hit ? `/cluster/${hit.loc.cid}/block/${hit.loc.sid}/building/${hit.bbl}` : null
+			};
+		});
+}
+
 async function fetchFreshResidential(
 	rawBbl: string,
 	hintBldgClass: string,
@@ -228,9 +340,7 @@ async function fetchFreshResidential(
 			$group: 'class'
 		}).toString();
 
-	const salesWhere = likelyCondo
-		? `borough='${boroCode}' AND block='${blockNum}' AND lot >= '1001' AND lot < '7500' AND sale_price > 10000`
-		: `borough='${boroCode}' AND block='${blockNum}' AND lot='${lotNum}' AND sale_price > 10000`;
+	const salesWhere = `borough='${boroCode}' AND block='${blockNum}' AND sale_price > 50000`;
 
 	const annualSalesUrl =
 		'https://data.cityofnewyork.us/resource/w2pb-icbu.json?' +
@@ -238,7 +348,7 @@ async function fetchFreshResidential(
 			$select: 'lot,address,apartment_number,sale_price,sale_date,gross_square_feet,building_class_at_time_of',
 			$where: salesWhere,
 			$order: 'sale_date DESC',
-			$limit: likelyCondo ? '500' : '250'
+			$limit: '550'
 		}).toString();
 
 	const rollingSalesUrl =
@@ -247,7 +357,7 @@ async function fetchFreshResidential(
 			$select: 'lot,address,apartment_number,sale_price,sale_date,gross_square_feet,building_class_at_time_of,building_class_at_present',
 			$where: salesWhere,
 			$order: 'sale_date DESC',
-			$limit: likelyCondo ? '160' : '80'
+			$limit: '180'
 		}).toString();
 
 	const [assessRows, hpdRows, annualRows, rollingRows] = await Promise.all([
@@ -623,6 +733,9 @@ async function fetchFreshResidential(
 			? units.length
 			: Math.max(residentialUnitCount, assessUnits, hintUnitsRes);
 
+	const rentStabilization = lookupRentStabilization(rawBbl);
+	const blockComps = buildBlockComps(rollingRows, annualRows, allowedSalesLots, ownershipKind);
+
 	return {
 		bbl: rawBbl,
 		ownershipKind,
@@ -657,7 +770,9 @@ async function fetchFreshResidential(
 		},
 		sponsorConcentration,
 		hpdViolations,
-		dofComparable
+		dofComparable,
+		rentStabilization,
+		blockComps
 	};
 }
 
@@ -671,7 +786,7 @@ export const GET: RequestHandler = async ({ url }) => {
 	const hintUnitsRes = parseInt(url.searchParams.get('unitsRes') || '0', 10) || 0;
 	const hintStories = parseInt(url.searchParams.get('stories') || '0', 10) || null;
 
-	const cacheKey = `v6:${rawBbl}:${hintBldgClass || 'x'}`;
+	const cacheKey = `v7:${rawBbl}:${hintBldgClass || 'x'}`;
 	const cached = residentialCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
