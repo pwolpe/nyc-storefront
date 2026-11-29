@@ -377,16 +377,25 @@
 
 <svelte:head>
 	<title>{cluster.name} ({pct(cluster.vacancy_rate, 1)}) — NYC Storefront Vacancy</title>
-	<meta property="og:title" content="{cluster.name} · {pct(cluster.vacancy_rate, 1)} Vacant — NYC Storefront Vacancy" />
+	<meta
+		name="description"
+		content="{cluster.vacant_storefronts} of {cluster.total_storefronts} storefronts empty across {cluster.segment_count} blocks in {cluster.borough}."
+	/>
+	<meta property="og:url" content="https://nycstorefront.com/cluster/{cluster.id}" />
+	<meta property="og:title" content="{cluster.name} · {pct(cluster.vacancy_rate, 1)} Vacant" />
 	<meta
 		property="og:description"
 		content="{cluster.vacant_storefronts} of {cluster.total_storefronts} storefronts empty across {cluster.segment_count} blocks in {cluster.borough}. Explore block by block on nycstorefront.com."
 	/>
+	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
 	<meta name="twitter:title" content="{cluster.name} · {pct(cluster.vacancy_rate, 1)} Vacant" />
 	<meta
 		name="twitter:description"
 		content="{cluster.vacant_storefronts}/{cluster.total_storefronts} storefronts empty across {cluster.segment_count} blocks in {cluster.borough}."
 	/>
+	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
 </svelte:head>
 
 <div class="shell">

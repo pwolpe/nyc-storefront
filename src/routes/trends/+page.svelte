@@ -384,6 +384,13 @@
 
 <svelte:head>
 	<title>Trends — NYC Storefront Vacancy</title>
+	<meta name="description" content="Quarterly NYC Comptroller storefront vacancy trends by borough and retail category." />
+	<meta property="og:url" content="https://nycstorefront.com/trends" />
+	<meta property="og:title" content="NYC Storefront Vacancy Trends" />
+	<meta property="og:description" content="Quarterly NYC Comptroller storefront vacancy trends across all five boroughs and retail categories." />
+	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
+	<meta name="twitter:title" content="NYC Storefront Vacancy Trends" />
+	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
 </svelte:head>
 
 <div class="trends-shell">

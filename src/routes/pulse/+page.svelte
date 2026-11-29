@@ -144,6 +144,13 @@
 
 <svelte:head>
 	<title>Live Pulse — What’s Changing Now | NYC Storefront Vacancy</title>
+	<meta name="description" content="Every DOF-vacant NYC storefront showing 2026 reopenings, liquor/restaurant filings, buildout permits, and redevelopments." />
+	<meta property="og:url" content="https://nycstorefront.com/pulse" />
+	<meta property="og:title" content="NYC Live Pulse — What’s Opening & Reopening Now" />
+	<meta property="og:description" content="Every DOF-vacant NYC storefront showing 2026 reopenings, liquor/restaurant filings, buildout permits, and redevelopments." />
+	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
+	<meta name="twitter:title" content="NYC Live Pulse — What’s Opening & Reopening Now" />
+	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
 </svelte:head>
 
 <div class="page-shell">

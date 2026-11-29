@@ -47,6 +47,13 @@
 
 <svelte:head>
 	<title>NYC Council District {districtNum} — Storefront Scorecard | NYC Storefront Vacancy</title>
+	<meta name="description" content="Storefront vacancy, active post-2025 reopenings, and top vacant-storefront owners in NYC Council District {districtNum}." />
+	<meta property="og:url" content="https://nycstorefront.com/district/{districtNum}" />
+	<meta property="og:title" content="NYC Council District {districtNum} — Storefront Scorecard" />
+	<meta property="og:description" content="Storefront vacancy, active post-2025 reopenings, and top vacant-storefront owners in NYC Council District {districtNum}." />
+	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
+	<meta name="twitter:title" content="NYC Council District {districtNum} — Storefront Scorecard" />
+	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
 </svelte:head>
 
 <div class="page-shell">

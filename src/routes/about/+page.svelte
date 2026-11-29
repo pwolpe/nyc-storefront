@@ -14,6 +14,13 @@
 
 <svelte:head>
 	<title>About | NYC Storefront Vacancy</title>
+	<meta name="description" content="How NYC Storefront Vacancy combines NYC DOF, MapPLUTO, ACRIS, DOB, HPD, and live public records block by block." />
+	<meta property="og:url" content="https://nycstorefront.com/about" />
+	<meta property="og:title" content="About — NYC Storefront Vacancy" />
+	<meta property="og:description" content="How NYC Storefront Vacancy maps every commercial block in New York City from public records." />
+	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
+	<meta name="twitter:title" content="About — NYC Storefront Vacancy" />
+	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
 </svelte:head>
 
 <div class="page-shell">

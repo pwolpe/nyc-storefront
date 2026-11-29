@@ -115,6 +115,12 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			cachedLots,
 			params.bbl
 		);
+		const matchedLot =
+			[...(cachedLots?.sideA || []), ...(cachedLots?.sideB || [])].find(
+				(l) =>
+					l.bbl === params.bbl ||
+					l.storefronts.some((sf) => (sf.bbl || '').split('.')[0].trim() === params.bbl)
+			) ?? null;
 		return {
 			shard,
 			segment,
@@ -123,14 +129,14 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			nextBuilding,
 			sidewalkLabel,
 			initialDossier: cachedDossier,
+			initialLot: matchedLot,
 			initialAliases: findBblAliases(cachedLots, params.bbl)
 		};
 	}
 
-	// SSR (direct URL visits / crawlers / shared links): start all three in parallel.
-	// Warm server cache responds in ~25ms for complete SSR HTML; if cold Socrata takes >650ms,
-	// return the instant building shell fast while the server keeps warming the in-flight promise
-	// so client hydration joins the already-running fetch with zero duplicate upstream calls!
+	// SSR (direct URL visits / crawlers / iMessage link previews): start all three in parallel.
+	// Warm server cache responds in ~25ms for complete SSR HTML; give SSR up to 1400ms so shared
+	// links (even cold residential lots) get their exact street address & status in og:title/og:image.
 	const initialAliases = findBblAliases(cachedLots, params.bbl);
 	const buildingApiUrl =
 		`/api/building?bbl=${encodeURIComponent(params.bbl)}` +
@@ -148,9 +154,9 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			fetch(
 				`/api/block-lots?cluster=${encodeURIComponent(params.id)}&segment=${encodeURIComponent(params.segmentId)}`
 			),
-			650
+			1400
 		),
-		raceFast(fetch(buildingApiUrl), 650)
+		raceFast(fetch(buildingApiUrl), 1400)
 	]);
 
 	if (!res.ok) throw error(404, `Cluster "${params.id}" not found`);
@@ -180,6 +186,13 @@ export const load: PageLoad = async ({ params, fetch }) => {
 		}
 	}
 
+	const matchedLot =
+		[...(lotsData?.sideA || []), ...(lotsData?.sideB || [])].find(
+			(l) =>
+				l.bbl === params.bbl ||
+				l.storefronts.some((sf) => (sf.bbl || '').split('.')[0].trim() === params.bbl)
+		) ?? null;
+
 	const { prevBuilding, nextBuilding, sidewalkLabel } = _extractDoorNeighbors(lotsData, params.bbl);
 
 	return {
@@ -190,6 +203,7 @@ export const load: PageLoad = async ({ params, fetch }) => {
 		nextBuilding,
 		sidewalkLabel,
 		initialDossier,
+		initialLot: matchedLot,
 		initialAliases: findBblAliases(lotsData, params.bbl)
 	};
 };

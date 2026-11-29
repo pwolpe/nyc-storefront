@@ -50,7 +50,13 @@
 </script>
 
 <svelte:head>
-	<title>{xray ? `${xray.entityName} — Landlord Portfolio` : 'Landlord Scorecard'} | NYC Storefront Vacancy</title>
+	<title>{xray ? `${xray.entityName} — Landlord Portfolio` : ownerParam ? `${ownerParam} — Landlord Portfolio` : 'Landlord Scorecard'} | NYC Storefront Vacancy</title>
+	<meta property="og:url" content="https://nycstorefront.com/landlord/{bbl}" />
+	<meta property="og:title" content="{xray ? xray.entityName : ownerParam || 'Landlord Portfolio'} — NYC Storefront Vacancy" />
+	<meta property="og:description" content="Linked NYC buildings and storefront vacancy portfolio across NYC HPD, NYS DOS, MapPLUTO & DOF records." />
+	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
+	<meta name="twitter:title" content="{xray ? xray.entityName : ownerParam || 'Landlord Portfolio'} — NYC Storefront Vacancy" />
+	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
 </svelte:head>
 
 <div class="page-shell">

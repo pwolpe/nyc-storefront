@@ -449,16 +449,25 @@
 
 <svelte:head>
 	<title>{seg.streetName} ({seg.between}) — NYC Storefront Vacancy</title>
-	<meta property="og:title" content="{seg.streetName} ({seg.between}) · {pct(seg.rate, 1)} Vacant — NYC Storefront Vacancy" />
+	<meta
+		name="description"
+		content="{seg.vacant} of {seg.total} storefronts vacant on {seg.streetName} between {seg.between} ({cluster.borough})."
+	/>
+	<meta property="og:url" content="https://nycstorefront.com/cluster/{cluster.id}/block/{seg.id}" />
+	<meta property="og:title" content="{seg.streetName} ({seg.between}) · {pct(seg.rate, 1)} Vacant" />
 	<meta
 		property="og:description"
 		content="{seg.vacant} of {seg.total} storefronts vacant on {seg.streetName} between {seg.between} ({cluster.borough}). Walk every door and scrub 2019–2025 history."
 	/>
+	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
 	<meta name="twitter:title" content="{seg.streetName} ({seg.between}) · {pct(seg.rate, 1)} Vacant" />
 	<meta
 		name="twitter:description"
 		content="{seg.vacant}/{seg.total} storefronts vacant in {cluster.borough}. Explore the 2019–2025 Time Machine on nycstorefront.com."
 	/>
+	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
 </svelte:head>
 
 <div class="page-shell">

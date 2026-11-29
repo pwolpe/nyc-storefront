@@ -733,6 +733,16 @@
 
 	// 0ms instant preview from local block cache or cluster shard so cold visits never show a blank skeleton
 	const instantPreview = $derived.by(() => {
+		const initLot = data.initialLot;
+		if (initLot) {
+			return {
+				address: initLot.address,
+				lat: initLot.lat,
+				lng: initLot.lng,
+				meta: `${initLot.floors}F · ${initLot.landUseLabel}`,
+				hasExactAddress: true
+			};
+		}
 		const cachedLots = blockLotsClientCache.get(`${cluster.id}:${seg.id}`);
 		const allLots = cachedLots ? [...cachedLots.sideA, ...cachedLots.sideB] : [];
 		const lotHit = allLots.find(
@@ -743,7 +753,8 @@
 				address: lotHit.address,
 				lat: lotHit.lat,
 				lng: lotHit.lng,
-				meta: `${lotHit.floors}F · ${lotHit.landUseLabel}`
+				meta: `${lotHit.floors}F · ${lotHit.landUseLabel}`,
+				hasExactAddress: true
 			};
 		}
 		const sfHit = seg.storefronts.find((sf) => (sf.bbl || '').split('.')[0].trim() === bbl);
@@ -752,18 +763,55 @@
 				address: sfHit.address,
 				lat: sfHit.lat,
 				lng: sfHit.lng,
-				meta: sfHit.vacant ? 'Reported vacant in DOF' : sfHit.activity || 'Storefront'
+				meta: sfHit.vacant ? 'Reported vacant in DOF' : sfHit.activity || 'Storefront',
+				hasExactAddress: true
 			};
 		}
 		return {
 			address: seg.streetName,
 			lat: seg.center[1],
 			lng: seg.center[0],
-			meta: seg.between
+			meta: seg.between,
+			hasExactAddress: false
 		};
 	});
 
-	const displayTitle = $derived(dossier?.address || instantPreview.address || `BBL ${bbl}`);
+	const ssrDossier = $derived(
+		dossier?.bbl === bbl ? dossier : data.initialDossier?.bbl === bbl ? data.initialDossier : null
+	);
+	const displayTitle = $derived(ssrDossier?.address || instantPreview.address || `BBL ${bbl}`);
+	const ogUrl = $derived(`https://nycstorefront.com/cluster/${cluster.id}/block/${seg.id}/building/${bbl}`);
+	const ogImageUrl = $derived.by(() => {
+		const addr = ssrDossier?.address || (instantPreview.hasExactAddress ? instantPreview.address : '');
+		const boro = ssrDossier?.borough || cluster.borough;
+		const lat = ssrDossier?.lat ?? instantPreview.lat;
+		const lng = ssrDossier?.lng ?? instantPreview.lng;
+		if (addr && !addr.startsWith('BBL ')) {
+			const params = new URLSearchParams({ address: `${addr}, ${boro}, NY` });
+			if (lat != null && lng != null) {
+				params.set('lat', String(lat));
+				params.set('lng', String(lng));
+			}
+			return `https://nycstorefront.com/api/streetview?${params.toString()}`;
+		}
+		return 'https://nycstorefront.com/og-card.png';
+	});
+	const ogDescription = $derived.by(() => {
+		const latest = ssrDossier?.dofHistory[0];
+		const boro = ssrDossier?.borough || cluster.borough;
+		const blockCtx = `${seg.streetName} (${seg.between}), ${boro}`;
+		if (latest && latest.total > 0) {
+			const statusBit =
+				latest.vacant > 0
+					? `${latest.vacant} of ${latest.total} storefronts empty`
+					: `All ${latest.total} ${latest.total === 1 ? 'storefront' : 'storefronts'} open`;
+			return `${statusBit} · ${blockCtx} · 2019–${latest.year} storefront history, permits, deeds & live status.`;
+		}
+		if (ssrDossier?.landUseLabel) {
+			return `${ssrDossier.landUseLabel} · ${blockCtx} · NYC property records, sales, permits & building history.`;
+		}
+		return `${blockCtx} · NYC storefront occupancy history (2019–2025), ownership, permits & deeds.`;
+	});
 	const cityRecordUrl = $derived(
 		`https://a856-cityrecord.nyc.gov/Search?Keyword=${encodeURIComponent(dossier?.address || bbl)}`
 	);
@@ -1545,16 +1593,16 @@
 
 <svelte:head>
 	<title>{displayTitle} — NYC Storefront Vacancy</title>
-	<meta property="og:title" content="{displayTitle} ({seg.streetName}) — NYC Storefront Vacancy" />
-	<meta
-		property="og:description"
-		content="Storefront history (2019–2025), Landlord X-Ray, Street View Vision Audit, and live retail field note for {displayTitle} in {cluster.borough}."
-	/>
+	<meta name="description" content={ogDescription} />
+	<meta property="og:url" content={ogUrl} />
+	<meta property="og:title" content={displayTitle} />
+	<meta property="og:description" content={ogDescription} />
+	<meta property="og:image" content={ogImageUrl} />
+	<meta property="og:image:width" content={ogImageUrl.includes('/api/streetview') ? '1680' : '1200'} />
+	<meta property="og:image:height" content={ogImageUrl.includes('/api/streetview') ? '1040' : '630'} />
 	<meta name="twitter:title" content="{displayTitle} — NYC Storefront Vacancy" />
-	<meta
-		name="twitter:description"
-		content="Storefront history, Landlord X-Ray, and Street View audit for {displayTitle} on nycstorefront.com."
-	/>
+	<meta name="twitter:description" content={ogDescription} />
+	<meta name="twitter:image" content={ogImageUrl} />
 </svelte:head>
 
 <div class="page-shell">
