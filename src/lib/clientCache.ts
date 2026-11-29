@@ -67,6 +67,7 @@ export interface CachedFieldNote {
 	bbl: string;
 	verdictTag?: string;
 	summary: string;
+	storyBeats?: import('$lib/types').BuildingStoryBeat[];
 	citations: Array<{ title: string; url: string }>;
 	webGrounded: boolean;
 	liveReconciliation?: LiveReconciliation | null;

@@ -1,4 +1,9 @@
-import type { BuildingListingSignal, BuildingLivePlace, LiveReconciliation } from '$lib/types';
+import type {
+	BuildingListingSignal,
+	BuildingLivePlace,
+	BuildingStoryBeat,
+	LiveReconciliation
+} from '$lib/types';
 import { PersistentCache } from './cache';
 import type { OpenRouterCitation } from './openrouter';
 
@@ -6,6 +11,7 @@ export interface BuildingBriefResponse {
 	configured: boolean;
 	verdictTag?: string;
 	summary: string;
+	storyBeats?: BuildingStoryBeat[];
 	citations: OpenRouterCitation[];
 	webGrounded: boolean;
 	liveReconciliation?: LiveReconciliation | null;
@@ -19,7 +25,7 @@ export const STABLE_BRIEF_TTL_MS = 1000 * 60 * 60 * 72; // 72h for steady storef
 export const FAST_BRIEF_TTL_MS = 1000 * 60 * 60 * 24; // 24h for buildouts / planned openings
 
 export const buildingBriefCache = new PersistentCache<BuildingBriefResponse>(
-	'ai-building-brief-v9',
+	'ai-building-brief-v11',
 	STABLE_BRIEF_TTL_MS,
 	1200
 );

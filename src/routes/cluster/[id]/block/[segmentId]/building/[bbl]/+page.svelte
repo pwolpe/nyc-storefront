@@ -10,6 +10,7 @@
 		BuildingDofYear,
 		BuildingListingSignal,
 		BuildingLivePlace,
+		BuildingStoryBeat,
 		LandlordXrayResponse,
 		LiveReconciliation,
 		ResidentialProfile,
@@ -19,6 +20,7 @@
 		buildTenantEras,
 		buildUnifiedTimeline,
 		buildYearEventsMap,
+		compressTimelineHighlights,
 		isRealGroundFloorPlace,
 		type TimelineEventKind
 	} from '$lib/buildingTimeline';
@@ -76,6 +78,7 @@
 
 	type EvidenceTab = 'timeline' | 'tenants' | 'permits' | 'acris' | 'oath' | 'c311';
 	let activeTab = $state<EvidenceTab>('timeline');
+	let timelineView = $state<'highlights' | 'full'>('highlights');
 	let timelineFilter = $state<'all' | TimelineEventKind>('all');
 	let showRawDofTable = $state(false);
 	let showAllRows = $state(false);
@@ -88,6 +91,7 @@
 		bbl: string;
 		verdictTag?: string;
 		summary: string;
+		storyBeats?: BuildingStoryBeat[];
 		citations: Array<{ title: string; url: string }>;
 		webGrounded: boolean;
 		liveReconciliation?: LiveReconciliation | null;
@@ -318,7 +322,7 @@
 		};
 	});
 
-	// Smart default Evidence tab: Unified Timeline leads for residential/mixed stories; never strand on an empty tab
+	// Always default to the crisp compressed Timeline Highlights view on every building
 	let lastTabBbl = '';
 	$effect(() => {
 		const d = dossier;
@@ -326,15 +330,10 @@
 		if (d.bbl !== lastTabBbl) {
 			lastTabBbl = d.bbl;
 			showAllRows = false;
+			timelineView = 'highlights';
 			timelineFilter = 'all';
 			showRawDofTable = false;
-			if (isResidentialOnly) {
-				activeTab = 'timeline';
-			} else if (d.tenants.length > 0) {
-				activeTab = 'tenants';
-			} else {
-				activeTab = 'timeline';
-			}
+			activeTab = 'timeline';
 		}
 	});
 
@@ -619,6 +618,7 @@
 					configured?: boolean;
 					verdictTag?: string;
 					summary?: string;
+					storyBeats?: BuildingStoryBeat[];
 					citations?: Array<{ title: string; url: string }>;
 					webGrounded?: boolean;
 					liveReconciliation?: LiveReconciliation | null;
@@ -643,6 +643,7 @@
 						bbl: d.bbl,
 						verdictTag: res.verdictTag,
 						summary: res.summary,
+						storyBeats: res.storyBeats,
 						citations: res.citations || [],
 						webGrounded: Boolean(res.webGrounded),
 						liveReconciliation: res.liveReconciliation ?? null,
@@ -783,8 +784,8 @@
 
 		const applyDossier = (json: BuildingDossier) => {
 			dossier = json;
-			if (json.tenants.length > 0 && json.dofHistory.length > 0) activeTab = 'tenants';
-			else activeTab = 'timeline';
+			activeTab = 'timeline';
+			timelineView = 'highlights';
 		};
 
 		const cached =
@@ -1371,6 +1372,29 @@
 		return unifiedTimeline.filter((e) => e.kind === timelineFilter);
 	});
 
+	const compressedHighlights = $derived.by(() => {
+		if (!dossier) return [];
+		return compressTimelineHighlights({
+			events: unifiedTimeline,
+			dossier,
+			residential: residentialProfile
+		});
+	});
+
+	const aiStoryBeats = $derived.by(() => {
+		if (
+			aiFieldNote &&
+			aiFieldNote.bbl === dossier?.bbl &&
+			aiFieldNote.storyBeats &&
+			aiFieldNote.storyBeats.length >= 2
+		) {
+			return aiFieldNote.storyBeats;
+		}
+		return null;
+	});
+
+	const activeStoryBeats = $derived(aiStoryBeats ?? compressedHighlights);
+
 	const maxTimelineUnits = $derived(
 		Math.max(1, ...timelineYears.map((t) => t.rec?.total ?? 0))
 	);
@@ -1451,6 +1475,7 @@
 
 	function jumpToFullDofHistory() {
 		activeTab = 'timeline';
+		timelineView = 'full';
 		timelineFilter = 'all';
 		showRawDofTable = true;
 		showAllRows = true;
@@ -2543,6 +2568,47 @@
 
 				<div class="ev-body">
 					{#if activeTab === 'timeline'}
+						<div class="tl-mode-bar">
+							<div class="tl-mode-seg" role="group" aria-label="Timeline detail level">
+								<button
+									type="button"
+									class="tl-mbtn"
+									class:active={timelineView === 'highlights'}
+									onclick={() => (timelineView = 'highlights')}
+								>
+									Highlights <em>{activeStoryBeats.length}</em>
+								</button>
+								<button
+									type="button"
+									class="tl-mbtn"
+									class:active={timelineView === 'full'}
+									onclick={() => (timelineView = 'full')}
+								>
+									Full log <em>{unifiedTimeline.length}</em>
+								</button>
+							</div>
+							{#if timelineView === 'highlights' && aiStoryBeats}
+								<span class="tl-ai-tag" title="Synthesized alongside the Field Note from NYC records & live web">
+									✦ Editorial summary
+								</span>
+							{/if}
+						</div>
+
+						{#if timelineView === 'highlights'}
+							{#if activeStoryBeats.length === 0}
+								<p class="empty-msg">No dated building milestones recorded yet.</p>
+							{:else}
+								<ol class="story-beats">
+									{#each activeStoryBeats as beat}
+										<li class="sb-row tone-{beat.tone || 'neutral'}">
+											<span class="sb-dot" aria-hidden="true"></span>
+											<span class="sb-year">{beat.year}</span>
+											<span class="sb-text">{beat.headline}</span>
+										</li>
+									{/each}
+								</ol>
+							{/if}
+						{:else}
 						<div class="tl-filters" role="group" aria-label="Filter timeline events">
 							<button
 								type="button"
@@ -2676,6 +2742,7 @@
 									Note: NYC DOF's 2023–2025 business-type labels are omitted due to a citywide category-mapping error in NYC Open Data; verified tenant names appear in the Timeline and Businesses &amp; Licenses tabs.
 								</p>
 							</details>
+						{/if}
 						{/if}
 					{:else if activeTab === 'tenants'}
 						{#if dossier.tenants.length === 0}
@@ -4961,6 +5028,109 @@
 	.yi-ev-pill.tone-accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
 
 	/* Unified Building Timeline Tab */
+	.tl-mode-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+		margin-bottom: 12px;
+	}
+
+	.tl-mode-seg {
+		display: inline-flex;
+		gap: 3px;
+		padding: 3px;
+		border-radius: 7px;
+		background: var(--quiet);
+		border: 1px solid var(--rule);
+	}
+
+	.tl-mbtn {
+		border: none;
+		background: transparent;
+		padding: 4px 10px;
+		border-radius: 5px;
+		font-size: 11.5px;
+		font-weight: 550;
+		color: var(--ink-soft);
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+
+	.tl-mbtn em {
+		font-style: normal;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		opacity: 0.7;
+	}
+
+	.tl-mbtn.active {
+		background: var(--panel);
+		color: var(--ink);
+		box-shadow: var(--shadow-sm);
+	}
+
+	.tl-ai-tag {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
+		letter-spacing: 0.02em;
+	}
+
+	.story-beats {
+		list-style: none;
+		margin: 0;
+		padding: 2px 0 2px 14px;
+		border-left: 1.5px solid var(--rule);
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.sb-row {
+		position: relative;
+		padding-left: 10px;
+		display: flex;
+		align-items: baseline;
+		gap: 10px;
+		font-size: 13px;
+		line-height: 1.45;
+	}
+
+	.sb-dot {
+		position: absolute;
+		left: -20px;
+		top: 6px;
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--muted-light);
+		border: 2px solid var(--panel);
+		box-shadow: 0 0 0 1px var(--rule);
+	}
+
+	.sb-row.tone-positive .sb-dot { background: var(--green); }
+	.sb-row.tone-negative .sb-dot { background: var(--red); }
+	.sb-row.tone-warning .sb-dot { background: var(--amber); }
+	.sb-row.tone-accent .sb-dot { background: var(--accent); }
+
+	.sb-year {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--muted);
+		min-width: 72px;
+		flex-shrink: 0;
+	}
+
+	.sb-text {
+		color: var(--ink);
+		font-weight: 500;
+	}
+
 	.tl-filters {
 		display: flex;
 		align-items: center;

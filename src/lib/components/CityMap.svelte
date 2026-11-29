@@ -62,7 +62,7 @@
 	import type { ClusterProps, ClustersFile, ComptrollerSummary } from '$lib/types';
 	import { pct, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import Sparkline from '$lib/components/Sparkline.svelte';
-	import { warmClusterShard } from '$lib/clientCache';
+	import { warmBuilding, warmClusterShard } from '$lib/clientCache';
 	import { EMPTY_HOVER_SEGMENTS } from '$lib/hoverHeatmap';
 	import {
 		BASEMAP_STYLE,
@@ -70,14 +70,11 @@
 		VACANCY_OPACITY_EXPR,
 		TREND_COLOR_EXPR,
 		TREND_OPACITY_EXPR,
-		PULSE_COLOR_EXPR,
-		PULSE_OPACITY_EXPR,
 		HOVER_CLEAR_SEGMENTS_PAINT,
 		HOVER_HOT_SEGMENTS_PAINT,
 		hoverBorderColorExpr,
 		spotlightOpacityExpr,
-		prepareStreetGridBasemap,
-		type MapColorMode
+		prepareStreetGridBasemap
 	} from '$lib/mapStyle';
 
 	interface Props {
@@ -115,7 +112,8 @@
 		};
 	}
 
-	let colorMode = $state<MapColorMode>('trend');
+	let colorMode = $state<'trend' | 'vacancy'>('trend');
+	let showLivePins = $state<boolean>(false);
 	let trendFilter = $state<TrendFilter>('all');
 	let activeBorough = $state<string>('NYC');
 	let edgeMarkers: maplibregl.Marker[] = [];
@@ -378,11 +376,7 @@
 			map.setPaintProperty(
 				'clusters-fill',
 				'fill-opacity',
-				colorMode === 'pulse'
-					? PULSE_OPACITY_EXPR
-					: colorMode === 'trend'
-						? TREND_OPACITY_EXPR
-						: VACANCY_OPACITY_EXPR
+				colorMode === 'trend' ? TREND_OPACITY_EXPR : VACANCY_OPACITY_EXPR
 			);
 			if (map.getLayer('clusters-chronic-hatch') && colorMode === 'trend') {
 				map.setPaintProperty('clusters-chronic-hatch', 'fill-opacity', 0.85);
@@ -479,18 +473,13 @@
 		}
 	}
 
-	function applyMapColorMode(mode: MapColorMode, activeId: string | null = hovered?.id ?? null) {
+	function applyMapColorMode(mode: 'trend' | 'vacancy', activeId: string | null = hovered?.id ?? null) {
 		if (!map || !map.getLayer('clusters-fill')) return;
 		if (mode !== 'trend') trendFilter = 'all';
-		if (mode !== 'pulse') hoveredPin = null;
 		map.setPaintProperty(
 			'clusters-fill',
 			'fill-color',
-			mode === 'pulse'
-				? PULSE_COLOR_EXPR
-				: mode === 'trend'
-					? TREND_COLOR_EXPR
-					: VACANCY_COLOR_EXPR
+			mode === 'trend' ? TREND_COLOR_EXPR : VACANCY_COLOR_EXPR
 		);
 		if (map.getLayer('clusters-chronic-hatch')) {
 			map.setLayoutProperty(
@@ -498,9 +487,6 @@
 				'visibility',
 				mode === 'trend' ? 'visible' : 'none'
 			);
-		}
-		if (map.getLayer('pulse-points')) {
-			map.setLayoutProperty('pulse-points', 'visibility', mode === 'pulse' ? 'visible' : 'none');
 		}
 		if (map.getLayer('clusters-hover-outline')) {
 			map.setPaintProperty('clusters-hover-outline', 'line-color', hoverBorderColorExpr(mode));
@@ -524,9 +510,17 @@
 		}
 	}
 
-	function setColorMode(mode: MapColorMode) {
+	function setColorMode(mode: 'trend' | 'vacancy') {
 		colorMode = mode;
 		applyMapColorMode(mode, hovered?.id ?? previewingChipId ?? null);
+	}
+
+	function toggleLivePins() {
+		showLivePins = !showLivePins;
+		if (!showLivePins) hoveredPin = null;
+		if (map && map.getLayer('pulse-points')) {
+			map.setLayoutProperty('pulse-points', 'visibility', showLivePins ? 'visible' : 'none');
+		}
 	}
 
 	function setSpotlight(activeId: string | null) {
@@ -759,13 +753,13 @@
 				underLabelsId
 			);
 
-			// Live post-DOF storefront activity pins (visible in Live Pulse lens)
+			// Live post-DOF storefront activity pins (optional overlay over Trend or Vacancy!)
 			map.addLayer({
 				id: 'pulse-points',
 				type: 'circle',
 				source: 'pulse-points',
 				layout: {
-					visibility: colorMode === 'pulse' ? 'visible' : 'none'
+					visibility: showLivePins ? 'visible' : 'none'
 				},
 				paint: {
 					'circle-radius': [
@@ -773,9 +767,9 @@
 						['linear'],
 						['zoom'],
 						10,
-						['match', ['get', 'kind'], 'reopened', 4.2, 'redev', 3.8, 2.4],
+						['match', ['get', 'kind'], 'reopened', 4.4, 'redev', 4.0, 2.6],
 						13,
-						['match', ['get', 'kind'], 'reopened', 6.0, 'redev', 5.2, 3.8],
+						['match', ['get', 'kind'], 'reopened', 6.2, 'redev', 5.4, 3.8],
 						16,
 						['match', ['get', 'kind'], 'reopened', 8.0, 'redev', 7.0, 5.5]
 					],
@@ -785,14 +779,14 @@
 						'reopened',
 						'#0e7c4f',
 						'redev',
-						'#475569',
+						'#d97706',
 						'opening',
 						'#0d9488',
 						'#14b8a6'
 					],
 					'circle-stroke-color': '#ffffff',
-					'circle-stroke-width': ['match', ['get', 'kind'], 'reopened', 1.8, 'redev', 1.5, 1.1],
-					'circle-opacity': 0.92
+					'circle-stroke-width': ['match', ['get', 'kind'], 'reopened', 1.9, 'redev', 1.6, 1.1],
+					'circle-opacity': 0.94
 				}
 			});
 
@@ -800,7 +794,11 @@
 				if (!map || !e.features?.length) return;
 				map.getCanvas().style.cursor = 'pointer';
 				const p = e.features[0].properties as unknown as PulsePointProps | undefined;
-				if (p?.bbl) hoveredPin = p;
+				if (p?.bbl) {
+					hoveredPin = p;
+					if (p.cid) warmClusterShard(p.cid);
+					warmBuilding(p.bbl);
+				}
 			});
 
 			map.on('mouseleave', 'pulse-points', () => {
@@ -854,7 +852,7 @@
 			});
 
 			map.on('click', 'clusters-fill', (e) => {
-				if (colorMode === 'pulse' && map) {
+				if (showLivePins && map) {
 					const pinHits = map.queryRenderedFeatures(e.point, { layers: ['pulse-points'] });
 					if (pinHits.length > 0) return;
 				}
@@ -1118,7 +1116,7 @@
 		</div>
 	</div>
 
-	<!-- Bottom-left lens + legend: map coloring paired directly with its color key -->
+	<!-- Bottom-left lens + 2026 live pins overlay + legend -->
 	<div class="map-controls-bar">
 		<div class="mode-toggle surface-float" role="group" aria-label="Map coloring">
 			<button
@@ -1135,28 +1133,25 @@
 			>
 				Vacancy
 			</button>
-			<button
-				type="button"
-				class="pulse-mode-btn"
-				class:active={colorMode === 'pulse'}
-				onclick={() => setColorMode('pulse')}
-				title="Post-DOF {dofYear} confirmed reopenings, active buildouts, liquor filings, and demolitions"
-			>
-				<span class="pm-dot" aria-hidden="true"></span>
-				Live Pulse
-			</button>
 		</div>
 
+		<button
+			type="button"
+			class="pins-toggle surface-float"
+			class:active={showLivePins}
+			aria-pressed={showLivePins}
+			onclick={toggleLivePins}
+			title="Overlay post-DOF {dofYear} confirmed reopenings, active buildouts, and demolitions on the map"
+		>
+			<span class="pm-dot" aria-hidden="true"></span>
+			<span>2026 Pins</span>
+			{#if livePulse}
+				<em class="pt-cnt">{numFmt(livePulse.totals.totalBuildings)}</em>
+			{/if}
+		</button>
+
 		<div class="legend surface-float" aria-label="Map color scale">
-			{#if colorMode === 'pulse'}
-				<span class="lg-label">SINCE DOF {dofYear}</span>
-				<span class="lg-step"><i class="lg-dot" style="background:#0e7c4f"></i>Reopened</span>
-				<span class="lg-step"><i class="lg-dot" style="background:#0d9488"></i>Opening / Buildout</span>
-				<span class="lg-step"><i class="lg-dot" style="background:#475569"></i>Demo / Redev</span>
-				{#if livePulse}
-					<span class="lg-step lg-total">{numFmt(livePulse.totals.totalBuildings)} sites</span>
-				{/if}
-			{:else if colorMode === 'vacancy'}
+			{#if colorMode === 'vacancy'}
 				<span class="lg-label">VACANCY</span>
 				<span class="lg-step"><i class="clear"></i>&lt;10%</span>
 				<span class="lg-step"><i style="background:rgba(235,107,73,0.45)"></i>10–15%</span>
@@ -1171,6 +1166,12 @@
 				<span class="lg-step" title="Flat year-over-year but chronically ≥16% empty"><i class="stuck-hatch"></i>Stuck ≥16%</span>
 				<span class="lg-step"><i style="background:rgba(224,72,38,0.48)"></i>Worsening</span>
 				<span class="lg-step"><i style="background:rgba(155,28,36,0.78)"></i>+4+ pts</span>
+			{/if}
+			{#if showLivePins}
+				<span class="lg-sep" aria-hidden="true">·</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#0e7c4f"></i>Reopened</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#0d9488"></i>Buildout</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#d97706"></i>Demo</span>
 			{/if}
 		</div>
 	</div>
@@ -1709,10 +1710,36 @@
 		color: #8c1420;
 	}
 
-	.pulse-mode-btn {
+	.pins-toggle {
+		border: 1px solid var(--rule);
+		background: rgba(255, 255, 255, 0.96);
+		color: var(--ink);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 6px 10px;
+		border-radius: 7px;
+		cursor: pointer;
 		display: inline-flex;
 		align-items: center;
-		gap: 5px;
+		gap: 6px;
+		transition: all 0.14s ease;
+	}
+
+	.pins-toggle:hover {
+		border-color: var(--ink);
+	}
+
+	.pins-toggle.active {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #ffffff;
+	}
+
+	.pt-cnt {
+		font-style: normal;
+		font-size: 10px;
+		opacity: 0.68;
 	}
 
 	.pm-dot {
@@ -1723,8 +1750,13 @@
 		flex: none;
 	}
 
-	.pulse-mode-btn.active .pm-dot {
+	.pins-toggle.active .pm-dot {
 		background: #4ade80;
+	}
+
+	.lg-sep {
+		color: var(--muted-light);
+		margin: 0 2px;
 	}
 
 	.lg-step i.lg-dot {

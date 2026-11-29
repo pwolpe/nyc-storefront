@@ -1,7 +1,12 @@
 import { json } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
-import type { BuildingListingSignal, BuildingLivePlace, LiveReconciliation } from '$lib/types';
+import type {
+	BuildingListingSignal,
+	BuildingLivePlace,
+	BuildingStoryBeat,
+	LiveReconciliation
+} from '$lib/types';
 import {
 	buildingBriefCache as briefCache,
 	FAST_BRIEF_TTL_MS as FAST_TTL_MS,
@@ -17,6 +22,7 @@ import {
 	streamOpenRouter,
 	type OpenRouterCitation
 } from '$lib/server/openrouter';
+import { isRealGroundFloorPlace } from '$lib/stackingPlan';
 import { lookupBuildingPlaces, type LivePlaceSignal } from '$lib/server/places';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import {
@@ -62,17 +68,55 @@ function parseListingLine(
 }
 
 function toClientPlaces(places: LivePlaceSignal[]): BuildingLivePlace[] {
-	return places.slice(0, 4).map((p) => ({
-		name: p.name,
-		businessStatus: p.businessStatus,
-		rating: p.rating,
-		reviewCount: p.reviewCount,
-		primaryType: p.primaryType,
-		isGroundFloorRetail: p.isGroundFloorRetail,
-		mapsUrl: p.mapsUrl,
-		openNow: p.openNow,
-		photoName: p.photoName
-	}));
+	return places
+		.filter((p) => p.businessStatus !== 'OPERATIONAL' || !p.isGroundFloorRetail || isRealGroundFloorPlace(p))
+		.slice(0, 4)
+		.map((p) => ({
+			name: p.name,
+			businessStatus: p.businessStatus,
+			rating: p.rating,
+			reviewCount: p.reviewCount,
+			primaryType: p.primaryType,
+			isGroundFloorRetail: p.isGroundFloorRetail,
+			mapsUrl: p.mapsUrl,
+			openNow: p.openNow,
+			photoName: p.photoName
+		}));
+}
+
+function inferBeatTone(headline: string): BuildingStoryBeat['tone'] {
+	const h = headline.toLowerCase();
+	if (/\b(open|opened|reopen|reopened|leased|debuted|operating|active)\b/.test(h)) return 'positive';
+	if (/\b(closed|shuttered|vacant|empty|dark|left|ended)\b/.test(h)) return 'negative';
+	if (/\b(demolish|demo|renovat|buildout|permit|redevelop|construction)\b/.test(h)) return 'warning';
+	if (/\b(sold|sale|bought|acquired|mortgage|refinanc|\$\d)\b/.test(h)) return 'accent';
+	return 'neutral';
+}
+
+function parseTimelineLines(rawBody: string): { body: string; storyBeats: BuildingStoryBeat[] } {
+	const lines = rawBody.split('\n');
+	const kept: string[] = [];
+	const beats: BuildingStoryBeat[] = [];
+	for (const line of lines) {
+		const m = line.match(/^\s*(?:[-*•]\s*)?TIMELINE\s*:\s*([^|]+)\|(.+)$/i);
+		if (m) {
+			const year = m[1].replace(/[*#"`]/g, '').trim().slice(0, 18);
+			const headline = m[2]
+				.replace(/[*#"`]/g, '')
+				.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
+				.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
+				.replace(/\s*\[[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\]]*)?\]/gi, '')
+				.replace(/\s*\[\d+\]/g, '')
+				.trim()
+				.slice(0, 110);
+			if (year && headline && beats.length < 5) {
+				beats.push({ year, headline, tone: inferBeatTone(headline) });
+			}
+		} else {
+			kept.push(line);
+		}
+	}
+	return { body: kept.join('\n').trim(), storyBeats: beats };
 }
 
 function parseStreamingDraft(raw: string): { verdictTag?: string; summary: string } {
@@ -97,6 +141,12 @@ function parseStreamingDraft(raw: string): { verdictTag?: string; summary: strin
 		rest = rest.slice(nl + 1).trimStart();
 	}
 
+	// Hide trailing TIMELINE: lines while streaming the Field Note summary prose
+	const timelineIdx = rest.search(/\n\s*(?:[-*•]\s*)?TIMELINE\s*:/i);
+	if (timelineIdx !== -1) {
+		rest = rest.slice(0, timelineIdx);
+	}
+
 	const summary = rest
 		.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
 		.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
@@ -112,7 +162,12 @@ function parseStreamingDraft(raw: string): { verdictTag?: string; summary: strin
 function cleanWebText(
 	raw: string,
 	citations: OpenRouterCitation[] = []
-): { verdictTag?: string; listing?: BuildingListingSignal | null; summary: string } {
+): {
+	verdictTag?: string;
+	listing?: BuildingListingSignal | null;
+	storyBeats?: BuildingStoryBeat[];
+	summary: string;
+} {
 	let verdictTag: string | undefined;
 	let listing: BuildingListingSignal | null = null;
 	let body = raw.trim();
@@ -128,6 +183,9 @@ function cleanWebText(
 		listing = parseListingLine(listingMatch[1], citations);
 		body = listingMatch[2].trim();
 	}
+
+	const { body: bodyWithoutTimeline, storyBeats } = parseTimelineLines(body);
+	body = bodyWithoutTimeline;
 
 	const summary = body
 		.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
@@ -155,7 +213,7 @@ function cleanWebText(
 		};
 	}
 
-	return { verdictTag, listing, summary };
+	return { verdictTag, listing, storyBeats: storyBeats.length > 0 ? storyBeats : undefined, summary };
 }
 
 function mergeCitations(
@@ -490,7 +548,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v9/${encodeURIComponent(bbl)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v11/${encodeURIComponent(bbl)}`
 	);
 	if (edgeCache) {
 		try {
@@ -575,14 +633,16 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 			consecutiveVacantYears: payload.consecutiveVacantYears,
 			blockContext: payload.blockContext,
 			liveGooglePlaces: livePlaces.length
-				? livePlaces.map((p) => ({
-						name: p.name,
-						status: p.businessStatus,
-						rating: p.rating,
-						reviews: p.reviewCount,
-						type: p.primaryType,
-						groundFloorRetail: p.isGroundFloorRetail
-					}))
+				? livePlaces
+						.filter((p) => p.businessStatus !== 'OPERATIONAL' || !p.isGroundFloorRetail || isRealGroundFloorPlace(p))
+						.map((p) => ({
+							name: p.name,
+							status: p.businessStatus,
+							rating: p.rating,
+							reviews: p.reviewCount,
+							type: p.primaryType,
+							groundFloorRetail: p.isGroundFloorRetail
+						}))
 				: null,
 			postDofFiling: postDofFiling
 				? {
@@ -628,7 +688,11 @@ GUIDELINES:
 
 Output format (strict, no markdown links, no inline [domain.com] tags, no bullets, no bolding):
 VERDICT: <2-3 word architectural/building tag like "Historic townhouse", "Landmark rowhouse", "Pre-war walk-up", "Pre-war co-op", "Residential condo", "Modern apartments", or "Residential brownstone">
-<2-3 tight journalistic sentences, max 72 words total.>`
+<2-3 tight journalistic sentences, max 72 words total.>
+TIMELINE: <year or span> | <crisp milestone, max 10 words>
+TIMELINE: <earlier year or span> | <key sale, conversion, or renovation>
+TIMELINE: <construction year> | <architectural origin or historic district>
+(Always output 3-4 TIMELINE lines newest-first covering recent sales/renovations, notable history, and original construction.)`
 			: `You are a sharp NYC retail & urbanism reporter writing a concise "Field Note" for a single storefront building for everyday readers (avoid city-agency jargon or cryptic tax codes).
 Combine the provided NYC public records (DOF filings, tenant/restaurant history, DOB permits, OATH, 311, post-DOF filings, ACRIS sales/mortgages, historic district & unused air rights), live Google Places ground truth (when present), WITH live web search for this exact address to report both the history and what is happening right now as of ${temporal.todayLabel}.
 
@@ -644,7 +708,11 @@ CRITICAL TEMPORAL & GROUND-TRUTH RULES:
 Output format (strict, no markdown links, no inline [domain.com] tags, no bullets, no bolding):
 VERDICT: <2-3 word status tag like "Now open", "Demolished", "Redevelopment", "Active buildout", "Delayed opening", "Active listing", "Recent turnover", "Long-term dark", "Open & busy", or "Mixed ground floor">
 LISTING: <ONLY include this line if a ground-floor unit is currently vacant: either "for_lease | <asking rent like $14,500/mo or $135/sf or none> | <brokerage name or none>" or "off_market" if no active commercial listing exists>
-<2-3 tight journalistic sentences, max 75 words total. If the building was demolished for new construction or is a shuttered site slated for redevelopment/new tower, state that clearly and use VERDICT "Demolished" or "Redevelopment". Name specific past/current businesses, asking rents, dates, permits, reviews, or brokerage listings only when verified. Never fabricate openings, rents, or closings; if live web has nothing new, synthesize the NYC records crisply.>`;
+<2-3 tight journalistic sentences, max 75 words total. If the building was demolished for new construction or is a shuttered site slated for redevelopment/new tower, state that clearly and use VERDICT "Demolished" or "Redevelopment". Name specific past/current businesses, asking rents, dates, permits, reviews, or brokerage listings only when verified. Never fabricate openings, rents, or closings; if live web has nothing new, synthesize the NYC records crisply.>
+TIMELINE: <year or span> | <crisp milestone, max 10 words>
+TIMELINE: <earlier year or span> | <prior tenant, sale, or renovation>
+TIMELINE: <earliest notable year> | <historical milestone or construction>
+(Always output 3-4 TIMELINE lines newest-first compressing the building's true story: current live status, notable past tenants, major sales or renovations.)`;
 
 		const user = `Today's date: ${temporal.todayLabel} (${temporal.seasonLabel}).
 NYC storefront: ${payload.address || bbl}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
@@ -663,7 +731,7 @@ ${JSON.stringify(compactFacts)}`;
 						system,
 						user,
 						temperature: 0.2,
-						maxTokens: 460,
+						maxTokens: 540,
 						timeoutMs: 20000,
 						onToken: (_delta, acc) => {
 							const now = Date.now();
@@ -769,7 +837,7 @@ ${parsed.summary}`;
 
 					const verified = cleanWebText(verifyAi.text);
 					if (verified.summary) {
-						parsed = verified;
+						parsed = { ...verified, storyBeats: verified.storyBeats || parsed.storyBeats };
 						citations = mergeCitations(citations, verifyAi.citations, 5);
 						webGrounded = true;
 					}
@@ -793,7 +861,7 @@ ${parsed.summary}`;
 					});
 					const fixed = cleanWebText(fixAi.text);
 					if (fixed.summary && !detectStaleFutureOpening(fixed.summary)) {
-						parsed = fixed;
+						parsed = { ...fixed, storyBeats: fixed.storyBeats || parsed.storyBeats };
 					}
 				} catch {
 					// non-fatal
@@ -817,6 +885,7 @@ ${parsed.summary}`;
 				configured: true,
 				verdictTag: parsed.verdictTag,
 				summary: parsed.summary,
+				storyBeats: parsed.storyBeats,
 				citations,
 				webGrounded,
 				liveReconciliation,
@@ -855,6 +924,7 @@ ${parsed.summary}`;
 				configured: true,
 				verdictTag: parsed.verdictTag,
 				summary: parsed.summary,
+				storyBeats: parsed.storyBeats,
 				citations: [],
 				webGrounded: false,
 				liveReconciliation,

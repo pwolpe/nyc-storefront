@@ -502,3 +502,167 @@ export function buildUnifiedTimeline(params: {
 	events.sort((a, b) => b.date.localeCompare(a.date));
 	return events;
 }
+
+/**
+ * Compress a verbose Unified Building Timeline (often 10–25 raw records) into 3–5 punchy,
+ * zero-noise story beats for instant 0ms reading. Groups repetitive DOF streaks and clustered
+ * condo/co-op unit closings while preserving live 2026 shifts, major deeds/renovations, and key tenants.
+ */
+export function compressTimelineHighlights(params: {
+	events: UnifiedTimelineEvent[];
+	dossier: BuildingDossier;
+	residential: ResidentialProfile | null;
+}): import('./types').BuildingStoryBeat[] {
+	const { events, dossier, residential } = params;
+	const beats: Array<{ sortKey: string; beat: import('./types').BuildingStoryBeat }> = [];
+
+	// 1. Live 2026 / post-DOF headline (always top priority if present)
+	const topLive = events.find((e) => e.kind === 'live');
+	if (topLive) {
+		beats.push({
+			sortKey: topLive.date,
+			beat: {
+				year: topLive.dateLabel,
+				headline: topLive.title,
+				tone: topLive.tone
+			}
+		});
+	}
+
+	// 2. Compressed Condo / Co-op sales cluster OR top whole-building sale
+	const unitSales = residential?.sales.filter((s) => s.price >= 50000) || [];
+	if (residential && unitSales.length >= 3 && residential.stats.medianSalePrice) {
+		const newestYr = unitSales[0].date.slice(0, 4);
+		const oldestYr = unitSales[unitSales.length - 1].date.slice(0, 4);
+		const span = newestYr === oldestYr ? newestYr : `${oldestYr}–${newestYr}`;
+		const med = moneyCompact(residential.stats.medianSalePrice);
+		const psf = residential.stats.medianPricePerSqft
+			? ` ($${residential.stats.medianPricePerSqft.toLocaleString()}/sf)`
+			: '';
+		beats.push({
+			sortKey: unitSales[0].date,
+			beat: {
+				year: span,
+				headline: `${unitSales.length} unit closings · median ${med}${psf}`,
+				tone: 'accent'
+			}
+		});
+	} else {
+		const majorSale = events.find((e) => e.kind === 'sale' && /sale|deed|sold/i.test(e.title));
+		if (majorSale) {
+			beats.push({
+				sortKey: majorSale.date,
+				beat: {
+					year: majorSale.dateLabel,
+					headline: majorSale.title,
+					tone: 'accent'
+				}
+			});
+		}
+	}
+
+	// 3. Storefront occupancy arc (1 crisp beat instead of 2–7 raw DOF rows)
+	if (dossier.dofHistory.length > 0) {
+		const asc = [...dossier.dofHistory].sort((a, b) => a.year - b.year);
+		const first = asc[0];
+		const latest = asc[asc.length - 1];
+		const span = first.year === latest.year ? `${latest.year}` : `${first.year}–${latest.year}`;
+		const everVacant = asc.some((y) => y.vacant > 0);
+		if (!everVacant) {
+			beats.push({
+				sortKey: `${latest.year}-06-01`,
+				beat: {
+					year: span,
+					headline: `Storefront consistently leased (${latest.occupied}/${latest.total} open)`,
+					tone: 'positive'
+				}
+			});
+		} else if (latest.vacant > 0) {
+			const streakNote =
+				dossier.consecutiveVacantYears >= 2
+					? `vacant ${dossier.consecutiveVacantYears} yrs running`
+					: `reported empty in ${latest.year}`;
+			beats.push({
+				sortKey: `${latest.year}-06-01`,
+				beat: {
+					year: span,
+					headline: `${latest.vacant} of ${latest.total} storefronts empty (${streakNote})`,
+					tone: 'negative'
+				}
+			});
+		} else {
+			const lastVacYr = [...asc].reverse().find((y) => y.vacant > 0)?.year;
+			beats.push({
+				sortKey: `${latest.year}-06-01`,
+				beat: {
+					year: span,
+					headline: lastVacYr
+						? `Recovered from ${lastVacYr} vacancy — all ${latest.occupied} open`
+						: `All ${latest.occupied} storefronts open`,
+					tone: 'positive'
+				}
+			});
+		}
+	}
+
+	// 4. Key former or longtime named tenant (if not already named in topLive)
+	const liveLower = (topLive?.title || '').toLowerCase();
+	const notableTenant =
+		events.find(
+			(e) =>
+				e.kind === 'tenant' &&
+				e.badge === 'Former Tenant' &&
+				!liveLower.includes(e.title.split('(')[0].trim().toLowerCase())
+		) ||
+		events.find(
+			(e) =>
+				e.kind === 'tenant' &&
+				!liveLower.includes(e.title.split('(')[0].trim().toLowerCase())
+		);
+	if (notableTenant) {
+		beats.push({
+			sortKey: notableTenant.date,
+			beat: {
+				year: notableTenant.dateLabel,
+				headline:
+					notableTenant.badge === 'Former Tenant'
+						? `Formerly ${notableTenant.title}`
+						: notableTenant.title,
+				tone: notableTenant.tone
+			}
+		});
+	}
+
+	// 5. Most significant DOB permit (skip minor plumbing/mechanical if we already have >= 3 beats)
+	const majorPermit =
+		events.find(
+			(e) => e.kind === 'permit' && !/plumbing|boiler|sprinkler|mechanical|equipment/i.test(e.title)
+		) || (beats.length < 3 ? events.find((e) => e.kind === 'permit') : undefined);
+	if (majorPermit) {
+		beats.push({
+			sortKey: majorPermit.date,
+			beat: {
+				year: majorPermit.dateLabel,
+				headline: majorPermit.title,
+				tone: majorPermit.tone
+			}
+		});
+	}
+
+	// 6. Architectural birth beat when the building is quiet (e.g. classic townhouse with few filings)
+	if (beats.length < 3 && dossier.yearBuilt) {
+		beats.push({
+			sortKey: `${dossier.yearBuilt}-01-01`,
+			beat: {
+				year: String(dossier.yearBuilt),
+				headline: dossier.historicDistrict
+					? `Built in ${dossier.historicDistrict}`
+					: `Constructed (${dossier.floors ? `${dossier.floors}-story ` : ''}${dossier.landUseLabel.toLowerCase()})`,
+				tone: 'neutral'
+			}
+		});
+	}
+
+	beats.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+	return beats.slice(0, 5).map((b) => b.beat);
+}

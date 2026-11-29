@@ -483,6 +483,12 @@ export interface BuildingListingSignal {
 	url?: string | null;
 }
 
+export interface BuildingStoryBeat {
+	year: string;
+	headline: string;
+	tone?: 'positive' | 'negative' | 'warning' | 'accent' | 'neutral';
+}
+
 export interface BuildingLivePlace {
 	name: string;
 	businessStatus: 'OPERATIONAL' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY' | 'UNKNOWN';
