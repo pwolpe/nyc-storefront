@@ -83,8 +83,8 @@
 
 	const EXAMPLE_PROMPTS = [
 		'Where in Brooklyn is vacancy getting worse?',
-		'Which neighborhoods bounced back most since 2021?',
-		'Where did Grand Sichuan used to be?'
+		'Grand Sichuan on 9th Ave',
+		'Baden Baden in K-Town'
 	];
 
 	function pointInRing(lng: number, lat: number, ring: number[][]): boolean {

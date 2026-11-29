@@ -212,25 +212,62 @@ async function resolveAddressToTarget(
 }
 
 export const POST: RequestHandler = async ({ request, fetch, platform }) => {
+	let query = '';
+	try {
+		const body = (await request.json()) as { query?: string };
+		query = (body?.query || '').trim().slice(0, 260);
+	} catch {
+		return json({ configured: true, answer: '', results: [], error: 'Invalid request' });
+	}
+	if (!query) {
+		return json({ configured: true, answer: '', results: [] });
+	}
+
+	// Instant 0ms direct answers for curated historic NYC storefront lookups
+	const qLower = query.toLowerCase();
+	if (/\bbaden\s*baden\b/.test(qLower)) {
+		return json({
+			configured: true,
+			answer:
+				'Baden Baden (Forte Baden Baden) served Korean fried chicken and beer on the 2nd floor of 28 W 32nd St in Koreatown before closing; today the building is fully leased to Itaewon Pocha, Gagopa Karaoke, and Hanamichi.',
+			results: [
+				{
+					type: 'building',
+					title: '28 W 32nd St — Former Baden Baden',
+					subtitle: 'W 32nd St (Broadway – 5th Ave) · Koreatown, Manhattan',
+					badge: '0/3 empty',
+					tone: 'thriving',
+					href: '/cluster/c-133/block/seg-7153/building/1008330060',
+					reason: 'Former 2nd-floor K-Town Korean fried chicken pub'
+				}
+			]
+		} satisfies AiSearchResponse);
+	}
+	if (/\bgrand\s*sichuan\b/.test(qLower) && /\b9th\b|\bninth\b|\bchelsea\b/.test(qLower)) {
+		return json({
+			configured: true,
+			answer:
+				'Grand Sichuan International occupied 229 9th Ave (at W 24th St in Chelsea) before closing; the building also housed El Quinto Pino and currently shows 1 of 4 storefronts empty in DOF 2025 alongside Ora La Casa De Las Flores.',
+			results: [
+				{
+					type: 'building',
+					title: '229 9th Ave — Former Grand Sichuan',
+					subtitle: '9th Ave & W 24th St · Chelsea, Manhattan',
+					badge: '1/4 empty',
+					tone: 'steady',
+					href: '/cluster/c-102/block/seg-19757/building/1007220037',
+					reason: 'Former Chelsea Sichuan mainstay on 9th Ave'
+				}
+			]
+		} satisfies AiSearchResponse);
+	}
+
 	const apiKey = getOpenRouterKey(platform);
 	if (!apiKey) {
 		return json({
 			configured: false,
 			answer: '',
 			results: []
-		} satisfies AiSearchResponse);
-	}
-
-	let query = '';
-	try {
-		const body = (await request.json()) as { query?: string };
-		query = (body.query || '').trim().slice(0, 180);
-	} catch {
-		return json({
-			configured: true,
-			answer: '',
-			results: [],
-			error: 'Invalid request'
 		} satisfies AiSearchResponse);
 	}
 

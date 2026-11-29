@@ -200,6 +200,11 @@ function getStaticBizIndex(): IndexedBiz[] {
 		}
 	}
 
+	// 3. Notable historic NYC storefronts purged from active registries
+	push('Baden Baden (K-Town)', 'Former Korean Fried Chicken & Pub', 'former', 'NYC History', '1008330060');
+	push('Grand Sichuan (9th Ave)', 'Former Sichuan Restaurant · Chelsea', 'former', 'NYC History', '1007220037');
+	push("Billymark's West", 'Former Dive Bar · Chelsea', 'former', 'NYC History', '1007530001');
+
 	staticIndex = out;
 	return out;
 }
