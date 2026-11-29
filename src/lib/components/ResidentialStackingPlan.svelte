@@ -332,13 +332,15 @@
 						? 'CONDOMINIUM UNIT ROLL & STACKING PLAN'
 						: profile.ownershipKind === 'coop'
 							? 'CO-OP APARTMENTS & SALES STACKING PLAN'
-							: profile.ownershipKind === 'other'
-								? 'PROPERTY COMPLIANCE, VALUATION & TAX'
-								: 'RESIDENTIAL VALUATION, TAX & BUILDING HEALTH'}
+							: profile.ownershipKind === 'civic'
+								? 'PUBLIC / INSTITUTIONAL BUILDING · COMPLIANCE & ENERGY'
+								: profile.ownershipKind === 'other'
+									? 'PROPERTY COMPLIANCE, VALUATION & TAX'
+									: 'RESIDENTIAL VALUATION, TAX & BUILDING HEALTH'}
 				</p>
 				<div class="res-title-row">
 					<h2 class="res-title">{profile.ownershipLabel}</h2>
-					{#if profile.ownershipKind !== 'other' && profile.residentialUnitCount > 0}
+					{#if profile.ownershipKind !== 'other' && profile.ownershipKind !== 'civic' && profile.residentialUnitCount > 0}
 						<span class="res-badge">
 							{profile.residentialUnitCount} {profile.residentialUnitCount === 1 ? 'residence' : 'residences'}
 							{#if profile.commercialUnitCount > 0}
@@ -346,7 +348,11 @@
 							{/if}
 						</span>
 					{/if}
-					{#if profile.taxClass}
+					{#if profile.isTaxExempt && !profile.taxAbatements?.some((a) => /exempt/i.test(a.program))}
+						<span class="res-badge subtle" title="Exempt from NYC property taxation (public, educational, or non-profit institution)">
+							Tax-Exempt
+						</span>
+					{:else if !profile.isTaxExempt && profile.taxClass}
 						<span class="res-badge subtle">Tax Class {profile.taxClass}</span>
 					{/if}
 					{#if profile.hpdViolations}
@@ -467,7 +473,13 @@
 					{/if}
 				</div>
 			{/if}
-			{#if profile.estMedianMonthlyUnitTax}
+			{#if profile.isTaxExempt}
+				<div class="kpi-cell">
+					<span class="kpi-label">Property Tax Status</span>
+					<strong class="kpi-val">Tax-Exempt</strong>
+					<span class="kpi-sub">Public / Institutional</span>
+				</div>
+			{:else if profile.estMedianMonthlyUnitTax}
 				<div class="kpi-cell">
 					<span class="kpi-label">
 						{profile.ownershipKind === 'coop' ? 'Est. Tax Share / Unit' : 'Est. Median Unit Tax'}
@@ -489,6 +501,20 @@
 					{#if profile.lastAlterationYear}
 						<span class="kpi-sub">Altered {profile.lastAlterationYear}</span>
 					{/if}
+				</div>
+			{/if}
+			{#if profile.energyGrade?.ghgTons && (profile.ownershipKind === 'civic' || profile.ownershipKind === 'other')}
+				<div class="kpi-cell">
+					<span class="kpi-label">Annual Emissions (LL84)</span>
+					<strong class="kpi-val">{profile.energyGrade.ghgTons.toLocaleString()} t</strong>
+					<span class="kpi-sub">CO2e/yr{profile.energyGrade.reportYear ? ` · ${profile.energyGrade.reportYear}` : ''}</span>
+				</div>
+			{/if}
+			{#if profile.energyGrade?.siteEui && (profile.ownershipKind === 'civic' || profile.ownershipKind === 'other')}
+				<div class="kpi-cell">
+					<span class="kpi-label">Energy Intensity</span>
+					<strong class="kpi-val">{profile.energyGrade.siteEui}</strong>
+					<span class="kpi-sub">kBtu / sq ft · LL84</span>
 				</div>
 			{/if}
 			{#if profile.stats.recentSales24m > 0}

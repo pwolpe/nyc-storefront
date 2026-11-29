@@ -67,7 +67,9 @@ function titleCase(s: string): string {
 		.replace(/\bLlc\b/g, 'LLC')
 		.replace(/\bInc\b(?!\.)/g, 'Inc.')
 		.replace(/\bCorp\b(?!\.)/g, 'Corp.')
-		.replace(/\bLtd\b(?!\.)/g, 'Ltd.');
+		.replace(/\bLtd\b(?!\.)/g, 'Ltd.')
+		.replace(/\b(Nyc|Nycha|Mta|Dcas|Doe|Usps|Nyu|Cuny|Usa)\b/g, (m) => m.toUpperCase())
+		.replace(/(?<=\s)\b(Of|And|For)\b(?=\s)/g, (m) => m.toLowerCase());
 }
 
 function cleanBusinessName(raw: string): string {
@@ -164,7 +166,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v12:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v13:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -250,10 +252,10 @@ async function fetchFreshDossier(
 			: `bbl='${rawBbl}' AND created_date >= '2023-01-01'`;
 	const c311Url = `https://data.cityofnewyork.us/resource/erm2-nwe9.json?$select=${encodeURIComponent('created_date,incident_address,complaint_type,descriptor,status')}&$where=${encodeURIComponent(c311Where)}&$order=created_date%20DESC&$limit=20`;
 
-	// 5. NYC DOB NOW + Legacy DOB Permits (includes expired_date for 0-extra-call active Sidewalk Shed detection)
-	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('issued_date,expired_date,job_type,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in ('${lotNum}','${lotPad4}','${lotPad5}')`)}&$order=issued_date%20DESC&$limit=20`;
+	// 5. NYC DOB NOW + Legacy DOB Permits (work_permit + expired_date/expiration_date for 0-extra-call active Sidewalk Shed detection)
+	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('issued_date,expired_date,work_permit,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in ('${lotNum}','${lotPad4}','${lotPad5}')`)}&$order=issued_date%20DESC&$limit=20`;
 
-	const dobLegacyUrl = `https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=${encodeURIComponent('issuance_date,job_type,work_type,permit_status,permit_subtype,owner_s_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block='${blockPad5}' AND lot='${lotPad5}'`)}&$order=issuance_date%20DESC&$limit=12`;
+	const dobLegacyUrl = `https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=${encodeURIComponent('issuance_date,expiration_date,job_type,work_type,permit_status,permit_subtype,owner_s_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block='${blockPad5}' AND lot='${lotPad5}'`)}&$order=issuance_date%20DESC&$limit=16`;
 
 	// 6. NYC DOHMH Restaurant Inspections (for condo billing lots, pull block-wide & filter strictly to matched sibling/unit BBLs!)
 	const tenantWhere = isCondoBilling
@@ -363,8 +365,8 @@ async function fetchFreshDossier(
 		fetchJsonSafe<Record<string, string>>(dofUrl, isCondoBilling ? 6000 : 4500),
 		fetchJsonSafe<Record<string, string>>(oathUrl, 3200),
 		fetchJsonSafe<Record<string, string>>(c311Url, 3200),
-		fetchJsonSafe<Record<string, string>>(dobNowUrl, 3200),
-		fetchJsonSafe<Record<string, string>>(dobLegacyUrl, 3200),
+		fetchJsonSafe<Record<string, string>>(dobNowUrl, 4500),
+		fetchJsonSafe<Record<string, string>>(dobLegacyUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(dohmhUrl, 3500),
 		fetchJsonSafe<Record<string, string>>(dcwpUrl, 3500),
 		fetchJsonSafe<Record<string, string>>(openRestUrl, 2800),
@@ -780,7 +782,7 @@ async function fetchFreshDossier(
 
 	const permitsNow: BuildingPermitItem[] = dobNowRows.map((r) => ({
 		date: (r.issued_date || '').slice(0, 10),
-		jobType: r.job_type || 'DOB NOW',
+		jobType: r.work_permit || 'DOB NOW',
 		workType: r.work_type || '',
 		status: titleCase(r.permit_status || 'Issued'),
 		description: r.job_description || r.work_type || 'Building work permit',
@@ -799,7 +801,7 @@ async function fetchFreshDossier(
 	const permits = [...permitsNow, ...permitsLegacy]
 		.sort((a, b) => b.date.localeCompare(a.date))
 		.slice(0, 16);
-	const activeSidewalkShed = detectActiveSidewalkShed(dobNowRows);
+	const activeSidewalkShed = detectActiveSidewalkShed(dobNowRows, undefined, dobLegacyRows);
 
 	const parseNum = (v: string | undefined): number | null => {
 		const n = parseFloat(v || '');

@@ -255,6 +255,25 @@
 			: (dossier?.latestMortgage ?? null)
 	);
 
+	const isCivicBuilding = $derived(
+		Boolean(
+			dossier &&
+				(/^[WMIQPZYTV]/i.test((dossier.bldgClass || '').trim()) ||
+					/public|school|education|religious|church|hospital|park|civic/i.test(dossier.landUseLabel || ''))
+		)
+	);
+
+	const civicTagLabel = $derived.by(() => {
+		const cls = (dossier?.bldgClass || '').trim().toUpperCase();
+		if (cls.startsWith('W')) return 'Public School / Educational';
+		if (cls.startsWith('M')) return 'Religious Institution';
+		if (cls.startsWith('I')) return 'Hospital / Health Facility';
+		if (cls.startsWith('Q')) return 'Public Park / Open Space';
+		if (cls.startsWith('P')) return 'Cultural / Assembly';
+		if (cls.startsWith('Y')) return 'Municipal / Government';
+		return 'Civic / Public Facility';
+	});
+
 	const isResidentialOnly = $derived(
 		Boolean(
 			dossier &&
@@ -2093,11 +2112,17 @@
 								<span class="ms-sub">
 									Mortgage {moneyFmt(activeLatestMortgage.amount)} ({activeLatestMortgage.date.slice(0, 4)})
 								</span>
+							{:else if residentialProfile?.isTaxExempt || isCivicBuilding}
+								<span class="ms-sub">Tax-exempt public / institutional</span>
 							{/if}
 						</div>
 						<div class="ms-cell">
 							<span class="ms-k">Building Units</span>
-							<b>{dossier.unitsRes} apt · {Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm</b>
+							{#if isCivicBuilding && dossier.unitsRes === 0}
+								<b>Institutional</b>
+							{:else}
+								<b>{dossier.unitsRes} apt · {Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm</b>
+							{/if}
 						</div>
 						<div class="ms-cell" title="NYC Zoning: {dossier.zoning || '—'} · Building Class: {dossier.bldgClass || '—'}">
 							<span class="ms-k">Zoning &amp; Type</span>
@@ -2224,18 +2249,18 @@
 				</div>
 			</section>
 
-			<!-- 2. Visual 2019–2025 Storefront Occupancy (or calm Residential Context Strip when no retail on lot) -->
+			<!-- 2. Visual 2019–2025 Storefront Occupancy (or calm Residential / Civic Context Strip when no retail on lot) -->
 			{#if isResidentialOnly}
-				<section class="res-strip surface" aria-label="Residential building context">
+				<section class="res-strip surface" aria-label="{isCivicBuilding ? 'Civic facility' : 'Residential building'} context">
 					<div class="rs-left">
-						<span class="rs-tag">Residential Lot</span>
+						<span class="rs-tag">{isCivicBuilding ? civicTagLabel : 'Residential Lot'}</span>
 						<span class="rs-copy">
-							No ground-floor commercial storefronts on this building.
+							No ground-floor commercial storefronts on this {isCivicBuilding ? 'property' : 'building'}.
 							{#if seg.total > 0}
 								Elsewhere on this block of {seg.streetName}:
 								<strong>{seg.total - seg.vacant} of {seg.total} storefronts open</strong>{#if seg.vacant > 0}{' '}({seg.vacant} empty){/if}.
 							{:else}
-								Quiet residential stretch of {seg.streetName}.
+								Quiet {isCivicBuilding ? 'civic' : 'residential'} stretch of {seg.streetName}.
 							{/if}
 						</span>
 					</div>
@@ -3764,7 +3789,7 @@
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
-		color: #b42318;
+		color: var(--ink-soft);
 	}
 
 	.fn-kicker.thinking {

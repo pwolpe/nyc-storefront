@@ -571,6 +571,7 @@ export type ResidentialOwnershipKind =
 	| 'rental'
 	| 'townhouse'
 	| 'mixed'
+	| 'civic'
 	| 'other';
 
 export interface UnitSaleRecord {
@@ -670,6 +671,7 @@ export interface ResidentialProfile {
 	lastAlterationYear: number | null;
 	dofMarketValue: number | null;
 	dofTaxableValue: number | null;
+	isTaxExempt?: boolean;
 	estBuildingAnnualTax: number | null;
 	estMedianMonthlyUnitTax: number | null;
 	units: ResidentialUnit[];

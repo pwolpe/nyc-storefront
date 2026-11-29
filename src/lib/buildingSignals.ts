@@ -136,7 +136,8 @@ function toIsoDate(raw: string | undefined): string {
  */
 export function detectActiveSidewalkShed(
 	dobNowRows: Array<Record<string, string | undefined>>,
-	todayIso = new Date().toISOString().slice(0, 10)
+	todayIso = new Date().toISOString().slice(0, 10),
+	dobLegacyRows: Array<Record<string, string | undefined>> = []
 ): ActiveSidewalkShed | null {
 	let earliestIssued = '';
 	let latestExpired = '';
@@ -152,6 +153,24 @@ export function detectActiveSidewalkShed(
 
 		const exp = toIsoDate(row.expired_date);
 		const iss = toIsoDate(row.issued_date);
+		if (!exp || exp < todayIso) continue;
+
+		if (!latestExpired || exp > latestExpired) latestExpired = exp;
+		if (iss && (!earliestIssued || iss < earliestIssued)) earliestIssued = iss;
+	}
+
+	for (const row of dobLegacyRows) {
+		const wt = (row.work_type || '').trim().toUpperCase();
+		const sub = (row.permit_subtype || '').trim().toUpperCase();
+		if (!(wt === 'EQ' && sub === 'SH') && !wt.includes('SHED')) continue;
+
+		const status = (row.permit_status || '').toLowerCase();
+		if (status.includes('revoked') || status.includes('cancelled') || status.includes('withdrawn')) {
+			continue;
+		}
+
+		const exp = toIsoDate(row.expiration_date);
+		const iss = toIsoDate(row.issuance_date);
 		if (!exp || exp < todayIso) continue;
 
 		if (!latestExpired || exp > latestExpired) latestExpired = exp;
@@ -247,11 +266,18 @@ const DOF_ABATEMENT_MAP: Record<string, string> = {
 	'1501': 'Non-Profit Tax-Exempt',
 	'1505': 'Religious Tax-Exempt',
 	'1601': 'Educational Tax-Exempt',
+	'2151': 'NYC Public School (Tax-Exempt)',
 	'2201': 'NYC Public Property',
 	'2202': 'NYC Public Property',
 	'2231': 'NYC / Public Tax-Exempt',
 	'2280': 'NYCHA / Public Housing'
 };
+
+const FULL_EXEMPT_CODES = new Set(['1501', '1505', '1601', '2151', '2201', '2202', '2231', '2280']);
+
+export function isFullTaxExempt(abatements: BuildingTaxAbatement[]): boolean {
+	return abatements.some((a) => FULL_EXEMPT_CODES.has(a.code));
+}
 
 export function parseTaxAbatements(
 	rows: Array<Record<string, string | undefined>>

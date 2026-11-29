@@ -4,6 +4,7 @@ import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
 import {
+	isFullTaxExempt,
 	parseBedbugRow,
 	parseEnergyRow,
 	parseEvictionRows,
@@ -137,6 +138,13 @@ function classifyOwnership(
 			label: cls.startsWith('D') ? 'Elevator Rental Building' : 'Walk-Up Rental Building'
 		};
 	}
+	if (cls.startsWith('W')) return { kind: 'civic', label: 'Public School / Educational' };
+	if (cls.startsWith('M')) return { kind: 'civic', label: 'Religious Institution' };
+	if (cls.startsWith('I')) return { kind: 'civic', label: 'Hospital / Health Facility' };
+	if (cls.startsWith('P')) return { kind: 'civic', label: 'Cultural / Assembly' };
+	if (cls.startsWith('Q')) return { kind: 'civic', label: 'Public Park / Open Space' };
+	if (cls.startsWith('Y')) return { kind: 'civic', label: 'Municipal / Government Facility' };
+	if (cls.startsWith('T') || cls.startsWith('Z')) return { kind: 'civic', label: 'Public / Civic Facility' };
 	if (cls.startsWith('O')) return { kind: 'other', label: 'Office Building' };
 	if (cls.startsWith('K')) return { kind: 'other', label: 'Commercial Retail Building' };
 	if (cls.startsWith('L')) return { kind: 'other', label: 'Commercial Loft Building' };
@@ -530,9 +538,9 @@ async function fetchFreshResidential(
 		hintUnitsRes
 	);
 
-	// Parse HPD open violations
+	// Parse HPD open violations (skip empty 0-violation badge on non-residential commercial/civic lots)
 	let hpdViolations: HpdViolationsSummary | null = null;
-	if (hpdRows.length > 0 || ownershipKind !== 'other') {
+	if (hpdRows.length > 0 || (ownershipKind !== 'other' && ownershipKind !== 'civic')) {
 		let openClassC = 0;
 		let openClassB = 0;
 		let openClassA = 0;
@@ -798,8 +806,10 @@ async function fetchFreshResidential(
 			: totalUnitTaxableVal > 0
 				? Math.round(totalUnitTaxableVal)
 				: null;
-	const estBuildingAnnualTax =
-		totalUnitAnnualTax > 0
+	const isTaxExempt = ownershipKind === 'civic' || isFullTaxExempt(taxAbatements);
+	const estBuildingAnnualTax = isTaxExempt
+		? null
+		: totalUnitAnnualTax > 0
 			? Math.round(totalUnitAnnualTax)
 			: estimateAnnualPropertyTax(dofTaxableValue, taxClass);
 
@@ -869,7 +879,7 @@ async function fetchFreshResidential(
 				? coopApts
 				: hintUnitsRes > 0
 					? hintUnitsRes
-					: ownershipKind === 'other'
+					: ownershipKind === 'other' || ownershipKind === 'civic'
 						? 0
 						: assessUnits;
 	const totalUnits =
@@ -878,7 +888,10 @@ async function fetchFreshResidential(
 			: Math.max(residentialUnitCount, assessUnits, hintUnitsRes);
 
 	const rentStabilization = lookupRentStabilization(rawBbl);
-	const blockComps = buildBlockComps(rollingRows, annualRows, allowedSalesLots, ownershipKind);
+	const blockComps =
+		ownershipKind === 'civic'
+			? []
+			: buildBlockComps(rollingRows, annualRows, allowedSalesLots, ownershipKind);
 
 	return {
 		bbl: rawBbl,
@@ -895,6 +908,7 @@ async function fetchFreshResidential(
 		lastAlterationYear,
 		dofMarketValue,
 		dofTaxableValue,
+		isTaxExempt,
 		estBuildingAnnualTax,
 		estMedianMonthlyUnitTax,
 		units,
@@ -936,7 +950,7 @@ export const GET: RequestHandler = async ({ url }) => {
 	const hintUnitsRes = parseInt(url.searchParams.get('unitsRes') || '0', 10) || 0;
 	const hintStories = parseInt(url.searchParams.get('stories') || '0', 10) || null;
 
-	const cacheKey = `v13:${rawBbl}:${hintBldgClass || 'x'}`;
+	const cacheKey = `v14:${rawBbl}:${hintBldgClass || 'x'}`;
 	const cached = residentialCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {

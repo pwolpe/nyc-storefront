@@ -498,6 +498,25 @@ export function buildUnifiedTimeline(params: {
 		}
 	}
 
+	// 7. Original construction year milestone (guarantees even civic / quiet buildings have a real historical anchor)
+	if (dossier.yearBuilt && dossier.yearBuilt >= 1750 && dossier.yearBuilt <= 2026) {
+		const yrStr = String(dossier.yearBuilt);
+		const floorBit = dossier.floors ? `${dossier.floors}-story ` : '';
+		events.push({
+			id: `built-${yrStr}`,
+			date: `${yrStr}-01-01`,
+			dateLabel: yrStr,
+			year: dossier.yearBuilt,
+			kind: 'permit',
+			badge: 'Built',
+			title: `Constructed (${floorBit}${dossier.landUseLabel.toLowerCase()})`,
+			detail: dossier.bldgAreaSqft
+				? `${dossier.bldgAreaSqft.toLocaleString()} sq ft${dossier.ownerName ? ` · ${dossier.ownerName}` : ''}`
+				: dossier.ownerName || '',
+			tone: 'neutral'
+		});
+	}
+
 	// Sort newest first
 	events.sort((a, b) => b.date.localeCompare(a.date));
 	return events;
