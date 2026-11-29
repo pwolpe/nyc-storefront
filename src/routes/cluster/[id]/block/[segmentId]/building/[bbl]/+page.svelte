@@ -24,7 +24,6 @@
 		isRealGroundFloorPlace,
 		type TimelineEventKind
 	} from '$lib/buildingTimeline';
-	import { mtaLineStyle, nearestSubwayStops } from '$lib/subwayStations';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
 	import {
 		explainBldgClass,
@@ -910,14 +909,6 @@
 		};
 	});
 
-	const nearbySubways = $derived(
-		nearestSubwayStops(
-			dossier?.lat ?? instantPreview.lat,
-			dossier?.lng ?? instantPreview.lng,
-			3
-		)
-	);
-
 	const displayTitle = $derived(dossier?.address || instantPreview.address || `BBL ${bbl}`);
 	const cityRecordUrl = $derived(
 		`https://a856-cityrecord.nyc.gov/Search?Keyword=${encodeURIComponent(dossier?.address || bbl)}`
@@ -1669,22 +1660,6 @@
 					<h1>{instantPreview.address}</h1>
 					<span class="ih-meta">{cluster.borough} · {instantPreview.meta}</span>
 				</div>
-				{#if nearbySubways.length > 0}
-					<div class="subway-strip" aria-label="Nearest NYC subway stations">
-						{#each nearbySubways as st}
-							<span class="sub-chip" title="{st.name} (~{st.distanceMiles} mi)">
-								<span class="sub-min">{st.walkMin}m</span>
-								<span class="sub-bullets">
-									{#each st.routes as rt}
-										{@const stc = mtaLineStyle(rt)}
-										<i class="mta-b" style="background:{stc.bg};color:{stc.fg}">{rt}</i>
-									{/each}
-								</span>
-								<span class="sub-name">{st.name}</span>
-							</span>
-						{/each}
-					</div>
-				{/if}
 			</section>
 			<div class="skel strip surface"></div>
 		{:else if dossier}
@@ -1839,22 +1814,6 @@
 							<span class="bc-dot" aria-hidden="true"></span>
 							<span>{blockShareNote.text}</span>
 						</p>
-					{/if}
-					{#if nearbySubways.length > 0}
-						<div class="subway-strip" aria-label="Nearest NYC subway stations">
-							{#each nearbySubways as st}
-								<span class="sub-chip" title="{st.name} (~{st.distanceMiles} mi walk)">
-									<span class="sub-min">{st.walkMin}m</span>
-									<span class="sub-bullets">
-										{#each st.routes as rt}
-											{@const stc = mtaLineStyle(rt)}
-											<i class="mta-b" style="background:{stc.bg};color:{stc.fg}">{rt}</i>
-										{/each}
-									</span>
-									<span class="sub-name">{st.name}</span>
-								</span>
-							{/each}
-						</div>
 					{/if}
 
 					{#if xrayOpen && xray}
@@ -5401,7 +5360,7 @@
 		height: 110px;
 	}
 
-	/* 0ms Instant Hero & MTA Subway Walk-Time Chips */
+	/* 0ms Instant Hero */
 	.instant-hero {
 		padding: 18px 20px;
 		border-radius: var(--radius-lg);
@@ -5426,62 +5385,6 @@
 	.ih-meta {
 		font-size: 12.5px;
 		color: var(--muted);
-	}
-
-	.subway-strip {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		flex-wrap: wrap;
-		margin-top: 2px;
-	}
-
-	.sub-chip {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		padding: 3px 8px 3px 6px;
-		border-radius: 999px;
-		background: var(--quiet);
-		border: 1px solid var(--rule);
-		font-size: 11px;
-		color: var(--ink-soft);
-	}
-
-	.sub-min {
-		font-family: var(--font-mono);
-		font-size: 10.5px;
-		font-weight: 700;
-		color: var(--ink);
-	}
-
-	.sub-bullets {
-		display: inline-flex;
-		align-items: center;
-		gap: 2px;
-	}
-
-	.mta-b {
-		font-style: normal;
-		font-family: var(--font-display);
-		font-size: 9.5px;
-		font-weight: 700;
-		width: 15px;
-		height: 15px;
-		border-radius: 50%;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		line-height: 1;
-	}
-
-	.sub-name {
-		font-size: 10.5px;
-		color: var(--muted);
-		max-width: 120px;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
 
 	@keyframes pulse {
