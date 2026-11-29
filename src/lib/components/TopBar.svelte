@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import type { ClustersFile, ClusterProps, ClusterShard, SegmentSummary } from '$lib/types';
 	import { pct, rateTone, deltaPts, deltaTone } from '$lib/format';
-	import { getClusterShard, warmBuilding, warmClusterShard } from '$lib/clientCache';
+	import { getClusterShard, warmAcris, warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
 
 	interface Props {
 		cityRate: number;
@@ -314,7 +314,11 @@
 	function prefetchGeoHit(hit: GeoSuggestion) {
 		const hitCluster = findClusterForCoord(hit.lng, hit.lat);
 		if (hitCluster) warmClusterShard(hitCluster.properties.id);
-		if (/^[1-5]\d{9}$/.test(hit.bbl)) warmBuilding(hit.bbl);
+		if (/^[1-5]\d{9}$/.test(hit.bbl)) {
+			warmBuilding(hit.bbl);
+			warmAcris(hit.bbl);
+			warmResidential(hit.bbl);
+		}
 	}
 
 	async function jumpToCoord(
@@ -977,7 +981,11 @@
 										onmouseenter={() => {
 											setActiveById(navId);
 											if (hit.cid) warmClusterShard(hit.cid);
-											if (hit.bbl) warmBuilding(hit.bbl);
+											if (hit.bbl) {
+												warmBuilding(hit.bbl);
+												warmAcris(hit.bbl);
+												warmResidential(hit.bbl);
+											}
 										}}
 										onclick={() => selectBizHit(hit, navId)}
 									>
@@ -1033,13 +1041,7 @@
 									>
 										<div class="dr-copy">
 											<strong>{hit.label}</strong>
-											<span>
-												{#if isJumping}
-													Opening {hit.bbl ? 'building dossier' : 'block'}…
-												{:else}
-													{hit.borough}{hit.bbl ? ' · Jump straight to building' : ' · Jump to block'}
-												{/if}
-											</span>
+											<span>{isJumping ? 'Opening…' : hit.borough}</span>
 										</div>
 										<span class="dr-badge" class:accent={isJumping}>
 											{#if isJumping}
@@ -1066,7 +1068,10 @@
 										data-nav-id={navId}
 										class="drop-row"
 										class:active={activeNavId === navId}
-										onmouseenter={() => setActiveById(navId)}
+										onmouseenter={() => {
+											setActiveById(navId);
+											warmClusterShard(c.id);
+										}}
 										onclick={() => closeSearch()}
 									>
 										<div class="dr-copy">
