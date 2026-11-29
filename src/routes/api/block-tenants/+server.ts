@@ -38,8 +38,11 @@ async function fetchJsonWithTimeout<T>(url: string, ms = 6000): Promise<T | null
 	}
 }
 
+const BLOCK_NON_STOREFRONT_RE =
+	/\b(ecoatm|eco\s*atm|bitcoin\s*atm|btc\s*atm|moneygram|western\s+union|coinstar|keyme|minute\s*key|amazon\s+locker|amazon\s+hub|redbox|citi\s*bike|citibike|construction|contracting|contractors|demolition|carting|hauling|excavation|plumbing|electrical|mechanical|scaffold|scaffolding|engineering|waterproofing|roofing|realty|properties|management|mgmt|holdings|equities|associates|development|developers|elevator)\b/i;
+
 const tenantCache = new PersistentCache<BlockTenantsResponse>(
-	'block-tenants-v2',
+	'block-tenants-v3',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2500,
 	1000 * 60 * 60 * 24 * 30 // SWR 30d
@@ -150,6 +153,7 @@ async function fetchBlockTenants(uniqueBbls: string[]): Promise<BlockTenantsResp
 	const seenByBbl = new Map<string, Map<string, TenantRecord>>();
 	const addTenant = (bbl: string, rec: TenantRecord) => {
 		if (!rec.name) return;
+		if (BLOCK_NON_STOREFRONT_RE.test(rec.name)) return;
 		const key = rec.name.toLowerCase().replace(/[^a-z0-9]/g, '');
 		if (!key) return;
 		if (!seenByBbl.has(bbl)) seenByBbl.set(bbl, new Map());
@@ -169,7 +173,9 @@ async function fetchBlockTenants(uniqueBbls: string[]): Promise<BlockTenantsResp
 	};
 
 	for (const [bbl, info] of Object.entries(byBbl)) {
-		for (const t of info.tenants) addTenant(bbl, t);
+		const pre = info.tenants;
+		info.tenants = [];
+		for (const t of pre) addTenant(bbl, t);
 	}
 
 	// 1. DOHMH Restaurants / Cafes / Bars / Delis

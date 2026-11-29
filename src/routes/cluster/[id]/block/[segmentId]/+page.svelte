@@ -816,4 +816,23 @@
 		font-weight: 500;
 		color: var(--ink);
 	}
+
+	@media (max-width: 760px) {
+		.kb-hint {
+			display: none;
+		}
+		.block-hero {
+			gap: 8px;
+		}
+		.block-note {
+			flex-direction: column;
+			align-items: flex-start;
+			gap: 4px;
+			padding: 2px 0 2px 10px;
+		}
+		.bn-text {
+			font-size: 12.5px;
+			line-height: 1.48;
+		}
+	}
 </style>
