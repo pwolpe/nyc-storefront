@@ -1,4 +1,5 @@
 import { env } from '$env/dynamic/private';
+import { getTemporalContext } from './temporal';
 
 export interface OpenRouterCitation {
 	title: string;
@@ -54,6 +55,7 @@ export async function callOpenRouter(opts: {
 	maxTokens?: number;
 	jsonMode?: boolean;
 	timeoutMs?: number;
+	injectTemporalContext?: boolean;
 }): Promise<OpenRouterResult> {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 16000);
@@ -67,6 +69,11 @@ export async function callOpenRouter(opts: {
 				: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-haiku']);
 		const models = [...new Set([opts.model, ...fallbacks])];
 
+		const systemPrompt =
+			opts.injectTemporalContext === false
+				? opts.system
+				: `${getTemporalContext().promptBlock}\n\n${opts.system}`;
+
 		const userContent = opts.imageDataUrl
 			? [
 					{ type: 'text', text: opts.user },
@@ -78,7 +85,7 @@ export async function callOpenRouter(opts: {
 			model: models[0],
 			models,
 			messages: [
-				{ role: 'system', content: opts.system },
+				{ role: 'system', content: systemPrompt },
 				{ role: 'user', content: userContent }
 			],
 			temperature: opts.temperature ?? 0.2,
@@ -144,6 +151,151 @@ export async function callOpenRouter(opts: {
 			text,
 			citations: citations.slice(0, 5),
 			model: data.model || opts.model
+		};
+	} catch (e) {
+		clearTimeout(timer);
+		throw e;
+	}
+}
+
+export async function streamOpenRouter(opts: {
+	apiKey: string;
+	model: string;
+	fallbackModels?: string[];
+	system: string;
+	user: string;
+	temperature?: number;
+	maxTokens?: number;
+	timeoutMs?: number;
+	injectTemporalContext?: boolean;
+	onToken: (delta: string, accumulated: string) => void;
+}): Promise<OpenRouterResult> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 20000);
+
+	try {
+		const isOnline = opts.model.endsWith(':online');
+		const fallbacks =
+			opts.fallbackModels ??
+			(isOnline
+				? ['openai/gpt-4o-mini:online', 'anthropic/claude-3.5-haiku:online']
+				: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-haiku']);
+		const models = [...new Set([opts.model, ...fallbacks])];
+
+		const systemPrompt =
+			opts.injectTemporalContext === false
+				? opts.system
+				: `${getTemporalContext().promptBlock}\n\n${opts.system}`;
+
+		const body: Record<string, unknown> = {
+			model: models[0],
+			models,
+			stream: true,
+			messages: [
+				{ role: 'system', content: systemPrompt },
+				{ role: 'user', content: opts.user }
+			],
+			temperature: opts.temperature ?? 0.2,
+			max_tokens: opts.maxTokens ?? 550
+		};
+
+		const res = await globalThis.fetch('https://openrouter.ai/api/v1/chat/completions', {
+			method: 'POST',
+			signal: controller.signal,
+			headers: {
+				Authorization: `Bearer ${opts.apiKey}`,
+				'Content-Type': 'application/json',
+				'HTTP-Referer': 'https://nycstorefront.com',
+				'X-Title': 'NYC Storefront Vacancy'
+			},
+			body: JSON.stringify(body)
+		});
+
+		if (!res.ok || !res.body) {
+			clearTimeout(timer);
+			const errText = await res.text().catch(() => '');
+			throw new Error(`OpenRouter ${res.status}: ${errText.slice(0, 180)}`);
+		}
+
+		const reader = res.body.getReader();
+		const decoder = new TextDecoder();
+		let buffer = '';
+		let accumulated = '';
+		let usedModel = opts.model;
+		const citations: OpenRouterCitation[] = [];
+		const seenUrls = new Set<string>();
+
+		const collectAnnotations = (
+			anns?: Array<{ type?: string; url_citation?: { url?: string; title?: string } }>
+		) => {
+			if (!anns) return;
+			for (const ann of anns) {
+				const url = ann.url_citation?.url?.trim();
+				if (!url || seenUrls.has(url)) continue;
+				seenUrls.add(url);
+				let title = ann.url_citation?.title?.trim() || '';
+				if (!title) {
+					try {
+						title = new URL(url).hostname.replace(/^www\./, '');
+					} catch {
+						title = url;
+					}
+				}
+				citations.push({ title, url });
+			}
+		};
+
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			buffer += decoder.decode(value, { stream: true });
+
+			let nlIdx: number;
+			while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+				const line = buffer.slice(0, nlIdx).trim();
+				buffer = buffer.slice(nlIdx + 1);
+				if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
+				const payload = line.slice(5).trim();
+				if (payload === '[DONE]') continue;
+				try {
+					const chunk = JSON.parse(payload) as {
+						model?: string;
+						choices?: Array<{
+							delta?: {
+								content?: string;
+								annotations?: Array<{
+									type?: string;
+									url_citation?: { url?: string; title?: string };
+								}>;
+							};
+							message?: {
+								annotations?: Array<{
+									type?: string;
+									url_citation?: { url?: string; title?: string };
+								}>;
+							};
+						}>;
+					};
+					if (chunk.model) usedModel = chunk.model;
+					const choice = chunk.choices?.[0];
+					collectAnnotations(choice?.delta?.annotations);
+					collectAnnotations(choice?.message?.annotations);
+					const delta = choice?.delta?.content;
+					if (delta) {
+						accumulated += delta;
+						opts.onToken(delta, accumulated);
+					}
+				} catch {
+					// Ignore malformed SSE fragment
+				}
+			}
+		}
+
+		clearTimeout(timer);
+		return {
+			text: accumulated.trim(),
+			citations: citations.slice(0, 5),
+			model: usedModel
 		};
 	} catch (e) {
 		clearTimeout(timer);

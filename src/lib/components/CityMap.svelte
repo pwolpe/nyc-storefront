@@ -4,12 +4,37 @@
 		type CompactHoverGrid,
 		type HoverSegmentProps
 	} from '$lib/hoverHeatmap';
+	import type { LivePulseResponse, PulsePointProps } from '$lib/server/pulseIndex';
 
 	let hoverGridGeoCache: GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null =
 		null;
 	let hoverGridPromise: Promise<
 		GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null
 	> | null = null;
+	let livePulseCache: LivePulseResponse | null = null;
+	let livePulsePromise: Promise<LivePulseResponse | null> | null = null;
+
+	const EMPTY_PULSE_POINTS: GeoJSON.FeatureCollection<GeoJSON.Point, PulsePointProps> = {
+		type: 'FeatureCollection',
+		features: []
+	};
+
+	function loadLivePulse(): Promise<LivePulseResponse | null> {
+		if (livePulseCache) return Promise.resolve(livePulseCache);
+		if (!livePulsePromise) {
+			livePulsePromise = fetch('/api/live-pulse')
+				.then((r) => (r.ok ? (r.json() as Promise<LivePulseResponse>) : null))
+				.then((data) => {
+					if (data) livePulseCache = data;
+					return data;
+				})
+				.catch(() => null)
+				.finally(() => {
+					livePulsePromise = null;
+				});
+		}
+		return livePulsePromise;
+	}
 
 	function loadCitywideHoverGrid(): Promise<
 		GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null
@@ -45,6 +70,8 @@
 		VACANCY_OPACITY_EXPR,
 		TREND_COLOR_EXPR,
 		TREND_OPACITY_EXPR,
+		PULSE_COLOR_EXPR,
+		PULSE_OPACITY_EXPR,
 		HOVER_CLEAR_SEGMENTS_PAINT,
 		HOVER_HOT_SEGMENTS_PAINT,
 		hoverBorderColorExpr,
@@ -68,7 +95,25 @@
 	let mapContainer: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
 	let hovered = $state<ClusterProps | null>(null);
+	let hoveredPin = $state<PulsePointProps | null>(null);
+	let livePulse = $state<LivePulseResponse | null>(livePulseCache);
 	type TrendFilter = 'all' | 'improving' | 'worsening' | 'stuck';
+
+	const hoveredPulse = $derived(hovered && livePulse ? livePulse.byCluster[hovered.id] ?? null : null);
+
+	function buildEnrichedClustersGeo(pulse: LivePulseResponse | null) {
+		if (!pulse) return clustersData.clusters;
+		return {
+			...clustersData.clusters,
+			features: clustersData.clusters.features.map((f) => ({
+				...f,
+				properties: {
+					...f.properties,
+					pulse_count: pulse.byCluster[f.properties.id]?.total ?? 0
+				}
+			}))
+		};
+	}
 
 	let colorMode = $state<MapColorMode>('trend');
 	let trendFilter = $state<TrendFilter>('all');
@@ -333,7 +378,11 @@
 			map.setPaintProperty(
 				'clusters-fill',
 				'fill-opacity',
-				colorMode === 'trend' ? TREND_OPACITY_EXPR : VACANCY_OPACITY_EXPR
+				colorMode === 'pulse'
+					? PULSE_OPACITY_EXPR
+					: colorMode === 'trend'
+						? TREND_OPACITY_EXPR
+						: VACANCY_OPACITY_EXPR
 			);
 			if (map.getLayer('clusters-chronic-hatch') && colorMode === 'trend') {
 				map.setPaintProperty('clusters-chronic-hatch', 'fill-opacity', 0.85);
@@ -433,10 +482,15 @@
 	function applyMapColorMode(mode: MapColorMode, activeId: string | null = hovered?.id ?? null) {
 		if (!map || !map.getLayer('clusters-fill')) return;
 		if (mode !== 'trend') trendFilter = 'all';
+		if (mode !== 'pulse') hoveredPin = null;
 		map.setPaintProperty(
 			'clusters-fill',
 			'fill-color',
-			mode === 'trend' ? TREND_COLOR_EXPR : VACANCY_COLOR_EXPR
+			mode === 'pulse'
+				? PULSE_COLOR_EXPR
+				: mode === 'trend'
+					? TREND_COLOR_EXPR
+					: VACANCY_COLOR_EXPR
 		);
 		if (map.getLayer('clusters-chronic-hatch')) {
 			map.setLayoutProperty(
@@ -444,6 +498,9 @@
 				'visibility',
 				mode === 'trend' ? 'visible' : 'none'
 			);
+		}
+		if (map.getLayer('pulse-points')) {
+			map.setLayoutProperty('pulse-points', 'visibility', mode === 'pulse' ? 'visible' : 'none');
 		}
 		if (map.getLayer('clusters-hover-outline')) {
 			map.setPaintProperty('clusters-hover-outline', 'line-color', hoverBorderColorExpr(mode));
@@ -524,8 +581,9 @@
 	}
 
 	onMount(() => {
-		// Kick off the compact citywide street-grid fetch immediately in parallel with basemap load
+		// Kick off compact citywide street-grid + live post-DOF pulse fetches in parallel with basemap load
 		const hoverGridReq = loadCitywideHoverGrid();
+		const livePulseReq = loadLivePulse();
 
 		map = new maplibregl.Map({
 			container: mapContainer,
@@ -546,8 +604,23 @@
 
 			map.addSource('clusters', {
 				type: 'geojson',
-				data: clustersData.clusters,
+				data: buildEnrichedClustersGeo(livePulse),
 				promoteId: 'id'
+			});
+
+			map.addSource('pulse-points', {
+				type: 'geojson',
+				data: livePulse?.points ?? EMPTY_PULSE_POINTS
+			});
+
+			livePulseReq.then((pulse) => {
+				if (!pulse) return;
+				livePulse = pulse;
+				if (!map) return;
+				const clusterSrc = map.getSource('clusters') as maplibregl.GeoJSONSource | undefined;
+				if (clusterSrc) clusterSrc.setData(buildEnrichedClustersGeo(pulse));
+				const ptsSrc = map.getSource('pulse-points') as maplibregl.GeoJSONSource | undefined;
+				if (ptsSrc) ptsSrc.setData(pulse.points);
 			});
 
 			hoverGridReady = hoverGridGeoCache !== null;
@@ -686,6 +759,63 @@
 				underLabelsId
 			);
 
+			// Live post-DOF storefront activity pins (visible in Live Pulse lens)
+			map.addLayer({
+				id: 'pulse-points',
+				type: 'circle',
+				source: 'pulse-points',
+				layout: {
+					visibility: colorMode === 'pulse' ? 'visible' : 'none'
+				},
+				paint: {
+					'circle-radius': [
+						'interpolate',
+						['linear'],
+						['zoom'],
+						10,
+						['match', ['get', 'kind'], 'reopened', 4.2, 'redev', 3.8, 2.4],
+						13,
+						['match', ['get', 'kind'], 'reopened', 6.0, 'redev', 5.2, 3.8],
+						16,
+						['match', ['get', 'kind'], 'reopened', 8.0, 'redev', 7.0, 5.5]
+					],
+					'circle-color': [
+						'match',
+						['get', 'kind'],
+						'reopened',
+						'#0e7c4f',
+						'redev',
+						'#475569',
+						'opening',
+						'#0d9488',
+						'#14b8a6'
+					],
+					'circle-stroke-color': '#ffffff',
+					'circle-stroke-width': ['match', ['get', 'kind'], 'reopened', 1.8, 'redev', 1.5, 1.1],
+					'circle-opacity': 0.92
+				}
+			});
+
+			map.on('mouseenter', 'pulse-points', (e) => {
+				if (!map || !e.features?.length) return;
+				map.getCanvas().style.cursor = 'pointer';
+				const p = e.features[0].properties as unknown as PulsePointProps | undefined;
+				if (p?.bbl) hoveredPin = p;
+			});
+
+			map.on('mouseleave', 'pulse-points', () => {
+				if (!map) return;
+				hoveredPin = null;
+				if (!hovered) map.getCanvas().style.cursor = '';
+			});
+
+			map.on('click', 'pulse-points', (e) => {
+				const p = e.features?.[0]?.properties as unknown as PulsePointProps | undefined;
+				if (p?.cid && p?.sid && p?.bbl) {
+					goto(`/cluster/${p.cid}/block/${p.sid}/building/${p.bbl}`);
+				}
+			});
+
 			let hoveredId: string | null = null;
 			map.on('mousemove', 'clusters-fill', (e) => {
 				if (!map || !e.features?.length) return;
@@ -724,6 +854,10 @@
 			});
 
 			map.on('click', 'clusters-fill', (e) => {
+				if (colorMode === 'pulse' && map) {
+					const pinHits = map.queryRenderedFeatures(e.point, { layers: ['pulse-points'] });
+					if (pinHits.length > 0) return;
+				}
 				const id = String(e.features?.[0]?.properties?.id || '');
 				if (id) goto(`/cluster/${id}`);
 			});
@@ -741,7 +875,34 @@
 <div class="map-wrap">
 	<div bind:this={mapContainer} class="map-canvas"></div>
 
-	{#if hovered}
+	{#if hoveredPin}
+		<div class="readout surface-float pin-readout">
+			<div class="ro-top">
+				<div class="ro-title">
+					<span class="ro-borough pin-kicker kind-{hoveredPin.kind}">
+						{#if hoveredPin.kind === 'reopened'}
+							LIVE · REOPENED SINCE DOF {dofYear}
+						{:else if hoveredPin.kind === 'redev'}
+							LIVE · DEMO / REDEVELOPMENT
+						{:else if hoveredPin.kind === 'opening'}
+							POST-{dofYear} OPENING SIGNAL
+						{:else}
+							POST-{dofYear} BUILDOUT PERMIT
+						{/if}
+					</span>
+					<strong>{hoveredPin.label}</strong>
+				</div>
+			</div>
+			<div class="ro-meta">
+				<span>{hoveredPin.address || `BBL ${hoveredPin.bbl}`}</span>
+				{#if hoveredPin.detail}
+					<span class="ro-sep">·</span>
+					<span>{hoveredPin.detail}</span>
+				{/if}
+			</div>
+			<div class="ro-pin-cta">Click pin to open building dossier →</div>
+		</div>
+	{:else if hovered}
 		<div class="readout surface-float">
 			<div class="ro-top">
 				<div class="ro-title">
@@ -776,6 +937,24 @@
 					/>
 				{/if}
 			</div>
+
+			{#if hoveredPulse && hoveredPulse.total > 0}
+				<div class="ro-pulse-strip">
+					<span class="rp-dot" aria-hidden="true"></span>
+					<span class="rp-text">
+						Since DOF {dofYear}:
+						{#if hoveredPulse.reopened > 0}
+							<b>{hoveredPulse.reopened} reopened</b>{#if hoveredPulse.redev > 0 || hoveredPulse.filings > 0} · {/if}
+						{/if}
+						{#if hoveredPulse.redev > 0}
+							<b>{hoveredPulse.redev} demo/redev</b>{#if hoveredPulse.filings > 0} · {/if}
+						{/if}
+						{#if hoveredPulse.filings > 0}
+							<b>{hoveredPulse.filings}</b> {hoveredPulse.filings === 1 ? 'opening filing' : 'opening filings'}
+						{/if}
+					</span>
+				</div>
+			{/if}
 
 			{#if hovered.borders?.summary}
 				<div class="ro-borders">
@@ -956,10 +1135,28 @@
 			>
 				Vacancy
 			</button>
+			<button
+				type="button"
+				class="pulse-mode-btn"
+				class:active={colorMode === 'pulse'}
+				onclick={() => setColorMode('pulse')}
+				title="Post-DOF {dofYear} confirmed reopenings, active buildouts, liquor filings, and demolitions"
+			>
+				<span class="pm-dot" aria-hidden="true"></span>
+				Live Pulse
+			</button>
 		</div>
 
 		<div class="legend surface-float" aria-label="Map color scale">
-			{#if colorMode === 'vacancy'}
+			{#if colorMode === 'pulse'}
+				<span class="lg-label">SINCE DOF {dofYear}</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#0e7c4f"></i>Reopened</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#0d9488"></i>Opening / Buildout</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#475569"></i>Demo / Redev</span>
+				{#if livePulse}
+					<span class="lg-step lg-total">{numFmt(livePulse.totals.totalBuildings)} sites</span>
+				{/if}
+			{:else if colorMode === 'vacancy'}
 				<span class="lg-label">VACANCY</span>
 				<span class="lg-step"><i class="clear"></i>&lt;10%</span>
 				<span class="lg-step"><i style="background:rgba(235,107,73,0.45)"></i>10–15%</span>
@@ -1510,5 +1707,87 @@
 
 	.ro-delta.stuck {
 		color: #8c1420;
+	}
+
+	.pulse-mode-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+
+	.pm-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #0e7c4f;
+		flex: none;
+	}
+
+	.pulse-mode-btn.active .pm-dot {
+		background: #4ade80;
+	}
+
+	.lg-step i.lg-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		border: 1px solid rgba(255, 255, 255, 0.9);
+		box-shadow: 0 0 0 1px rgba(17, 17, 17, 0.14);
+	}
+
+	.lg-total {
+		padding-left: 6px;
+		border-left: 1px solid var(--rule);
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.ro-pulse-strip {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 4px 8px;
+		border-radius: 5px;
+		background: #f0faf5;
+		border: 1px solid rgba(14, 124, 79, 0.22);
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: #0e6e48;
+	}
+
+	.rp-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #0e7c4f;
+		flex: none;
+	}
+
+	.rp-text b {
+		font-weight: 700;
+	}
+
+	.pin-readout {
+		border-left: 3px solid #0e7c4f;
+	}
+
+	.pin-kicker.kind-reopened {
+		color: #0e7c4f;
+	}
+
+	.pin-kicker.kind-redev {
+		color: #475569;
+	}
+
+	.pin-kicker.kind-opening,
+	.pin-kicker.kind-buildout {
+		color: #0d9488;
+	}
+
+	.ro-pin-cta {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		color: #0e7c4f;
 	}
 </style>

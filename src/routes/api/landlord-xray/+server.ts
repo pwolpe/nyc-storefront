@@ -31,7 +31,10 @@ const GENERIC_OWNERS = new Set([
 	'PARKS AND RECREATION'
 ]);
 
-const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v1', 1000 * 60 * 60 * 48, 1200);
+const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v2', 1000 * 60 * 60 * 48, 1200);
+
+const GENERIC_DOS_AGENT_RE =
+	/\b(C\s*T\s+CORPORATION|CORPORATION\s+SERVICE|CSC\b|REGISTERED\s+AGENTS?|LEGALZOOM|INCFILE|NORTHWEST\s+REGISTERED|COGENCY|UNITED\s+CORPORATE|NATIONAL\s+REGISTERED|CAPITOL\s+SERVICES|HARVARD\s+BUSINESS|PARACORP|INCORP\s+SERVICES|ZENBUSINESS|SECRETARY\s+OF\s+STATE)\b/i;
 let cachedClusters: ClustersFile | null = null;
 const shardCache = new Map<string, ClusterShard>();
 
@@ -425,6 +428,105 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 					lat: Number.isFinite(lat) ? lat : null,
 					lng: Number.isFinite(lng) ? lng : null
 				});
+			}
+		}
+	}
+
+	// 2b. NYS Dept. of State Corporations & LLC Registry fallback for pure commercial buildings:
+	//     unmasks commercial-only shell LLCs that don't register with HPD by matching their NY DOS service-of-process firm/address!
+	if (
+		!latestRegId &&
+		portfolioMap.size <= 3 &&
+		upperPlutoOwner.length >= 6 &&
+		/\b(LLC|L\.L\.C|INC|CORP|LP|L\.P|LLP|PARTNERS|REALTY|PROPERTIES|ASSOCIATES|HOLDINGS)\b/.test(
+			upperPlutoOwner
+		) &&
+		!GENERIC_OWNERS.has(upperPlutoOwner) &&
+		!upperPlutoOwner.includes('CONDO')
+	) {
+		type DosRow = {
+			current_entity_name?: string;
+			dos_process_name?: string;
+			dos_process_address_1?: string;
+			dos_process_city?: string;
+			dos_process_zip?: string;
+		};
+		const dosExactUrl =
+			'https://data.ny.gov/resource/n9v6-gdp6.json?' +
+			new URLSearchParams({
+				$select:
+					'current_entity_name,dos_process_name,dos_process_address_1,dos_process_city,dos_process_zip',
+				$where: `current_entity_name='${escSoql(upperPlutoOwner)}'`,
+				$limit: '3'
+			}).toString();
+		const dosRows = await fetchJsonSafe<DosRow>(dosExactUrl, 2800);
+		const dosHit = dosRows[0];
+		if (dosHit) {
+			const procName = (dosHit.dos_process_name || '').trim().toUpperCase();
+			const procAddr = (dosHit.dos_process_address_1 || '').trim().toUpperCase();
+			const procCity = (dosHit.dos_process_city || '').trim().toUpperCase();
+			const procZip = (dosHit.dos_process_zip || '').trim().slice(0, 5);
+			const isGenericAgent =
+				GENERIC_DOS_AGENT_RE.test(procName) || GENERIC_DOS_AGENT_RE.test(procAddr);
+
+			if (!isGenericAgent && procAddr.length >= 5) {
+				if (!businessAddress) {
+					businessAddress = titleCase([procAddr, procCity, 'NY', procZip].filter(Boolean).join(' '));
+				}
+
+				// If DOS process name reveals a real parent management firm / law office / principal, link sibling LLCs!
+				const hasDistinctProcName =
+					procName.length >= 5 &&
+					procName !== upperPlutoOwner &&
+					!/^THE\s+LLC$/i.test(procName) &&
+					!/^C\/O\s*$/i.test(procName);
+
+				if (hasDistinctProcName && procZip.length === 5) {
+					const sibDosUrl =
+						'https://data.ny.gov/resource/n9v6-gdp6.json?' +
+						new URLSearchParams({
+							$select: 'current_entity_name',
+							$where: `dos_process_name='${escSoql(procName)}' AND starts_with(dos_process_zip,'${escSoql(procZip)}')`,
+							$limit: '35'
+						}).toString();
+					const sibDos = await fetchJsonSafe<{ current_entity_name?: string }>(sibDosUrl, 3000);
+					const sibNames = [
+						...new Set(
+							sibDos
+								.map((r) => (r.current_entity_name || '').trim().toUpperCase())
+								.filter((n) => n.length >= 4 && !GENERIC_OWNERS.has(n))
+						)
+					].slice(0, 30);
+
+					if (sibNames.length > 0) {
+						const nameIn = sibNames.map((n) => `'${escSoql(n)}'`).join(',');
+						const sibPlutoUrl =
+							'https://data.cityofnewyork.us/resource/64uk-42ks.json?' +
+							new URLSearchParams({
+								$select: 'bbl,address,borough,ownername,latitude,longitude',
+								$where: `upper(ownername) in (${nameIn})`,
+								$limit: '60'
+							}).toString();
+						const sibPluto = await fetchJsonSafe<PlutoRow>(sibPlutoUrl, 3500);
+						if (sibPluto.length > portfolioMap.size || hasDistinctProcName) {
+							matchedVia = 'NYS DOS Registry';
+							entityName = `${titleCase(procName.replace(/^C\/O\s+/i, ''))} (via ${titleCase(upperPlutoOwner)})`;
+							for (const r of sibPluto) {
+								const bbl = (r.bbl || '').split('.')[0].trim();
+								if (!/^[1-5]\d{9}$/.test(bbl) || portfolioMap.has(bbl)) continue;
+								const lat = r.latitude ? Number(r.latitude) : null;
+								const lng = r.longitude ? Number(r.longitude) : null;
+								portfolioMap.set(bbl, {
+									bbl,
+									address: titleCase(r.address || `BBL ${bbl}`),
+									borough: BORO_NAMES[bbl[0]] || 'NYC',
+									lat: Number.isFinite(lat) ? lat : null,
+									lng: Number.isFinite(lng) ? lng : null
+								});
+							}
+						}
+					}
+				}
 			}
 		}
 	}

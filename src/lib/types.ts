@@ -57,11 +57,26 @@ export interface OpeningRawFiling {
 export interface OpeningSignal {
 	label: string;
 	detail: string;
-	kind: 'opening' | 'license' | 'sign' | 'buildout';
-	sources: Array<'SLA' | 'DOB' | 'DOHMH' | 'DCWP'>;
+	kind: 'reopened' | 'demolished' | 'redevelopment' | 'opening' | 'license' | 'sign' | 'buildout';
+	sources: Array<'SLA' | 'DOB' | 'DOHMH' | 'DCWP' | 'PLACES'>;
 	date: string;
 	raw: OpeningRawFiling[];
 	sig?: string;
+	rating?: number | null;
+	reviewCount?: number | null;
+	placesCheckedAt?: string;
+}
+
+export interface LiveReconciliation {
+	bbl: string;
+	status: 'reopened' | 'demolished' | 'redevelopment' | 'closed';
+	businessName: string;
+	rating?: number | null;
+	reviewCount?: number | null;
+	primaryType?: string | null;
+	source: 'google_places' | 'live_web' | 'dob_permit';
+	verifiedAt: string;
+	dofYear: number;
 }
 
 export interface OpeningsIndexFile {
@@ -373,7 +388,12 @@ export interface LandlordXrayResponse {
 	bbl: string;
 	plutoOwner: string;
 	entityName: string;
-	matchedVia: 'HPD Managing Agent' | 'HPD Head Officer' | 'HPD Corporate Owner' | 'NYC Owner Name';
+	matchedVia:
+		| 'HPD Managing Agent'
+		| 'HPD Head Officer'
+		| 'HPD Corporate Owner'
+		| 'NYS DOS Registry'
+		| 'NYC Owner Name';
 	businessAddress: string | null;
 	totalBuildings: number;
 	commercialBuildings: number;
@@ -456,6 +476,34 @@ export interface BuildingTenantItem {
 	inspections: number;
 }
 
+export interface BuildingListingSignal {
+	status: 'for_lease' | 'off_market' | 'unknown';
+	askingRent?: string | null;
+	broker?: string | null;
+	url?: string | null;
+}
+
+export interface BuildingLivePlace {
+	name: string;
+	businessStatus: 'OPERATIONAL' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY' | 'UNKNOWN';
+	rating: number | null;
+	reviewCount: number | null;
+	primaryType: string | null;
+	isGroundFloorRetail: boolean;
+	mapsUrl: string | null;
+	openNow?: boolean | null;
+	photoName?: string | null;
+}
+
+export interface BuildingAcrisItem {
+	documentId: string;
+	date: string;
+	docType: string;
+	label: string;
+	kind: 'sale' | 'mortgage' | 'lease' | 'zoning' | 'other';
+	amount: number | null;
+}
+
 export interface BuildingDossier {
 	bbl: string;
 	borough: string;
@@ -468,6 +516,11 @@ export interface BuildingDossier {
 	zoning: string;
 	bldgClass: string;
 	landUseLabel: string;
+	historicDistrict?: string | null;
+	landmarkName?: string | null;
+	builtFar?: number | null;
+	maxAllowedFar?: number | null;
+	unusedFarRatio?: number | null;
 	yearBuilt: number | null;
 	floors: number | null;
 	lotFrontFt: number | null;
@@ -492,4 +545,7 @@ export interface BuildingDossier {
 	oathCases: BuildingOathItem[];
 	complaints311: Building311Item[];
 	permits: BuildingPermitItem[];
+	acris?: BuildingAcrisItem[];
+	lastSale?: { date: string; amount: number } | null;
+	latestMortgage?: { date: string; amount: number; label: string } | null;
 }

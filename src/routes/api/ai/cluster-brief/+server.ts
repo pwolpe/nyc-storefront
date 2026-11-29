@@ -7,6 +7,7 @@ import {
 	getOpenRouterKey,
 	type OpenRouterCitation
 } from '$lib/server/openrouter';
+import { detectStaleFutureOpening, getTemporalContext } from '$lib/server/temporal';
 
 interface ClusterBriefResponse {
 	configured: boolean;
@@ -15,7 +16,7 @@ interface ClusterBriefResponse {
 	error?: string;
 }
 
-const clusterCache = new PersistentCache<ClusterBriefResponse>('ai-cluster-brief-v2', 1000 * 60 * 60 * 72, 400);
+const clusterCache = new PersistentCache<ClusterBriefResponse>('ai-cluster-brief-v3', 1000 * 60 * 60 * 72, 400);
 const EDGE_TTL_SEC = 60 * 60 * 72; // 72 hours
 
 function getEdgeCache(): Cache | null {
@@ -29,12 +30,15 @@ function getEdgeCache(): Cache | null {
 function cleanProse(raw: string): string {
 	return raw
 		.replace(/^["']|["']$/g, '')
+		.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
 		.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
 		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
+		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
 		.replace(/\s*\[\d+\]/g, '')
 		.replace(/\*\*([^*]+)\*\*/g, '$1')
 		.replace(/\s+([.,;:])/g, '$1')
 		.replace(/,\s*\./g, '.')
+		.replace(/[,;:\s]+$/g, '')
 		.replace(/\s+/g, ' ')
 		.trim();
 }
@@ -84,19 +88,21 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 	if (!id) return json({ configured: true, summary: '', error: 'Missing id' } satisfies ClusterBriefResponse);
 
 	const hit = clusterCache.get(id);
-	if (hit) {
+	if (hit && !detectStaleFutureOpening(hit.summary)) {
 		return json(hit);
 	}
 
 	const edgeCache = getEdgeCache();
-	const edgeKey = new Request(`https://cache.nyc-storefront.internal/cluster-brief/v2/${encodeURIComponent(id)}`);
+	const edgeKey = new Request(`https://cache.nyc-storefront.internal/cluster-brief/v3/${encodeURIComponent(id)}`);
 	if (edgeCache) {
 		try {
 			const edgeHit = await edgeCache.match(edgeKey);
 			if (edgeHit) {
 				const cached = (await edgeHit.json()) as ClusterBriefResponse;
-				clusterCache.set(id, cached);
-				return json(cached);
+				if (!detectStaleFutureOpening(cached.summary)) {
+					clusterCache.set(id, cached);
+					return json(cached);
+				}
 			}
 		} catch {
 			// continue
@@ -109,18 +115,13 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 	const bigSwing = Math.abs(payload.yoyChange ?? 0) >= 3.0 || (payload.rate ?? 0) >= 18;
 	const useOnline = topBldgShare >= 22 || bigSwing;
 
-	const todayLabel = new Date().toLocaleDateString('en-US', {
-		month: 'long',
-		day: 'numeric',
-		year: 'numeric'
-	});
+	const temporal = getTemporalContext();
 
 	const system = `You are a sharp NYC retail & urban data editor writing a concise 2-sentence "Spatial Takeaway" (max 56 words total) for a neighborhood storefront cluster.
-Today's date is ${todayLabel}. Never describe past years (2022-2025) in future tense; frame older articles in past tense relative to ${todayLabel}.
 CRITICAL: Explain *why* the vacancy rate looks the way it does — don't just restate numbers!
 - Check "topVacantBuildings" first: if 1 or 2 buildings account for a large share of all empty storefronts (e.g. a major warehouse/redevelopment like Terminal Warehouse at 261 11th Ave or Starrett-Lehigh at 601 W 26th St, or a single large corner lot), NAME that building/address and explain whether the spike comes from newly built unleased bays, a known redevelopment/closing, or broad street-level vacancies.
 - Contrast busy vs. empty streets inside the cluster when relevant.
-- Never invent closings or facts; if using web search, only cite verified NYC retail/building facts. Plain text only — no bullets, no markdown links, no bolding.`;
+- Never describe any past year, month, or season before ${temporal.todayLabel} in future tense. Never invent closings or facts; if using web search, only cite verified NYC retail/building facts. Plain text only — no bullets, no markdown links, no bolding.`;
 
 	try {
 		let data: ClusterBriefResponse;

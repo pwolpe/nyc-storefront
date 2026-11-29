@@ -1,0 +1,209 @@
+import { json, error } from '@sveltejs/kit';
+import { dev } from '$app/environment';
+import { PersistentCache } from '$lib/server/cache';
+import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
+import type { RequestHandler } from './$types';
+import type { BuildingAcrisItem } from '$lib/types';
+
+export interface BuildingAcrisResponse {
+	bbl: string;
+	items: BuildingAcrisItem[];
+	lastSale: { date: string; amount: number } | null;
+	latestMortgage: { date: string; amount: number; label: string } | null;
+}
+
+const ACRIS_DOC_META: Record<string, { label: string; kind: BuildingAcrisItem['kind'] }> = {
+	DEED: { label: 'Property sale (Deed)', kind: 'sale' },
+	DEEDO: { label: 'Property sale (Deed)', kind: 'sale' },
+	DEEDP: { label: 'Property transfer (Deed)', kind: 'sale' },
+	MTGE: { label: 'Mortgage', kind: 'mortgage' },
+	AGMT: { label: 'Mortgage / financing agreement', kind: 'mortgage' },
+	CEMA: { label: 'Refinance / mortgage consolidation', kind: 'mortgage' },
+	MLEA: { label: 'Recorded commercial lease', kind: 'lease' },
+	LEAS: { label: 'Recorded commercial lease', kind: 'lease' },
+	'AL&R': { label: 'Assignment of leases & rents', kind: 'lease' },
+	AIRR: { label: 'Air rights transfer', kind: 'zoning' },
+	ZLA: { label: 'Zoning lot assemblage / merger', kind: 'zoning' },
+	LDMK: { label: 'Landmark designation notice', kind: 'zoning' },
+	LPNS: { label: 'Foreclosure notice (Lis Pendens)', kind: 'other' }
+};
+
+const acrisCache = new PersistentCache<BuildingAcrisResponse>(
+	'acris-v1',
+	1000 * 60 * 60 * 24 * 7, // 7 days fresh
+	2500,
+	1000 * 60 * 60 * 24 * 60 // 60 days SWR
+);
+
+async function fetchJsonSafe<T>(url: string, timeoutMs = 8500): Promise<T[]> {
+	try {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
+		const res = await globalThis.fetch(url, {
+			signal: controller.signal,
+			headers: { Accept: 'application/json' }
+		});
+		clearTimeout(timer);
+		if (!res.ok) return [];
+		const data = await res.json();
+		return Array.isArray(data) ? data : [];
+	} catch {
+		return [];
+	}
+}
+
+async function fetchFreshAcris(
+	rawBbl: string,
+	aliasBbls: string[],
+	address: string,
+	lat: number | null,
+	lng: number | null
+): Promise<BuildingAcrisResponse> {
+	const boroCode = rawBbl[0];
+	const blockNum = parseInt(rawBbl.slice(1, 6), 10);
+	const lotNum = parseInt(rawBbl.slice(6, 10), 10);
+
+	const bblSet = new Set<string>([rawBbl, ...aliasBbls]);
+	if (lotNum >= 7500 && (address || (lat != null && lng != null))) {
+		const matched = findLocationByAddressOrCoord(address, lat, lng);
+		if (matched?.bbl && /^[1-5]\d{9}$/.test(matched.bbl)) {
+			bblSet.add(matched.bbl);
+		}
+	}
+
+	const lots = [
+		...new Set(
+			[...bblSet]
+				.filter((b) => b[0] === boroCode && parseInt(b.slice(1, 6), 10) === blockNum)
+				.map((b) => String(parseInt(b.slice(6, 10), 10)))
+				.filter((n) => /^\d+$/.test(n))
+		)
+	].slice(0, 8);
+
+	// Skip condo billing lot (7500+) if we already have real condo unit lot(s) so query stays tight
+	const queryLots = lots.length > 1 ? lots.filter((n) => parseInt(n, 10) < 7500) : lots;
+	const activeLots = queryLots.length > 0 ? queryLots : lots;
+
+	const lotWhere =
+		activeLots.length > 1
+			? `lot in (${activeLots.map((n) => `'${n}'`).join(',')})`
+			: `lot='${activeLots[0] || lotNum}'`;
+
+	const legalsUrl =
+		'https://data.cityofnewyork.us/resource/8h5j-fqxa.json?' +
+		new URLSearchParams({
+			$select: 'document_id',
+			$where: `borough='${boroCode}' AND block='${blockNum}' AND ${lotWhere} AND document_id >= '2003' AND document_id < '3'`,
+			$order: 'document_id DESC',
+			$limit: '35'
+		}).toString();
+
+	const legals = await fetchJsonSafe<{ document_id?: string }>(legalsUrl, 8500);
+	const docIds = [...new Set(legals.map((r) => (r.document_id || '').trim()).filter(Boolean))].slice(0, 28);
+
+	if (docIds.length === 0) {
+		return { bbl: rawBbl, items: [], lastSale: null, latestMortgage: null };
+	}
+
+	const inIds = docIds.map((id) => `'${id.replace(/'/g, '')}'`).join(',');
+	const wantedTypes = Object.keys(ACRIS_DOC_META)
+		.map((t) => `'${t}'`)
+		.join(',');
+	const masterUrl =
+		'https://data.cityofnewyork.us/resource/bnx9-e6tj.json?' +
+		new URLSearchParams({
+			$select: 'document_id,doc_type,document_date,recorded_datetime,document_amt',
+			$where: `document_id in (${inIds}) AND doc_type in (${wantedTypes})`,
+			$order: 'recorded_datetime DESC',
+			$limit: '20'
+		}).toString();
+
+	const rows = await fetchJsonSafe<Record<string, string>>(masterUrl, 6000);
+	const seen = new Set<string>();
+	const items: BuildingAcrisItem[] = [];
+
+	for (const r of rows) {
+		const id = (r.document_id || '').trim();
+		const dt = (r.doc_type || '').trim().toUpperCase();
+		if (!id || !ACRIS_DOC_META[dt] || seen.has(id)) continue;
+		seen.add(id);
+		const meta = ACRIS_DOC_META[dt];
+		const amtNum = parseFloat(r.document_amt || '');
+		const amount = Number.isFinite(amtNum) && amtNum > 0 ? Math.round(amtNum) : null;
+		if (amount === null && (meta.kind === 'mortgage' || dt === 'AGMT')) continue;
+		const date = (r.document_date || r.recorded_datetime || '').slice(0, 10);
+		items.push({
+			documentId: id,
+			date,
+			docType: dt,
+			label: meta.label,
+			kind: meta.kind,
+			amount
+		});
+		if (items.length >= 12) break;
+	}
+
+	const lastSaleRow = items.find((a) => a.kind === 'sale' && (a.amount ?? 0) >= 10000);
+	const latestMortgageRow = items.find((a) => a.kind === 'mortgage' && (a.amount ?? 0) >= 50000);
+
+	return {
+		bbl: rawBbl,
+		items,
+		lastSale: lastSaleRow ? { date: lastSaleRow.date, amount: lastSaleRow.amount! } : null,
+		latestMortgage: latestMortgageRow
+			? { date: latestMortgageRow.date, amount: latestMortgageRow.amount!, label: latestMortgageRow.label }
+			: null
+	};
+}
+
+export const GET: RequestHandler = async ({ url }) => {
+	const rawBbl = (url.searchParams.get('bbl') || '').split('.')[0].trim();
+	if (!/^[1-5]\d{9}$/.test(rawBbl)) {
+		throw error(400, 'Invalid 10-digit NYC BBL');
+	}
+
+	const aliasBbls = [
+		...new Set(
+			(url.searchParams.get('alias') || '')
+				.split(',')
+				.map((s) => s.split('.')[0].trim())
+				.filter((s) => /^[1-5]\d{9}$/.test(s) && s !== rawBbl)
+		)
+	]
+		.sort()
+		.slice(0, 6);
+
+	const address = (url.searchParams.get('address') || '').trim();
+	const latNum = parseFloat(url.searchParams.get('lat') || '');
+	const lngNum = parseFloat(url.searchParams.get('lng') || '');
+	const lat = Number.isFinite(latNum) ? latNum : null;
+	const lng = Number.isFinite(lngNum) ? lngNum : null;
+
+	const cacheKey = `${rawBbl}${aliasBbls.length ? `:${aliasBbls.join(',')}` : ''}`;
+	const cached = acrisCache.getWithStatus(cacheKey);
+	if (cached) {
+		if (cached.stale) {
+			acrisCache.revalidate(cacheKey, () => fetchFreshAcris(rawBbl, aliasBbls, address, lat, lng));
+		}
+		return json(cached.data, {
+			headers: {
+				'Cache-Control': dev
+					? 'no-store'
+					: 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+			}
+		});
+	}
+
+	const result = await fetchFreshAcris(rawBbl, aliasBbls, address, lat, lng);
+	if (result.items.length > 0) {
+		acrisCache.set(cacheKey, result);
+	}
+
+	return json(result, {
+		headers: {
+			'Cache-Control': dev
+				? 'no-store'
+				: 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800'
+		}
+	});
+};

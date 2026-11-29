@@ -1,7 +1,9 @@
 <script lang="ts">
 	import type { PageData } from './$types';
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
-	import { clusterBriefClientCache, warmBlock } from '$lib/clientCache';
+	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
+	import { downloadCsv } from '$lib/csvExport';
+	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ClusterGridSvg from '$lib/components/ClusterGridSvg.svelte';
 	import ClusterCohesion from '$lib/components/ClusterCohesion.svelte';
@@ -215,20 +217,112 @@
 			.slice(0, 5)
 	);
 
-	const openingsByBbl = $derived(data.openings?.byBbl ?? {});
+	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
+	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
+
+	const clusterLiveSummary = $derived.by(() => {
+		const seenReopened = new Set<string>();
+		const seenRedev = new Set<string>();
+		const seenFilings = new Set<string>();
+		const reopenedNames: string[] = [];
+
+		for (const det of Object.values(data.shard.segmentDetails)) {
+			for (const sf of det.storefronts || []) {
+				if (!sf.vacant || !sf.bbl) continue;
+				const b = sf.bbl.split('.')[0].trim();
+				if (!b) continue;
+				const rec = liveByBbl[b];
+				const sig = openingsByBbl[b];
+				if (rec?.status === 'reopened' || sig?.kind === 'reopened') {
+					if (!seenReopened.has(b)) {
+						seenReopened.add(b);
+						const name = rec?.businessName || sig?.label || '';
+						if (name && reopenedNames.length < 3 && !reopenedNames.includes(name)) {
+							reopenedNames.push(name);
+						}
+					}
+					continue;
+				}
+				if (
+					rec?.status === 'demolished' ||
+					rec?.status === 'redevelopment' ||
+					sig?.kind === 'demolished' ||
+					sig?.kind === 'redevelopment'
+				) {
+					seenRedev.add(b);
+					continue;
+				}
+				if (sig) {
+					seenFilings.add(b);
+				}
+			}
+		}
+
+		return {
+			reopened: seenReopened.size,
+			redev: seenRedev.size,
+			filings: seenFilings.size,
+			total: seenReopened.size + seenRedev.size + seenFilings.size,
+			reopenedNames
+		};
+	});
+
 	const filingBySegId = $derived.by(() => {
-		const map = new Map<string, { count: number; topLabel: string; topSources: string }>();
+		const map = new Map<
+			string,
+			{
+				count: number;
+				reopened: number;
+				redev: number;
+				topLabel: string;
+				topSources: string;
+				topKind: 'reopened' | 'redev' | 'filing';
+			}
+		>();
 		for (const seg of data.shard.segments) {
 			const det = data.shard.segmentDetails[seg.id];
 			if (!det) continue;
 			const seenBbls = new Set<string>();
+			let reopened = 0;
+			let redev = 0;
 			let topLabel = '';
 			let topSources = '';
+			let topKind: 'reopened' | 'redev' | 'filing' = 'filing';
+
 			for (const sf of det.storefronts) {
 				if (!sf.vacant || !sf.bbl) continue;
 				const b = sf.bbl.split('.')[0].trim();
-				if (seenBbls.has(b)) continue;
+				if (!b || seenBbls.has(b)) continue;
+				const rec = liveByBbl[b];
 				const sig = openingsByBbl[b];
+				if (rec?.status === 'reopened' || sig?.kind === 'reopened') {
+					seenBbls.add(b);
+					reopened++;
+					if (topKind !== 'reopened') {
+						topKind = 'reopened';
+						topLabel = `Reopened · ${rec?.businessName || sig?.label || 'Active business'}`;
+						topSources = 'LIVE';
+					}
+					continue;
+				}
+				if (
+					rec?.status === 'demolished' ||
+					rec?.status === 'redevelopment' ||
+					sig?.kind === 'demolished' ||
+					sig?.kind === 'redevelopment'
+				) {
+					seenBbls.add(b);
+					redev++;
+					if (topKind === 'filing') {
+						topKind = 'redev';
+						topLabel =
+							rec?.status === 'demolished' || sig?.kind === 'demolished'
+								? 'Demolished · New construction'
+								: 'Redevelopment site';
+						topSources = rec?.source === 'dob_permit' || sig ? 'DOB' : 'LIVE';
+					}
+					continue;
+				}
 				if (!sig) continue;
 				seenBbls.add(b);
 				if (!topLabel) {
@@ -237,7 +331,14 @@
 				}
 			}
 			if (seenBbls.size > 0) {
-				map.set(seg.id, { count: seenBbls.size, topLabel, topSources });
+				map.set(seg.id, {
+					count: seenBbls.size,
+					reopened,
+					redev,
+					topLabel,
+					topSources,
+					topKind
+				});
 			}
 		}
 		return map;
@@ -246,11 +347,13 @@
 	const filingBlocks = $derived.by(() =>
 		[...data.shard.segments]
 			.filter((s) => filingBySegId.has(s.id))
-			.sort(
-				(a, b) =>
-					(filingBySegId.get(b.id)?.count ?? 0) - (filingBySegId.get(a.id)?.count ?? 0) ||
-					b.vacant - a.vacant
-			)
+			.sort((a, b) => {
+				const fa = filingBySegId.get(a.id);
+				const fb = filingBySegId.get(b.id);
+				const prioA = (fa?.reopened ?? 0) * 10 + (fa?.redev ?? 0) * 5 + (fa?.count ?? 0);
+				const prioB = (fb?.reopened ?? 0) * 10 + (fb?.redev ?? 0) * 5 + (fb?.count ?? 0);
+				return prioB - prioA || b.vacant - a.vacant;
+			})
 			.slice(0, 8)
 	);
 
@@ -263,6 +366,38 @@
 					? improvingBlocks
 					: hardestHitBlocks
 	);
+
+	function exportClusterCsv() {
+		const rows: Array<Array<string | number | boolean>> = [];
+		for (const seg of data.shard.segments) {
+			const det = data.shard.segmentDetails[seg.id];
+			if (!det) continue;
+			for (const sf of det.storefronts || []) {
+				const b = (sf.bbl || '').split('.')[0].trim();
+				const rec = b ? liveByBbl[b] : undefined;
+				const sig = b ? openingsByBbl[b] : undefined;
+				const postDof = rec
+					? `${rec.status}: ${rec.businessName}`
+					: sig
+						? `${sig.kind}: ${sig.label} (${sig.sources.join('+')})`
+						: '';
+				rows.push([
+					seg.streetName,
+					seg.between,
+					sf.address,
+					b,
+					sf.vacant ? 'Vacant' : 'Open',
+					postDof,
+					b ? `https://nycstorefront.com/cluster/${cluster.id}/block/${seg.id}/building/${b}` : ''
+				]);
+			}
+		}
+		downloadCsv(
+			`${cluster.id}-${cluster.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}.csv`,
+			['Street', 'Between', 'Address', 'BBL', `DOF ${dofYear} Status`, `Post-${dofYear} Update`, 'URL'],
+			rows
+		);
+	}
 
 	function segColor(r: number): string {
 		if (r >= 0.25) return '#8f1422';
@@ -314,10 +449,20 @@
 			<div class="cluster-head surface">
 				<div class="ch-top">
 					<span class="kicker">{cluster.borough} · Cluster · DOF {dofYear}</span>
-					<ShareButton
-						compact
-						summary="{cluster.name} ({cluster.borough}): {pct(cluster.vacancy_rate, 1)} storefront vacancy ({cluster.vacant_storefronts}/{cluster.total_storefronts} empty)"
-					/>
+					<div class="ch-actions">
+						<button
+							type="button"
+							class="csv-btn"
+							onclick={exportClusterCsv}
+							title="Export all storefronts and post-{dofYear} updates in this cluster as CSV"
+						>
+							CSV ↓
+						</button>
+						<ShareButton
+							compact
+							summary="{cluster.name} ({cluster.borough}): {pct(cluster.vacancy_rate, 1)} storefront vacancy ({cluster.vacant_storefronts}/{cluster.total_storefronts} empty)"
+						/>
+					</div>
 				</div>
 				<h1>{cluster.name}</h1>
 
@@ -347,6 +492,35 @@
 						<span>blocks</span>
 					</div>
 				</div>
+
+				{#if clusterLiveSummary.total > 0}
+					<button
+						type="button"
+						class="live-activity-bar"
+						onclick={() => (blockListTab = 'filings')}
+						title="Jump to blocks with post-{dofYear} reopenings, demolitions, or opening filings"
+					>
+						<span class="lab-kicker">Since DOF {dofYear}</span>
+						<span class="lab-pills">
+							{#if clusterLiveSummary.reopened > 0}
+								<span class="lab-pill reopened">
+									{clusterLiveSummary.reopened} reopened
+								</span>
+							{/if}
+							{#if clusterLiveSummary.redev > 0}
+								<span class="lab-pill redev">
+									{clusterLiveSummary.redev} demo / redev
+								</span>
+							{/if}
+							{#if clusterLiveSummary.filings > 0}
+								<span class="lab-pill filing">
+									{clusterLiveSummary.filings} {clusterLiveSummary.filings === 1 ? 'filing' : 'filings'}
+								</span>
+							{/if}
+						</span>
+						<span class="lab-go">View →</span>
+					</button>
+				{/if}
 
 				{#if clusterNetBars.length >= 2 && activeClusterNetBar}
 					<div
@@ -485,9 +659,9 @@
 									aria-selected={blockListTab === 'filings'}
 									class:active={blockListTab === 'filings'}
 									onclick={() => (blockListTab = 'filings')}
-									title="Blocks with DOF-vacant buildings that have post-{dofYear} DOB, NY SLA, DOHMH, or DCWP filings"
+									title="Blocks with DOF-vacant buildings that have reopened, been demolished, or filed post-{dofYear} permits/licenses"
 								>
-									Filings <span class="tab-cnt">{filingBlocks.length}</span>
+									Activity <span class="tab-cnt">{filingBlocks.length}</span>
 								</button>
 							{/if}
 						</div>
@@ -503,6 +677,7 @@
 									onmouseenter={() => {
 										highlightedStreetSlug = s.streetSlug;
 										highlightedSegId = s.id;
+										warmBlock(cluster.id, s.id);
 									}}
 									onmouseleave={() => {
 										highlightedStreetSlug = null;
@@ -512,7 +687,9 @@
 									<span
 										class="hb-dot"
 										style="background:{blockListTab === 'filings'
-											? '#108a58'
+											? fInfo?.topKind === 'redev'
+												? '#475569'
+												: '#0e7c4f'
 											: blockListTab === 'improving'
 												? '#0e6e48'
 												: blockListTab === 'worsening'
@@ -531,7 +708,18 @@
 									</div>
 									<div class="hb-stat">
 										{#if blockListTab === 'filings' && fInfo}
-											<b class="filing-stat">{fInfo.count} {fInfo.count === 1 ? 'filing' : 'filings'}</b>
+											<b
+												class="filing-stat"
+												class:is-redev={fInfo.topKind === 'redev'}
+											>
+												{#if fInfo.reopened > 0}
+													{fInfo.reopened} reopened
+												{:else if fInfo.redev > 0}
+													{fInfo.redev} demo/redev
+												{:else}
+													{fInfo.count} {fInfo.count === 1 ? 'filing' : 'filings'}
+												{/if}
+											</b>
 											<small>{fInfo.topSources}</small>
 										{:else if blockListTab === 'hot'}
 											<b>{pct(s.rate, 0)}</b>
@@ -907,6 +1095,105 @@
 
 	.hb-stat b.filing-stat {
 		color: #0e7a4d;
+	}
+
+	.hb-stat b.filing-stat.is-redev {
+		color: #475569;
+	}
+
+	.live-activity-bar {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		margin-top: 10px;
+		padding: 7px 10px;
+		border: 1px solid rgba(14, 124, 79, 0.22);
+		border-left: 3px solid #0e7c4f;
+		border-radius: 6px;
+		background: #f4fbf7;
+		cursor: pointer;
+		text-align: left;
+		transition: background 120ms ease, border-color 120ms ease;
+	}
+
+	.live-activity-bar:hover {
+		background: #e9f7ef;
+		border-color: rgba(14, 124, 79, 0.42);
+	}
+
+	.lab-kicker {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: #0e7c4f;
+		white-space: nowrap;
+	}
+
+	.lab-pills {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+		flex: 1;
+		min-width: 0;
+	}
+
+	.lab-pill {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		padding: 1px 6px;
+		border-radius: 4px;
+		white-space: nowrap;
+	}
+
+	.lab-pill.reopened {
+		background: #dcfce7;
+		color: #0e6e48;
+	}
+
+	.lab-pill.redev {
+		background: #e2e8f0;
+		color: #334155;
+	}
+
+	.lab-pill.filing {
+		background: #ffffff;
+		color: #0e7a4d;
+		border: 1px solid rgba(14, 124, 79, 0.24);
+	}
+
+	.lab-go {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		color: #0e7c4f;
+		white-space: nowrap;
+	}
+
+	.ch-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.csv-btn {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		padding: 3px 8px;
+		border: 1px solid var(--rule);
+		border-radius: 5px;
+		background: var(--page);
+		color: var(--ink-soft);
+		cursor: pointer;
+	}
+
+	.csv-btn:hover {
+		border-color: var(--ink);
+		color: var(--ink);
 	}
 
 	.net-sub {

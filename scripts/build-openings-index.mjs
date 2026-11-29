@@ -24,9 +24,12 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const DATA_DIR = path.join(ROOT, 'static', 'data');
 const OUT_PATH = path.join(DATA_DIR, 'nyc-openings-index.json');
 const RECLASSIFY_ALL = process.argv.includes('--reclassify-all');
+const VERIFY_PLACES_ALL = process.argv.includes('--verify-places');
+const PLACES_LIMIT_ARG = process.argv.find((a) => a.startsWith('--places-limit='));
+const PLACES_LIMIT = PLACES_LIMIT_ARG ? Math.max(0, parseInt(PLACES_LIMIT_ARG.split('=')[1], 10) || 0) : 150;
 
-// Load .env locally if OPENROUTER_API_KEY not already in environment
-if (!process.env.OPENROUTER_API_KEY) {
+// Load .env locally if API keys not already in environment
+if (!process.env.OPENROUTER_API_KEY || !process.env.GOOGLE_MAPS_API_KEY) {
 	const envPath = path.join(ROOT, '.env');
 	if (fs.existsSync(envPath)) {
 		for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
@@ -40,6 +43,7 @@ if (!process.env.OPENROUTER_API_KEY) {
 
 const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || '').trim();
 const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash').trim();
+const GOOGLE_MAPS_API_KEY = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
 
 const BORO_UPPER = {
 	'1': 'MANHATTAN',
@@ -180,7 +184,27 @@ function isGroundFloorToken(workOnFloor) {
 	return tokens.some((t) => /^(0*1|1ST|GF|GR|GROUND|CEL|CELLAR|BSM|BSMT|OSP|MEZ|M01|S01|SIGN)$/.test(t));
 }
 
+function isDemoOrNewBldgJob(r) {
+	const jt = String(r.job_type || '').trim();
+	const wt = String(r.work_type || '').trim();
+	const desc = String(r.job_description || '').trim();
+	if (/^(?:DM|FULL\s+DEMOLITION|DEMOLITION)$/i.test(jt) || /FULL\s+DEMOLITION/i.test(wt)) {
+		return 'demolished';
+	}
+	if (/^(?:NB|NEW\s+BUILDING)$/i.test(jt)) {
+		return 'redevelopment';
+	}
+	if (/\b(?:FULL\s+DEMOLITION|DEMOLISH\s+EXISTING\s+\d*-?STORY|RAZING)\b/i.test(desc)) {
+		return 'demolished';
+	}
+	if (/\b(?:NEW\s+\d+-STORY|ERECT\s+NEW\s+\d+-STORY|GROUND-UP\s+DEVELOPMENT)\b/i.test(desc)) {
+		return 'redevelopment';
+	}
+	return null;
+}
+
 function isCandidateDobJob(r) {
+	if (isDemoOrNewBldgJob(r)) return true;
 	const isSign = String(r.sign || '').toUpperCase() === 'YES' || /SIGN/i.test(r.work_type || '');
 	const desc = String(r.job_description || '').trim();
 	if (!desc) return false;
@@ -218,6 +242,30 @@ function deterministicFallback(cand) {
 		.filter(Boolean)
 		.sort()
 		.pop() || '';
+
+	const demo = raw.find((r) => r.src === 'DOB' && /^Demolition\b/i.test(r.text));
+	if (demo) {
+		return {
+			keep: true,
+			label: 'Demolished',
+			detail: 'DOB full demolition permit filed for redevelopment',
+			kind: 'demolished',
+			sources,
+			date: latestDate
+		};
+	}
+
+	const newBldg = raw.find((r) => r.src === 'DOB' && /^New Building\b/i.test(r.text));
+	if (newBldg) {
+		return {
+			keep: true,
+			label: 'Redevelopment',
+			detail: 'DOB new building permit filed on lot',
+			kind: 'redevelopment',
+			sources,
+			date: latestDate
+		};
+	}
 
 	const dohmh = raw.find((r) => r.src === 'DOHMH');
 	if (dohmh) {
@@ -294,10 +342,11 @@ Strict rules:
   * Any DOHMH newly inspected restaurant/cafe/bakery
   * Any storefront-type DCWP business (retail, electronics, salon, garage, laundromat, secondhand, etc.)
   * Any DOB ground-floor/cellar commercial buildout, restaurant/kitchen installation, retail fit-out, or business storefront sign.
+  * Any DOB Full Demolition (DM) or New Building (NB) permit showing the former storefront was demolished or is being redeveloped into a new building/tower.
 - When keep=true:
-  * label: 2–5 words max. Use the exact clean business/brand name if known (strip LLC/INC/CORP; e.g. "Lidl Food Market", "Uka Omakase", "Glowbar", "Best Bagel & Coffee"). If DOB doesn't name the tenant, use plain factual category (e.g. "New veterinary clinic", "Ground-floor restaurant", "Ground-floor retail").
-  * detail: 3–9 words max, plain matter-of-fact English, no exclamation marks, no hype, no "coming soon!" clichés (e.g. "Store fit-out, blade sign & grocery license", "Commercial kitchen hood & interior buildout", "Pending restaurant liquor license", "First health inspection · coffee & tea").
-  * kind: one of "opening" (new DOHMH/DCWP active business or named sign+fitout), "license" (NY SLA pending), "sign" (DOB business sign only), or "buildout" (DOB commercial construction/fit-out).
+  * label: 2–5 words max. Use the exact clean business/brand name if known (strip LLC/INC/CORP; e.g. "Lidl Food Market", "Uka Omakase", "Glowbar", "Best Bagel & Coffee"). For demolitions use "Demolished"; for new ground-up towers use "Redevelopment" (or project name if stated). If DOB doesn't name the tenant, use plain factual category (e.g. "New veterinary clinic", "Ground-floor restaurant", "Ground-floor retail").
+  * detail: 3–9 words max, plain matter-of-fact English, no exclamation marks, no hype, no "coming soon!" clichés (e.g. "Store fit-out, blade sign & grocery license", "Commercial kitchen hood & interior buildout", "Full demolition filed for new construction", "Pending restaurant liquor license", "First health inspection · coffee & tea").
+  * kind: one of "opening" (new DOHMH/DCWP active business or named sign+fitout), "demolished" (DOB full demolition), "redevelopment" (DOB new building / ground-up tower), "license" (NY SLA pending), "sign" (DOB business sign only), or "buildout" (DOB commercial construction/fit-out).
 
 Return ONLY valid JSON of shape:
 { "results": { "<bbl>": { "keep": true|false, "label": "...", "detail": "...", "kind": "opening"|"license"|"sign"|"buildout" } } }`;
@@ -309,11 +358,19 @@ Return ONLY valid JSON of shape:
 		filings: c.raw.slice(0, 6)
 	}));
 
+	const todayLabel = new Date().toLocaleDateString('en-US', {
+		timeZone: 'America/New_York',
+		month: 'long',
+		day: 'numeric',
+		year: 'numeric'
+	});
+	const systemWithDate = `Today's date is ${todayLabel}. Never describe past months or seasons in future tense.\n\n${system}`;
+
 	const body = {
 		model: OPENROUTER_MODEL,
 		models: [...new Set([OPENROUTER_MODEL, 'openai/gpt-4o-mini'])],
 		messages: [
-			{ role: 'system', content: system },
+			{ role: 'system', content: systemWithDate },
 			{ role: 'user', content: JSON.stringify(compactInput) }
 		],
 		temperature: 0.1,
@@ -501,11 +558,12 @@ async function main() {
 			const blkIn = chunk.blocks
 				.flatMap((b) => [`'${b}'`, `'${b.padStart(5, '0')}'`])
 				.join(',');
+			const redevSinceDate = `${dofYear - 2}-01-01`;
 			const url =
 				'https://data.cityofnewyork.us/resource/w9ak-ipjd.json?' +
 				new URLSearchParams({
 					$select: 'block,lot,job_type,filing_date,filing_status,work_on_floor,sign,initial_cost,job_description',
-					$where: `upper(borough)='${chunk.boroUpper}' AND block in (${blkIn}) AND filing_date >= '${sinceDate}'`,
+					$where: `upper(borough)='${chunk.boroUpper}' AND block in (${blkIn}) AND (filing_date >= '${sinceDate}' OR (filing_date >= '${redevSinceDate}' AND job_type in ('NB','DM','Full Demolition','New Building')))`,
 					$limit: '5000'
 				}).toString();
 			return fetchJson(url, `DOB-Jobs#${i}`).then((rows) => ({ boroCode: chunk.boroCode, rows }));
@@ -596,10 +654,18 @@ async function main() {
 			if (!vacantByBbl.has(bbl)) continue;
 			if (!isCandidateDobJob(r)) continue;
 			const isSign = String(r.sign || '').toUpperCase() === 'YES';
+			const redevKind = isDemoOrNewBldgJob(r);
 			const cost = Number(r.initial_cost) >= 10000 ? ` ($${Math.round(Number(r.initial_cost)).toLocaleString()})` : '';
 			const floorTag = r.work_on_floor ? ` [Fl: ${String(r.work_on_floor).trim()}]` : '';
-			const prefix = isSign ? 'Sign Filing' : `${r.job_type || 'Alteration'}${cost}${floorTag}`;
-			addRaw(bbl, 'DOB', r.filing_date, `${prefix}: ${r.job_description}`);
+			const prefix =
+				redevKind === 'demolished'
+					? `Demolition${cost}`
+					: redevKind === 'redevelopment'
+						? `New Building${cost}`
+						: isSign
+							? 'Sign Filing'
+							: `${r.job_type || 'Alteration'}${cost}${floorTag}`;
+			addRaw(bbl, 'DOB', r.filing_date, `${prefix}: ${r.job_description || r.job_type || 'Permit filed'}`);
 			dobMatched++;
 		}
 	}
@@ -689,7 +755,7 @@ async function main() {
 					continue;
 				}
 				if (llm && llm.keep === true && llm.label) {
-					const validKinds = new Set(['opening', 'license', 'sign', 'buildout']);
+					const validKinds = new Set(['opening', 'demolished', 'redevelopment', 'license', 'sign', 'buildout']);
 					finalByBbl[cand.bbl] = {
 						label: String(llm.label).trim().slice(0, 64),
 						detail: String(llm.detail || '').trim().slice(0, 120),
@@ -732,6 +798,104 @@ async function main() {
 				raw: cand.raw.slice(0, 4),
 				sig: cand.sig
 			};
+		}
+	}
+
+	// 4.5 Verify post-DOF filing BBLs against live Google Places (incremental 7-day cadence)
+	// Upgrades confirmed operational businesses (e.g. LLC filing -> real brand name + kind="reopened")
+	if (GOOGLE_MAPS_API_KEY && PLACES_LIMIT > 0) {
+		const SEVEN_DAYS_MS = 1000 * 60 * 60 * 24 * 7;
+		const nowMs = Date.now();
+		const extractNum = (addr) => (String(addr || '').trim().match(/^(\d+[a-zA-Z]?(?:-\d+)?)\b/) || [])[1]?.toLowerCase() || '';
+		const streetTok = (addr) =>
+			String(addr || '')
+				.toLowerCase()
+				.replace(/^\d+[a-z]?(?:-\d+)?\s+/, '')
+				.replace(/\b(street|st|avenue|ave|boulevard|blvd|road|rd|place|pl|drive|dr|west|east|north|south)\b/g, '')
+				.replace(/[^a-z0-9]+/g, ' ')
+				.trim()
+				.split(/\s+/)[0] || '';
+
+		const placesQueue = Object.entries(finalByBbl)
+			.filter(([, entry]) => {
+				if (entry.kind === 'demolished') return false;
+				if (VERIFY_PLACES_ALL) return true;
+				if (!entry.placesCheckedAt) return true;
+				const checked = Date.parse(entry.placesCheckedAt);
+				return !Number.isFinite(checked) || nowMs - checked >= SEVEN_DAYS_MS;
+			})
+			.slice(0, PLACES_LIMIT);
+
+		if (placesQueue.length > 0) {
+			console.log(`Verifying ${placesQueue.length} post-DOF BBLs against Google Places...`);
+			let verifiedReopened = 0;
+			const checkedIso = new Date().toISOString().slice(0, 10);
+
+			await runPool(placesQueue, 6, async ([bbl, entry]) => {
+				const meta = vacantByBbl.get(bbl);
+				if (!meta || meta.lat == null || meta.lng == null) {
+					entry.placesCheckedAt = checkedIso;
+					return;
+				}
+				try {
+					const res = await fetch('https://places.googleapis.com/v1/places:searchNearby', {
+						method: 'POST',
+						signal: AbortSignal.timeout(6000),
+						headers: {
+							'Content-Type': 'application/json',
+							'X-Goog-Api-Key': GOOGLE_MAPS_API_KEY,
+							'X-Goog-FieldMask':
+								'places.displayName,places.formattedAddress,places.businessStatus,places.rating,places.userRatingCount,places.primaryTypeDisplayName'
+						},
+						body: JSON.stringify({
+							rankPreference: 'DISTANCE',
+							maxResultCount: 20,
+							locationRestriction: {
+								circle: { center: { latitude: meta.lat, longitude: meta.lng }, radius: 32 }
+							}
+						})
+					});
+					entry.placesCheckedAt = checkedIso;
+					if (!res.ok) return;
+					const data = await res.json();
+					const targetNum = extractNum(meta.address);
+					const targetSt = streetTok(meta.address);
+					const matches = (data.places || []).filter((p) => {
+						if (p.businessStatus !== 'OPERATIONAL') return false;
+						if ((p.userRatingCount ?? 0) < 2) return false;
+						const name = p.displayName?.text?.trim();
+						const fmtAddr = p.formattedAddress?.trim() || '';
+						if (!name) return false;
+						if (/^(?:bus\s+stop|subway\s+station|transit\s+station)$/i.test(p.primaryTypeDisplayName?.text || '')) {
+							return false;
+						}
+						const pNum = extractNum(fmtAddr);
+						return Boolean(targetNum && pNum === targetNum && (!targetSt || fmtAddr.toLowerCase().includes(targetSt)));
+					});
+					matches.sort((a, b) => (b.userRatingCount ?? 0) - (a.userRatingCount ?? 0));
+					const top = matches[0];
+					if (top) {
+						const name = top.displayName.text.trim().slice(0, 64);
+						const rating = typeof top.rating === 'number' ? top.rating : null;
+						const reviews = typeof top.userRatingCount === 'number' ? top.userRatingCount : null;
+						entry.label = name;
+						entry.kind = 'reopened';
+						entry.rating = rating;
+						entry.reviewCount = reviews;
+						entry.detail =
+							rating && reviews
+								? `Verified open · ${rating}★ (${reviews} Google reviews)`
+								: `Verified open since DOF ${dofYear}`;
+						if (!entry.sources.includes('PLACES')) {
+							entry.sources = [...entry.sources, 'PLACES'];
+						}
+						verifiedReopened++;
+					}
+				} catch {
+					// non-fatal
+				}
+			});
+			console.log(`Google Places check complete: ${verifiedReopened} confirmed reopened`);
 		}
 	}
 

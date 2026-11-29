@@ -34,7 +34,35 @@ export const VACANCY_OPACITY_EXPR: maplibregl.ExpressionSpecification = [
 	0.52
 ];
 
-export type MapColorMode = 'vacancy' | 'trend';
+export type MapColorMode = 'vacancy' | 'trend' | 'pulse';
+
+export const PULSE_COLOR_EXPR: maplibregl.ExpressionSpecification = [
+	'step',
+	['coalesce', ['get', 'pulse_count'], 0],
+	'#111111', // 0 activity (clear map)
+	1,
+	'#6ee7b7', // 1–2 active buildings
+	3,
+	'#10b981', // 3–6 active buildings
+	7,
+	'#0e7c4f', // 7–14 active buildings
+	15,
+	'#065f46' // 15+ active buildings
+];
+
+export const PULSE_OPACITY_EXPR: maplibregl.ExpressionSpecification = [
+	'step',
+	['coalesce', ['get', 'pulse_count'], 0],
+	0.0,
+	1,
+	0.16,
+	3,
+	0.26,
+	7,
+	0.36,
+	15,
+	0.48
+];
 
 export const TREND_COLOR_EXPR: maplibregl.ExpressionSpecification = [
 	'step',
@@ -67,6 +95,17 @@ export const TREND_OPACITY_EXPR: maplibregl.ExpressionSpecification = [
 export function hoverBorderColorExpr(
 	mode: MapColorMode = 'trend'
 ): maplibregl.ExpressionSpecification {
+	if (mode === 'pulse') {
+		return [
+			'step',
+			['coalesce', ['get', 'pulse_count'], 0],
+			'#111111',
+			1,
+			'#0e7c4f',
+			7,
+			'#065f46'
+		];
+	}
 	if (mode === 'trend') {
 		return [
 			'case',
@@ -103,6 +142,26 @@ export function spotlightOpacityExpr(
 	mode: MapColorMode = 'vacancy',
 	hasHeatOverlay = false
 ): maplibregl.ExpressionSpecification {
+	if (mode === 'pulse') {
+		return [
+			'case',
+			['==', ['get', 'id'], activeId],
+			hasHeatOverlay ? 0.06 : 0.24,
+			[
+				'step',
+				['coalesce', ['get', 'pulse_count'], 0],
+				0.0,
+				1,
+				0.08,
+				3,
+				0.13,
+				7,
+				0.18,
+				15,
+				0.24
+			]
+		];
+	}
 	if (mode === 'trend') {
 		return [
 			'case',

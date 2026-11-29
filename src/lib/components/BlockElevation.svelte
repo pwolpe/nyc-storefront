@@ -7,6 +7,7 @@
 		BlockNavLinks,
 		BlockNavTarget,
 		BlockTenantInfo,
+		LiveReconciliation,
 		OpeningSignal,
 		SegmentDetail,
 		SegmentSummary,
@@ -20,6 +21,7 @@
 		sideB: BlockLot[];
 		tenantsByBbl?: Record<string, BlockTenantInfo>;
 		openingsByBbl?: Record<string, OpeningSignal>;
+		liveByBbl?: Record<string, LiveReconciliation>;
 		dofYear?: number;
 		availableYears?: number[];
 		plutoLoaded: boolean;
@@ -34,6 +36,7 @@
 		sideB,
 		tenantsByBbl = {},
 		openingsByBbl = {},
+		liveByBbl = {},
 		dofYear = 2025,
 		availableYears = [],
 		plutoLoaded,
@@ -314,8 +317,50 @@
 		return t.name;
 	}
 
+	function getLotLiveReconciliation(lot: BlockLot): LiveReconciliation | null {
+		if (selectedYear < latestAvailYear) return null;
+		const b = (lot.bbl || '').split('.')[0].trim();
+		if (b && liveByBbl[b]) return liveByBbl[b];
+		for (const sf of lot.storefronts) {
+			if (!sf.bbl) continue;
+			const sb = sf.bbl.split('.')[0].trim();
+			if (sb && liveByBbl[sb]) return liveByBbl[sb];
+		}
+		return null;
+	}
+
 	function getLotOpening(lot: BlockLot): OpeningSignal | null {
 		if (selectedYear < latestAvailYear || lot.vacantCount <= 0) return null;
+		const live = getLotLiveReconciliation(lot);
+		if (live && (live.status === 'reopened' || live.status === 'demolished' || live.status === 'redevelopment')) {
+			if (live.status === 'reopened') {
+				const ratingStr =
+					live.rating && live.reviewCount
+						? ` · ${live.rating}★ (${live.reviewCount} reviews)`
+						: '';
+				return {
+					label: live.businessName,
+					detail: `Verified open since DOF ${live.dofYear}${ratingStr}`,
+					kind: 'reopened',
+					sources: ['PLACES'],
+					date: live.verifiedAt.slice(0, 10),
+					raw: [],
+					rating: live.rating,
+					reviewCount: live.reviewCount
+				};
+			}
+			return {
+				label: live.status === 'demolished' ? 'Demolished' : 'Redevelopment',
+				detail:
+					live.status === 'demolished'
+						? `Demolished for new construction (flagged vacant in DOF ${live.dofYear})`
+						: `Slated for redevelopment (flagged vacant in DOF ${live.dofYear})`,
+				kind: live.status,
+				sources: live.source === 'dob_permit' ? ['DOB'] : ['PLACES'],
+				date: live.verifiedAt.slice(0, 10),
+				raw: []
+			};
+		}
 		const b = (lot.bbl || '').split('.')[0].trim();
 		if (b && openingsByBbl[b]) return openingsByBbl[b];
 		for (const sf of lot.storefronts) {
@@ -327,15 +372,35 @@
 	}
 
 	function openingShortTag(sig: OpeningSignal): string {
+		if (sig.kind === 'reopened') return 'OPEN';
+		if (sig.kind === 'demolished') return 'DEMO';
+		if (sig.kind === 'redevelopment') return 'REDEV';
 		if (sig.sources.includes('SLA')) return 'SLA';
 		if (sig.kind === 'opening') return 'NEW';
 		if (sig.kind === 'sign') return 'SIGN';
 		return 'DOB';
 	}
 
+	function isRedevOpening(sig: OpeningSignal | null): boolean {
+		return sig?.kind === 'demolished' || sig?.kind === 'redevelopment';
+	}
+
+	const hasAnyReopened = $derived(
+		selectedYear >= latestAvailYear &&
+			[...displaySideA, ...displaySideB].some((l) => getLotOpening(l)?.kind === 'reopened')
+	);
+
+	const hasAnyRedev = $derived(
+		selectedYear >= latestAvailYear &&
+			[...displaySideA, ...displaySideB].some((l) => isRedevOpening(getLotOpening(l)))
+	);
+
 	const hasAnyFiling = $derived(
 		selectedYear >= latestAvailYear &&
-			[...displaySideA, ...displaySideB].some((l) => getLotOpening(l) !== null)
+			[...displaySideA, ...displaySideB].some((l) => {
+				const op = getLotOpening(l);
+				return op !== null && op.kind !== 'reopened' && !isRedevOpening(op);
+			})
 	);
 
 	// Citywide 4-way + cross-street spatial navigation (precomputed across ALL 371 clusters at build time
@@ -447,6 +512,12 @@
 		<div class="elev-legend">
 			<span class="leg"><i class="sw vacant"></i>Vacant</span>
 			<span class="leg"><i class="sw chronic"></i>3+ yr empty</span>
+			{#if hasAnyReopened}
+				<span class="leg"><i class="sw reopened"></i>Reopened since {dofYear}</span>
+			{/if}
+			{#if hasAnyRedev}
+				<span class="leg"><i class="sw redev"></i>Demo / Redev</span>
+			{/if}
 			{#if hasAnyFiling}
 				<span class="leg"><i class="sw filing"></i>Post-{dofYear} filing</span>
 			{/if}
@@ -475,14 +546,33 @@
 			<div class="rb-left">
 				<span class="rb-side">{activeLot.sideLabel}</span>
 				<strong class="rb-addr">{activeLot.address}</strong>
-				<span class="rb-badge kind-{activeLot.kind}">{kindBadge(activeLot)}</span>
+				{#if activeOpening?.kind === 'reopened'}
+					<span class="rb-badge kind-reopened">Reopened</span>
+				{:else if activeOpening?.kind === 'demolished'}
+					<span class="rb-badge kind-redev">Demolished</span>
+				{:else if activeOpening?.kind === 'redevelopment'}
+					<span class="rb-badge kind-redev">Redevelopment</span>
+				{:else}
+					<span class="rb-badge kind-{activeLot.kind}">{kindBadge(activeLot)}</span>
+				{/if}
 				{#if activeLot.isCorner}
 					<span class="rb-tag">Corner</span>
 				{/if}
 			</div>
 
 			<div class="rb-mid">
-				{#if activeOpening}
+				{#if activeOpening?.kind === 'reopened'}
+					<span
+						class="sf-chip reopened"
+						title="{activeOpening.detail} (was vacant in DOF {dofYear})"
+					>
+						Now open: {activeOpening.label}{#if activeOpening.rating && activeOpening.reviewCount} · {activeOpening.rating}★ ({activeOpening.reviewCount}){/if}
+					</span>
+				{:else if isRedevOpening(activeOpening) && activeOpening}
+					<span class="sf-chip redev" title={activeOpening.detail}>
+						{activeOpening.kind === 'demolished' ? 'Demolished · New construction' : activeOpening.label}
+					</span>
+				{:else if activeOpening}
 					<span
 						class="sf-chip filing"
 						title="{activeOpening.sources.join(' + ')}{activeOpening.date ? ` · ${activeOpening.date}` : ''} — {activeOpening.detail}"
@@ -507,7 +597,7 @@
 							<span class="sf-more">+{ctx.tenants.length - 2}</span>
 						{/if}
 					</span>
-				{:else if activeLot.storefronts.length > 0}
+				{:else if activeLot.storefronts.length > 0 && activeOpening?.kind !== 'reopened' && !isRedevOpening(activeOpening)}
 					<span class="rb-sfs">
 						{#each activeLot.storefronts.slice(0, 3) as sf}
 							<span class="sf-chip" class:vacant={sf.vacant}>
@@ -518,6 +608,8 @@
 							<span class="sf-more">+{activeLot.storefronts.length - 3}</span>
 						{/if}
 					</span>
+				{:else if activeOpening?.kind === 'reopened' || isRedevOpening(activeOpening)}
+					<span class="sf-chip baseline">DOF {dofYear}: Vacant</span>
 				{/if}
 				<span class="rb-facts">
 					{activeLot.frontFt} ft · {activeLot.floors}F
@@ -584,6 +676,8 @@
 							{@const lotCtx = getLotContext(lot)}
 							{@const topTenant = lotCtx.tenants[0] ?? null}
 							{@const lotOpening = getLotOpening(lot)}
+							{@const isReopened = lotOpening?.kind === 'reopened'}
+							{@const isRedev = isRedevOpening(lotOpening)}
 							{@const yrStreak = selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
 							{@const isChronic = lot.vacantCount > 0 && yrStreak >= 3}
 							{@const flipState = flippedByLotId.get(lot.id) ?? null}
@@ -594,11 +688,13 @@
 								class:corner={lot.isCorner}
 								class:narrow={isNarrow}
 								class:chronic={isChronic && !lotOpening}
-								class:has-filing={Boolean(lotOpening)}
+								class:has-filing={Boolean(lotOpening && !isReopened && !isRedev)}
+								class:is-reopened={isReopened}
+								class:is-redev={isRedev}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
-								title="{lot.address}{lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
+								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic && !isReopened && !isRedev ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
 								onmouseleave={handleLotLeave}
 								onfocus={() => handleLotHover(lot)}
@@ -614,7 +710,7 @@
 											{flipState === 'emptied' ? '+EMPTY' : 'FILLED'}
 										</span>
 									{:else if lotOpening && widthPct >= 3.6}
-										<span class="filing-badge" title="{lotOpening.sources.join(' + ')}: {lotOpening.label}">
+										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
 											{openingShortTag(lotOpening)}
 										</span>
 									{:else if isChronic && widthPct >= 3.8}
@@ -622,7 +718,7 @@
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
 									{#if lotOpening && widthPct >= 5.2}
-										<span class="bldg-tenant filing">{lotOpening.label}</span>
+										<span class="bldg-tenant" class:filing={!isReopened && !isRedev} class:reopened={isReopened} class:redev={isRedev}>{lotOpening.label}</span>
 									{:else if topTenant && widthPct >= 5.2}
 										<span class="bldg-tenant" class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
 											{topTenant.name}
@@ -700,6 +796,8 @@
 							{@const lotCtx = getLotContext(lot)}
 							{@const topTenant = lotCtx.tenants[0] ?? null}
 							{@const lotOpening = getLotOpening(lot)}
+							{@const isReopened = lotOpening?.kind === 'reopened'}
+							{@const isRedev = isRedevOpening(lotOpening)}
 							{@const yrStreak = selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
 							{@const isChronic = lot.vacantCount > 0 && yrStreak >= 3}
 							{@const flipState = flippedByLotId.get(lot.id) ?? null}
@@ -710,11 +808,13 @@
 								class:corner={lot.isCorner}
 								class:narrow={isNarrow}
 								class:chronic={isChronic && !lotOpening}
-								class:has-filing={Boolean(lotOpening)}
+								class:has-filing={Boolean(lotOpening && !isReopened && !isRedev)}
+								class:is-reopened={isReopened}
+								class:is-redev={isRedev}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
-								title="{lot.address}{lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
+								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic && !isReopened && !isRedev ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
 								onmouseleave={handleLotLeave}
 								onfocus={() => handleLotHover(lot)}
@@ -745,7 +845,7 @@
 											{flipState === 'emptied' ? '+EMPTY' : 'FILLED'}
 										</span>
 									{:else if lotOpening && widthPct >= 3.6}
-										<span class="filing-badge" title="{lotOpening.sources.join(' + ')}: {lotOpening.label}">
+										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
 											{openingShortTag(lotOpening)}
 										</span>
 									{:else if isChronic && widthPct >= 3.8}
@@ -753,7 +853,7 @@
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
 									{#if lotOpening && widthPct >= 5.2}
-										<span class="bldg-tenant filing">{lotOpening.label}</span>
+										<span class="bldg-tenant" class:filing={!isReopened && !isRedev} class:reopened={isReopened} class:redev={isRedev}>{lotOpening.label}</span>
 									{:else if topTenant && widthPct >= 5.2}
 										<span class="bldg-tenant" class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
 											{topTenant.name}
@@ -1080,6 +1180,26 @@
 
 	.sw.chronic {
 		background: #6b0f1a;
+	}
+
+	.sw.reopened {
+		background: repeating-linear-gradient(
+			-45deg,
+			#16794b 0px,
+			#16794b 2px,
+			#78cfa3 2px,
+			#78cfa3 4px
+		);
+	}
+
+	.sw.redev {
+		background: repeating-linear-gradient(
+			-45deg,
+			#475f78 0px,
+			#475f78 2px,
+			#b8c9db 2px,
+			#b8c9db 4px
+		);
 	}
 
 	.sw.filing {
@@ -1574,6 +1694,16 @@
 		font-weight: 600;
 	}
 
+	.bldg-tenant.reopened {
+		color: var(--green);
+		font-weight: 600;
+	}
+
+	.bldg-tenant.redev {
+		color: #354f69;
+		font-weight: 600;
+	}
+
 	.ground-floor {
 		flex: none;
 		height: 10px;
@@ -1611,6 +1741,80 @@
 
 	.lot-bldg.chronic {
 		border-color: rgba(122, 17, 29, 0.55);
+	}
+
+	.lot-bldg.is-reopened {
+		background: #f2fbf6;
+		border-color: #2f9b69;
+	}
+
+	.lot-bldg.is-reopened .gf-vac {
+		background: repeating-linear-gradient(
+			-45deg,
+			#16794b 0px,
+			#16794b 2.5px,
+			#6ec79a 2.5px,
+			#6ec79a 5px
+		);
+	}
+
+	.filing-badge.reopened {
+		background: var(--green);
+		color: #ffffff;
+	}
+
+	.rb-badge.kind-reopened {
+		background: var(--green-bg);
+		color: var(--green);
+		border: 1px solid rgba(22, 121, 75, 0.3);
+	}
+
+	.sf-chip.reopened {
+		background: var(--green-bg);
+		color: var(--green);
+		border-color: rgba(22, 121, 75, 0.32);
+		font-weight: 600;
+	}
+
+	.sf-chip.baseline {
+		background: var(--quiet);
+		color: var(--muted);
+		border-color: var(--rule);
+		text-decoration: line-through;
+		text-decoration-color: rgba(107, 107, 102, 0.45);
+	}
+
+	.lot-bldg.is-redev {
+		background: #f4f7fa;
+		border-color: #7c95ae;
+	}
+
+	.lot-bldg.is-redev .gf-vac {
+		background: repeating-linear-gradient(
+			-45deg,
+			#475f78 0px,
+			#475f78 2.5px,
+			#b3c5d8 2.5px,
+			#b3c5d8 5px
+		);
+	}
+
+	.filing-badge.redev {
+		background: #354f69;
+		color: #ffffff;
+	}
+
+	.rb-badge.kind-redev {
+		background: #eef3f8;
+		color: #354f69;
+		border: 1px solid #bfd0e0;
+	}
+
+	.sf-chip.redev {
+		background: #eef3f8;
+		color: #354f69;
+		border-color: #bfd0e0;
+		font-weight: 600;
 	}
 
 	.lot-bldg.has-filing {

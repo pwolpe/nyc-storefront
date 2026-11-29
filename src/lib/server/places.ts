@@ -1,0 +1,338 @@
+import { PersistentCache } from './cache';
+
+export interface LivePlaceSignal {
+	name: string;
+	formattedAddress: string;
+	businessStatus: 'OPERATIONAL' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY' | 'UNKNOWN';
+	rating: number | null;
+	reviewCount: number | null;
+	primaryType: string | null;
+	isGroundFloorRetail: boolean;
+	distanceM: number | null;
+	mapsUrl: string | null;
+	openNow: boolean | null;
+	photoName: string | null;
+}
+
+const placesCache = new PersistentCache<LivePlaceSignal[]>(
+	'google-places-live-v4',
+	1000 * 60 * 60 * 48, // 48h fresh
+	2000
+);
+
+const FIELD_MASK =
+	'places.displayName,places.formattedAddress,places.businessStatus,places.rating,places.userRatingCount,places.primaryTypeDisplayName,places.types,places.location,places.googleMapsUri,places.currentOpeningHours.openNow,places.photos.name';
+
+const NON_STOREFRONT_TYPE_RE =
+	/\b(corporate|office|employment|recruiting|staffing|consultant|consulting|lawyer|attorney|law\s+firm|legal|accounting|accountant|financial|investment|venture|real\s+estate\s+agency|marketing|advertising|public\s+relations|software|technology|media\s+company|holding|non-?profit|foundation|association|coworking|architect|engineering|insurance\s+agency|executive\s+search|talent\s+agency)\b/i;
+
+const UPPER_FLOOR_ADDR_RE =
+	/(?:\b(?:suite|ste|floor|fl|room|rm|apt|unit)\s*\.?\s*[2-9]\d*[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*[2-9]\d{1,3}[a-z]?\b)/i;
+
+function isLikelyGroundFloorRetail(p: RawPlace): boolean {
+	const fmtAddr = p.formattedAddress?.trim() || '';
+	if (UPPER_FLOOR_ADDR_RE.test(fmtAddr)) return false;
+
+	const primary = (p.primaryTypeDisplayName?.text || '').trim();
+	const types = (p.types || []).join(' ');
+	const name = (p.displayName?.text || '').trim();
+	const combinedType = `${primary} ${types}`;
+
+	if (NON_STOREFRONT_TYPE_RE.test(primary)) return false;
+	if (/\b(?:employment_agency|corporate_office|consultant|lawyer|accounting|insurance_agency)\b/i.test(types)) {
+		return false;
+	}
+	if (/\b(?:careers|recruiting|staffing|partners\s+llc|capital|advisors|holdings|ventures|consulting)\b/i.test(name)) {
+		return false;
+	}
+	if (!primary && !types && !/\b(?:bar|cafe|coffee|bakery|grill|kitchen|market|deli|pizza|bistro|restaurant|shop|store|salon|spa|gallery|wine|pub|tavern)\b/i.test(name)) {
+		return false;
+	}
+	if (NON_STOREFRONT_TYPE_RE.test(combinedType) && !/\b(?:restaurant|bar|cafe|store|shop|gallery|bakery|salon|gym|fitness|pharmacy|bank|market|grocery|supermarket)\b/i.test(combinedType)) {
+		return false;
+	}
+	return true;
+}
+
+function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
+	const dLat = (lat2 - lat1) * 111320;
+	const dLng = (lng2 - lng1) * 111320 * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
+	return Math.round(Math.hypot(dLat, dLng));
+}
+
+function extractHouseNum(address: string): string {
+	const m = address.trim().match(/^(\d+[a-zA-Z]?(?:-\d+)?)\b/);
+	return m ? m[1].toLowerCase() : '';
+}
+
+function normalizeStreetToken(address: string): string {
+	return (
+		address
+			.toLowerCase()
+			.replace(/^\d+[a-z]?(?:-\d+)?\s+/, '')
+			.replace(
+				/\b(street|st|avenue|ave|boulevard|blvd|road|rd|place|pl|drive|dr|west|east|north|south)\b/g,
+				''
+			)
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim()
+			.split(/\s+/)[0] || ''
+	);
+}
+
+interface RawPlace {
+	displayName?: { text?: string };
+	formattedAddress?: string;
+	businessStatus?: string;
+	rating?: number;
+	userRatingCount?: number;
+	primaryTypeDisplayName?: { text?: string };
+	types?: string[];
+	location?: { latitude?: number; longitude?: number };
+	googleMapsUri?: string;
+	currentOpeningHours?: { openNow?: boolean };
+	photos?: Array<{ name?: string }>;
+}
+
+async function queryPlacesText(opts: {
+	apiKey: string;
+	textQuery: string;
+	lat?: number | null;
+	lng?: number | null;
+	radiusM?: number;
+	maxResults?: number;
+	timeoutMs?: number;
+}): Promise<RawPlace[]> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 3500);
+
+	try {
+		const body: Record<string, unknown> = {
+			textQuery: opts.textQuery,
+			maxResultCount: opts.maxResults ?? 6
+		};
+		if (
+			opts.lat != null &&
+			opts.lng != null &&
+			Number.isFinite(opts.lat) &&
+			Number.isFinite(opts.lng)
+		) {
+			body.locationBias = {
+				circle: {
+					center: { latitude: opts.lat, longitude: opts.lng },
+					radius: opts.radiusM ?? 60
+				}
+			};
+		}
+
+		const res = await globalThis.fetch('https://places.googleapis.com/v1/places:searchText', {
+			method: 'POST',
+			signal: controller.signal,
+			headers: {
+				'Content-Type': 'application/json',
+				'X-Goog-Api-Key': opts.apiKey,
+				'X-Goog-FieldMask': FIELD_MASK
+			},
+			body: JSON.stringify(body)
+		});
+
+		clearTimeout(timer);
+		if (!res.ok) return [];
+		const data = (await res.json()) as { places?: RawPlace[] };
+		return Array.isArray(data.places) ? data.places : [];
+	} catch {
+		clearTimeout(timer);
+		return [];
+	}
+}
+
+async function queryPlacesNearby(opts: {
+	apiKey: string;
+	lat: number;
+	lng: number;
+	radiusM?: number;
+	maxResults?: number;
+	timeoutMs?: number;
+}): Promise<RawPlace[]> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 3500);
+
+	try {
+		const res = await globalThis.fetch('https://places.googleapis.com/v1/places:searchNearby', {
+			method: 'POST',
+			signal: controller.signal,
+			headers: {
+				'Content-Type': 'application/json',
+				'X-Goog-Api-Key': opts.apiKey,
+				'X-Goog-FieldMask': FIELD_MASK
+			},
+			body: JSON.stringify({
+				rankPreference: 'DISTANCE',
+				maxResultCount: opts.maxResults ?? 20,
+				locationRestriction: {
+					circle: {
+						center: { latitude: opts.lat, longitude: opts.lng },
+						radius: opts.radiusM ?? 30
+					}
+				}
+			})
+		});
+
+		clearTimeout(timer);
+		if (!res.ok) return [];
+		const data = (await res.json()) as { places?: RawPlace[] };
+		return Array.isArray(data.places) ? data.places : [];
+	} catch {
+		clearTimeout(timer);
+		return [];
+	}
+}
+
+function mapAndFilterPlaces(
+	raw: RawPlace[],
+	address: string,
+	lat?: number | null,
+	lng?: number | null,
+	strictRadiusM = 35
+): LivePlaceSignal[] {
+	const targetNum = extractHouseNum(address);
+	const targetStreet = normalizeStreetToken(address);
+	const out: LivePlaceSignal[] = [];
+	const seen = new Set<string>();
+
+	for (const p of raw) {
+		const name = p.displayName?.text?.trim();
+		const fmtAddr = p.formattedAddress?.trim() || '';
+		if (!name) continue;
+
+		// Exclude bare street-address stubs (not actual businesses) and subway/bus stops
+		if (!p.businessStatus && !p.primaryTypeDisplayName?.text) continue;
+		if (/^(?:bus\s+stop|subway\s+station|transit\s+station)$/i.test(p.primaryTypeDisplayName?.text || '')) {
+			continue;
+		}
+		if (targetNum && name.toLowerCase().startsWith(`${targetNum} `) && !p.businessStatus) {
+			continue;
+		}
+
+		const key = name.toLowerCase();
+		if (seen.has(key)) continue;
+
+		const dist =
+			lat != null &&
+			lng != null &&
+			p.location?.latitude != null &&
+			p.location?.longitude != null
+				? haversineM(lat, lng, p.location.latitude, p.location.longitude)
+				: null;
+
+		const placeNum = extractHouseNum(fmtAddr);
+		const numMatches = Boolean(targetNum && placeNum && placeNum === targetNum);
+		const streetMatches = Boolean(targetStreet && fmtAddr.toLowerCase().includes(targetStreet));
+
+		// Keep only businesses at this exact building (matching house number + street, or within tight radius without conflicting house number)
+		const isExactBuilding =
+			(numMatches && (streetMatches || dist === null || dist <= 95)) ||
+			(dist !== null && dist <= strictRadiusM && (!targetNum || !placeNum || placeNum === targetNum));
+
+		if (!isExactBuilding) continue;
+
+		seen.add(key);
+		const rawStatus = p.businessStatus || '';
+		const businessStatus: LivePlaceSignal['businessStatus'] =
+			rawStatus === 'OPERATIONAL' ||
+			rawStatus === 'CLOSED_TEMPORARILY' ||
+			rawStatus === 'CLOSED_PERMANENTLY'
+				? rawStatus
+				: 'UNKNOWN';
+
+		out.push({
+			name,
+			formattedAddress: fmtAddr,
+			businessStatus,
+			rating: typeof p.rating === 'number' ? p.rating : null,
+			reviewCount: typeof p.userRatingCount === 'number' ? p.userRatingCount : null,
+			primaryType: p.primaryTypeDisplayName?.text?.trim() || null,
+			isGroundFloorRetail: isLikelyGroundFloorRetail(p),
+			distanceM: dist,
+			mapsUrl: p.googleMapsUri?.trim() || null,
+			openNow:
+				typeof p.currentOpeningHours?.openNow === 'boolean'
+					? p.currentOpeningHours.openNow
+					: null,
+			photoName: p.photos?.[0]?.name?.trim() || null
+		});
+	}
+
+	// Sort ground-floor retail operational places with most reviews first
+	out.sort((a, b) => {
+		const aScore = (a.businessStatus === 'OPERATIONAL' ? 2 : 0) + (a.isGroundFloorRetail ? 1 : 0);
+		const bScore = (b.businessStatus === 'OPERATIONAL' ? 2 : 0) + (b.isGroundFloorRetail ? 1 : 0);
+		if (aScore !== bScore) return bScore - aScore;
+		return (b.reviewCount ?? -1) - (a.reviewCount ?? -1);
+	});
+
+	return out.slice(0, 6);
+}
+
+/**
+ * Fetches live Google Places ground-truth businesses operating (or recently closed)
+ * at a specific NYC storefront address using distance-ranked Nearby Search plus
+ * targeted Text Search for any known incoming business name.
+ */
+export async function lookupBuildingPlaces(opts: {
+	apiKey: string;
+	bbl: string;
+	address?: string;
+	borough?: string;
+	zipcode?: string;
+	lat?: number | null;
+	lng?: number | null;
+	candidateNames?: string[];
+}): Promise<LivePlaceSignal[]> {
+	const apiKey = opts.apiKey.trim();
+	const address = (opts.address || '').trim();
+	if (!apiKey || !address || address.startsWith('BBL ')) return [];
+
+	const cleanNames = [...new Set((opts.candidateNames || []).map((n) => n.trim()).filter((n) => n.length >= 3))].slice(0, 2);
+	const cacheKey = `${opts.bbl}:${cleanNames.map((n) => n.toLowerCase()).join('|')}`;
+	const hit = placesCache.get(cacheKey);
+	if (hit) return hit;
+
+	const tasks: Array<Promise<RawPlace[]>> = [];
+
+	if (opts.lat != null && opts.lng != null && Number.isFinite(opts.lat) && Number.isFinite(opts.lng)) {
+		tasks.push(
+			queryPlacesNearby({
+				apiKey,
+				lat: opts.lat,
+				lng: opts.lng,
+				radiusM: 32,
+				maxResults: 20
+			})
+		);
+	}
+
+	for (const name of cleanNames) {
+		tasks.push(
+			queryPlacesText({
+				apiKey,
+				textQuery: `${name}, ${opts.borough || 'New York'}, NY`,
+				lat: opts.lat,
+				lng: opts.lng,
+				radiusM: 80,
+				maxResults: 4
+			})
+		);
+	}
+
+	// Fallback address text search if no lat/lng was provided
+	if (tasks.length === 0) {
+		const locStr = `${address}, ${opts.borough || 'New York'}, NY ${opts.zipcode || ''}`.trim();
+		tasks.push(queryPlacesText({ apiKey, textQuery: locStr, maxResults: 6 }));
+	}
+
+	const rawLists = await Promise.all(tasks);
+	const merged = mapAndFilterPlaces(rawLists.flat(), address, opts.lat, opts.lng);
+	placesCache.set(cacheKey, merged);
+	return merged;
+}

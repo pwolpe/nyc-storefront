@@ -42,12 +42,28 @@
 		reason: string;
 	}
 
+	interface BizSuggestion {
+		name: string;
+		address: string;
+		category: string;
+		status: 'reopened' | 'opening' | 'active' | 'recent' | 'former' | 'redev';
+		source: string;
+		bbl: string;
+		cid: string;
+		sid: string;
+		href: string;
+		lat?: number;
+		lng?: number;
+		score: number;
+	}
+
 	let query = $state('');
 	let open = $state(false);
 	let searching = $state(false);
 	let locating = $state(false);
 	let error = $state('');
 	let geoHits = $state<GeoSuggestion[]>([]);
+	let bizHits = $state<BizSuggestion[]>([]);
 	let aiLoading = $state(false);
 	let aiAnswer = $state('');
 	let aiResults = $state<AiResultItem[]>([]);
@@ -62,6 +78,8 @@
 	let dropdownEl = $state<HTMLDivElement | undefined>(undefined);
 	let geoTimer: ReturnType<typeof setTimeout> | null = null;
 	let geoAbort: AbortController | null = null;
+	let bizTimer: ReturnType<typeof setTimeout> | null = null;
+	let bizAbort: AbortController | null = null;
 
 	const EXAMPLE_PROMPTS = [
 		'Where in Brooklyn is vacancy getting worse?',
@@ -233,6 +251,44 @@
 		};
 	});
 
+	// Debounced instant business, former tenant & old-bar search (/api/business-search)
+	$effect(() => {
+		const q = query.trim();
+		if (bizTimer) clearTimeout(bizTimer);
+		if (bizAbort) bizAbort.abort();
+
+		if (q.length < 2 || /^\d/.test(q) || looksLikeQuestion(q)) {
+			bizHits = [];
+			return;
+		}
+
+		bizTimer = setTimeout(async () => {
+			bizAbort = new AbortController();
+			try {
+				const res = await fetch(`/api/business-search?q=${encodeURIComponent(q)}`, {
+					signal: bizAbort.signal
+				});
+				if (!res.ok) return;
+				const parsed = (await res.json()) as { hits?: BizSuggestion[] };
+				if (!bizAbort.signal.aborted) {
+					const list = Array.isArray(parsed.hits) ? parsed.hits : [];
+					bizHits = list;
+					if (list[0]) {
+						if (list[0].cid) warmClusterShard(list[0].cid);
+						if (list[0].bbl) warmBuilding(list[0].bbl);
+					}
+				}
+			} catch {
+				// ignore aborted or network error
+			}
+		}, 150);
+
+		return () => {
+			if (bizTimer) clearTimeout(bizTimer);
+			if (bizAbort) bizAbort.abort();
+		};
+	});
+
 	function findClusterForCoord(lng: number, lat: number) {
 		let hitCluster = clustersData.clusters.features.find((f) => {
 			const b = f.properties.bbox;
@@ -395,6 +451,12 @@
 			return;
 		}
 
+		// Strong business / former-bar match when query isn't a street address
+		if (!/^\d/.test(q) && bizHits.length > 0 && bizHits[0].score >= 68) {
+			await selectBizHit(bizHits[0], 'biz:0');
+			return;
+		}
+
 		// Exact/strong local cluster match when not an address
 		if (!/^\d/.test(q) && localClusters.length > 0 && geoHits.length === 0) {
 			const c = localClusters[0].c;
@@ -434,12 +496,38 @@
 		jumpingNavId = null;
 		jumpingLabel = '';
 		geoHits = [];
+		bizHits = [];
 		aiAnswer = '';
 		aiResults = [];
 		aiError = '';
 		aiQueryRan = '';
 		error = '';
 		inputEl?.blur();
+	}
+
+	async function selectBizHit(hit: BizSuggestion, navId?: string) {
+		if (searching) return;
+		if (hit.href) {
+			closeSearch();
+			await goto(hit.href);
+			return;
+		}
+		if (hit.lat != null && hit.lng != null) {
+			searching = true;
+			jumpingNavId = navId ?? null;
+			jumpingLabel = hit.name;
+			error = '';
+			try {
+				const ok = await jumpToCoord(hit.lng, hit.lat, hit.address, hit.bbl);
+				if (!ok) error = 'Location is outside mapped NYC commercial blocks';
+			} catch {
+				error = 'Could not open that storefront';
+			} finally {
+				searching = false;
+				jumpingNavId = null;
+				jumpingLabel = '';
+			}
+		}
 	}
 
 	async function selectGeoHit(hit: GeoSuggestion, navId?: string) {
@@ -483,6 +571,11 @@
 					}
 				});
 			}
+		}
+		for (let i = 0; i < bizHits.length; i++) {
+			const hit = bizHits[i];
+			const navId = `biz:${i}`;
+			items.push({ id: navId, run: () => selectBizHit(hit, navId) });
 		}
 		for (let i = 0; i < geoHits.length; i++) {
 			const hit = geoHits[i];
@@ -610,6 +703,7 @@
 	const showDropdown = $derived(
 		open &&
 			(query.trim().length === 0 ||
+				bizHits.length > 0 ||
 				localClusters.length > 0 ||
 				geoHits.length > 0 ||
 				aiLoading ||
@@ -654,6 +748,7 @@
 				<div class="primary-nav" role="navigation" aria-label="Primary views">
 					<a href="/" class="pnav-link" class:active={!section}>Map</a>
 					<a href="/trends" class="pnav-link" class:active={section === 'Trends'}>Trends</a>
+					<a href="/pulse" class="pnav-link" class:active={section === 'Pulse'}>Pulse</a>
 				</div>
 			{:else}
 				{#if cluster}
@@ -863,6 +958,57 @@
 							</div>
 						{/if}
 
+						<!-- Instant Business, Former Tenant & Old-Bar Matches -->
+						{#if bizHits.length > 0}
+							<div class="drop-sec">
+								<div class="drop-kicker">Businesses &amp; Past Tenants</div>
+								{#each bizHits as hit, i}
+									{@const navId = `biz:${i}`}
+									{@const isJumping = jumpingNavId === navId}
+									<button
+										type="button"
+										role="option"
+										aria-selected={activeNavId === navId}
+										data-nav-id={navId}
+										class="drop-row"
+										class:active={activeNavId === navId || isJumping}
+										class:jumping={isJumping}
+										disabled={searching}
+										onmouseenter={() => {
+											setActiveById(navId);
+											if (hit.cid) warmClusterShard(hit.cid);
+											if (hit.bbl) warmBuilding(hit.bbl);
+										}}
+										onclick={() => selectBizHit(hit, navId)}
+									>
+										<div class="dr-copy">
+											<strong>{hit.name}</strong>
+											<span>
+												{hit.address}{#if hit.category}{' · '}{hit.category}{/if}
+											</span>
+										</div>
+										<span class="dr-badge biz-{hit.status}" class:accent={isJumping}>
+											{#if isJumping}
+												<span class="spin-dot inline"></span>
+											{:else if activeNavId === navId}
+												↵
+											{:else if hit.status === 'reopened'}
+												Reopened
+											{:else if hit.status === 'opening'}
+												Opening
+											{:else if hit.status === 'former'}
+												Former
+											{:else if hit.status === 'redev'}
+												Redev
+											{:else}
+												Open
+											{/if}
+										</span>
+									</button>
+								{/each}
+							</div>
+						{/if}
+
 						<!-- Live NYC GeoSearch Street Addresses -->
 						{#if geoHits.length > 0}
 							<div class="drop-sec">
@@ -972,6 +1118,7 @@
 
 		{#if !isRootView}
 			<a href="/trends" class="about-link" class:active={section === 'Trends'}>Trends</a>
+			<a href="/pulse" class="about-link" class:active={section === 'Pulse'}>Pulse</a>
 		{/if}
 		<a href="/about" class="about-link" class:active={section === 'About'}>About</a>
 	</div>
@@ -1447,6 +1594,30 @@
 		background: #fef2f2;
 		border-color: #fecaca;
 		color: #e62217;
+	}
+
+	.dr-badge.biz-reopened {
+		background: #ecfdf5;
+		border-color: rgba(14, 124, 79, 0.28);
+		color: #0e7c4f;
+	}
+
+	.dr-badge.biz-opening {
+		background: #f0fdfa;
+		border-color: rgba(13, 148, 136, 0.28);
+		color: #0f766e;
+	}
+
+	.dr-badge.biz-former {
+		background: #fff7ed;
+		border-color: rgba(180, 83, 9, 0.24);
+		color: #9a3412;
+	}
+
+	.dr-badge.biz-redev {
+		background: #f1f5f9;
+		border-color: rgba(71, 85, 105, 0.28);
+		color: #334155;
 	}
 
 	.dr-spark {

@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
-	import type { BuildingDossier, StreetViewAuditResult } from '$lib/types';
+	import type {
+		BuildingDossier,
+		BuildingLivePlace,
+		LiveReconciliation,
+		StreetViewAuditResult
+	} from '$lib/types';
 	import { streetViewUrl } from '$lib/format';
 	import { BASEMAP_STYLE } from '$lib/mapStyle';
 
@@ -9,14 +14,23 @@
 		dossier: BuildingDossier;
 		visionAudit?: StreetViewAuditResult | null;
 		visionLoading?: boolean;
+		liveReconciliation?: LiveReconciliation | null;
+		livePlaces?: BuildingLivePlace[];
 	}
 
-	let { dossier, visionAudit = null, visionLoading = false }: Props = $props();
+	let {
+		dossier,
+		visionAudit = null,
+		visionLoading = false,
+		liveReconciliation = null,
+		livePlaces = []
+	}: Props = $props();
 
-	type ViewMode = 'street' | 'parcel' | 'aerial';
+	type ViewMode = 'street' | 'live' | 'parcel' | 'aerial';
 
 	let mode = $state<ViewMode>('street');
 	let imgFailed = $state(false);
+	let placeImgFailed = $state(false);
 	let mapContainer = $state<HTMLDivElement | null>(null);
 	let mapInstance: import('maplibre-gl').Map | null = null;
 	let loadedMapMode = $state<'parcel' | 'aerial' | null>(null);
@@ -24,8 +38,40 @@
 	// Reset cleanly when switching buildings
 	$effect(() => {
 		const avail = dossier.streetViewAvailable;
+		const _bbl = dossier.bbl;
+		void _bbl;
 		imgFailed = false;
+		placeImgFailed = false;
 		mode = avail ? 'street' : 'parcel';
+	});
+
+	const primaryLivePlace = $derived.by(() => {
+		const retail = livePlaces.filter((p) => p.isGroundFloorRetail && p.businessStatus === 'OPERATIONAL');
+		if (liveReconciliation?.businessName) {
+			const target = liveReconciliation.businessName.toLowerCase();
+			const exact = retail.find((p) => p.name.toLowerCase() === target);
+			if (exact) return exact;
+		}
+		return retail.find((p) => Boolean(p.photoName)) ?? retail[0] ?? null;
+	});
+
+	const placePhotoSrc = $derived(
+		primaryLivePlace?.photoName && !placeImgFailed
+			? `/api/place-photo?name=${encodeURIComponent(primaryLivePlace.photoName)}`
+			: null
+	);
+
+	const livePhotoCaption = $derived.by(() => {
+		if (!primaryLivePlace) return 'LIVE STOREFRONT PHOTO';
+		const bits = ['GOOGLE PLACES', primaryLivePlace.name.toUpperCase()];
+		if (primaryLivePlace.rating) {
+			bits.push(
+				`${primaryLivePlace.rating.toFixed(1)}★${primaryLivePlace.reviewCount ? ` (${primaryLivePlace.reviewCount})` : ''}`
+			);
+		}
+		if (primaryLivePlace.openNow === true) bits.push('OPEN NOW');
+		else if (primaryLivePlace.openNow === false) bits.push('CLOSED NOW');
+		return bits.join(' · ');
 	});
 
 	const shortCaptureDate = $derived.by(() => {
@@ -71,8 +117,57 @@
 		return map[visionAudit.visualStatus] || 'Check';
 	});
 
+	const timelineDelta = $derived.by(() => {
+		if (!liveReconciliation) return null;
+		const photoPrefix = shortCaptureDate ? `Since ${shortCaptureDate} photo` : 'Since Street View';
+		if (liveReconciliation.status === 'reopened') {
+			const ratingBit = liveReconciliation.rating
+				? ` · ${liveReconciliation.rating.toFixed(1)}★${liveReconciliation.reviewCount ? ` (${liveReconciliation.reviewCount})` : ''}`
+				: '';
+			const openBit =
+				primaryLivePlace?.openNow === true
+					? ' · Open now'
+					: primaryLivePlace?.openNow === false
+						? ' · Closed now'
+						: '';
+			return {
+				tone: 'reopened' as const,
+				kicker:
+					visionAudit?.visualStatus === 'open'
+						? 'Confirmed live'
+						: `${photoPrefix} → Reopened`,
+				detail: `${liveReconciliation.businessName}${ratingBit}${openBit}`
+			};
+		}
+		if (liveReconciliation.status === 'demolished') {
+			return {
+				tone: 'redev' as const,
+				kicker: `${photoPrefix} → Demolished`,
+				detail: 'Cleared / new construction underway'
+			};
+		}
+		if (liveReconciliation.status === 'redevelopment') {
+			return {
+				tone: 'redev' as const,
+				kicker: `${photoPrefix} → Redevelopment`,
+				detail: 'Slated for redevelopment / new building'
+			};
+		}
+		if (liveReconciliation.status === 'closed' && visionAudit?.visualStatus === 'open') {
+			return {
+				tone: 'closed' as const,
+				kicker: `${photoPrefix} → Closed`,
+				detail: `${liveReconciliation.businessName} marked permanently closed`
+			};
+		}
+		return null;
+	});
+
 	const showAuditStrip = $derived(
-		Boolean(dossier.streetViewAvailable && !imgFailed && (visionLoading || visionAudit?.summary))
+		Boolean(
+			(dossier.streetViewAvailable && !imgFailed && (visionLoading || visionAudit?.summary)) ||
+				timelineDelta
+		)
 	);
 
 	const svImageSrc = $derived.by(() => {
@@ -214,7 +309,7 @@
 		void bbl;
 		if ((m === 'parcel' || m === 'aerial') && mapContainer) {
 			renderMap(m);
-		} else if (m === 'street' && mapInstance) {
+		} else if ((m === 'street' || m === 'live') && mapInstance) {
 			mapInstance.remove();
 			mapInstance = null;
 			loadedMapMode = null;
@@ -247,6 +342,20 @@
 						Street View
 					</button>
 				{/if}
+				{#if placePhotoSrc}
+					<button
+						type="button"
+						role="tab"
+						aria-selected={mode === 'live'}
+						class="hv-tab live-tab"
+						class:active={mode === 'live'}
+						onclick={() => (mode = 'live')}
+						title="Recent business photo from Google Places ({primaryLivePlace?.name})"
+					>
+						<span class="live-tab-dot" aria-hidden="true"></span>
+						Live Photo
+					</button>
+				{/if}
 				{#if dossier.lat !== null && dossier.lng !== null}
 					<button
 						type="button"
@@ -271,7 +380,17 @@
 				{/if}
 			</div>
 
-			{#if dossier.lat !== null && dossier.lng !== null}
+			{#if mode === 'live' && primaryLivePlace?.mapsUrl}
+				<a
+					href={primaryLivePlace.mapsUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="hv-ext"
+					title="Open {primaryLivePlace.name} on Google Maps"
+				>
+					Maps ↗
+				</a>
+			{:else if dossier.lat !== null && dossier.lng !== null}
 				<a
 					href={streetViewUrl(dossier.lat, dossier.lng)}
 					target="_blank"
@@ -284,7 +403,18 @@
 			{/if}
 		</div>
 
-		{#if mode === 'street' && dossier.streetViewAvailable && !imgFailed}
+		{#if mode === 'live' && placePhotoSrc}
+			<img
+				src={placePhotoSrc}
+				alt="Live storefront photo of {primaryLivePlace?.name || dossier.address}"
+				class="sv-img"
+				onerror={() => {
+					placeImgFailed = true;
+					mode = dossier.streetViewAvailable && !imgFailed ? 'street' : 'parcel';
+				}}
+			/>
+			<div class="hv-caption">{livePhotoCaption}</div>
+		{:else if mode === 'street' && dossier.streetViewAvailable && !imgFailed}
 			<img
 				src={svImageSrc}
 				alt="Street View facade of {dossier.address}"
@@ -305,8 +435,25 @@
 		{/if}
 	</div>
 
-	<!-- Integrated Street View Audit Footer (docked below photo, never covering the storefront) -->
+	<!-- Integrated Street View + Live Places Audit Footer (docked below photo, never covering the storefront) -->
 	{#if showAuditStrip}
+		{#if timelineDelta}
+			<div class="va-delta tone-{timelineDelta.tone}">
+				<div class="va-delta-main">
+					<span class="va-delta-kicker">{timelineDelta.kicker}</span>
+					<span class="va-delta-detail">{timelineDelta.detail}</span>
+				</div>
+				{#if placePhotoSrc && mode !== 'live'}
+					<button type="button" class="va-delta-btn" onclick={() => (mode = 'live')}>
+						Live photo →
+					</button>
+				{:else if mode === 'live' && dossier.streetViewAvailable && !imgFailed}
+					<button type="button" class="va-delta-btn" onclick={() => (mode = 'street')}>
+						{shortCaptureDate || 'Old'} Street View →
+					</button>
+				{/if}
+			</div>
+		{/if}
 		{#if visionLoading && !visionAudit}
 			<div class="hv-audit loading" aria-live="polite">
 				<div class="va-head">
@@ -323,26 +470,26 @@
 		{:else if visionAudit && visionAudit.summary}
 			<div
 				class="hv-audit"
-				class:is-gap={Boolean(visionAudit.discrepancy?.flagged)}
+				class:is-gap={Boolean(visionAudit.discrepancy?.flagged) && !timelineDelta}
 				role="region"
 				aria-label="Street View Camera Check"
 			>
 				<div class="va-head">
 					<div class="va-title-group">
-						{#if visionAudit.discrepancy?.flagged}
+						{#if visionAudit.discrepancy?.flagged && !timelineDelta}
 							<span class="va-kicker gap">Reality Gap</span>
 							<span class="va-headline">{visionAudit.discrepancy.headline}</span>
 						{:else}
 							<span class="va-dot status-{visionAudit.visualStatus}" aria-hidden="true"></span>
 							<span class="va-kicker">
-								Street View · {cameraStatusLabel}
+								{shortCaptureDate ? `${shortCaptureDate} photo` : 'Street View'} · {cameraStatusLabel}
 							</span>
 							{#if visionAudit.signageText}
 								<span class="va-signage" title={visionAudit.signageText}>“{visionAudit.signageText}”</span>
 							{/if}
 						{/if}
 					</div>
-					{#if auditMetaBadge}
+					{#if auditMetaBadge && !timelineDelta}
 						<span class="va-meta" class:gap={Boolean(visionAudit.discrepancy?.flagged)}>
 							{auditMetaBadge}
 						</span>
@@ -428,6 +575,104 @@
 	.hv-tab.active {
 		background: var(--ink);
 		color: #ffffff;
+	}
+
+	.hv-tab.live-tab {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+
+	.live-tab-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #0e7c4f;
+		flex: none;
+	}
+
+	.hv-tab.live-tab.active .live-tab-dot {
+		background: #4ade80;
+	}
+
+	.va-delta {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 8px 14px;
+		border-top: 1px solid var(--border);
+		font-size: 11.5px;
+		line-height: 1.35;
+	}
+
+	.va-delta.tone-reopened {
+		background: #f0faf5;
+		border-left: 3px solid #0e7c4f;
+	}
+
+	.va-delta.tone-redev {
+		background: #f4f6f9;
+		border-left: 3px solid #475569;
+	}
+
+	.va-delta.tone-closed {
+		background: #fff5f3;
+		border-left: 3px solid #c4281c;
+	}
+
+	.va-delta-main {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 6px;
+		min-width: 0;
+	}
+
+	.va-delta-kicker {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		white-space: nowrap;
+	}
+
+	.va-delta.tone-reopened .va-delta-kicker {
+		color: #0e7c4f;
+	}
+
+	.va-delta.tone-redev .va-delta-kicker {
+		color: #334155;
+	}
+
+	.va-delta.tone-closed .va-delta-kicker {
+		color: #c4281c;
+	}
+
+	.va-delta-detail {
+		color: var(--ink);
+		font-weight: 500;
+	}
+
+	.va-delta-btn {
+		flex: none;
+		border: 1px solid rgba(14, 124, 79, 0.28);
+		background: #ffffff;
+		color: #0e7c4f;
+		border-radius: 4px;
+		padding: 2px 7px;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		cursor: pointer;
+		white-space: nowrap;
+		transition: background 120ms ease, border-color 120ms ease;
+	}
+
+	.va-delta-btn:hover {
+		background: #e6f6ee;
+		border-color: #0e7c4f;
 	}
 
 	.hv-ext {

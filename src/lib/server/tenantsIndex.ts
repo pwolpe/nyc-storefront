@@ -33,6 +33,10 @@ function ensureLoaded(): Record<string, CompactTenantTuple[]> {
 	return indexByBbl;
 }
 
+export function getAllPrebakedTenants(): Record<string, CompactTenantTuple[]> {
+	return ensureLoaded();
+}
+
 export function lookupPrebakedTenants(bbls: Iterable<string>): Record<string, BlockTenantInfo> {
 	const db = ensureLoaded();
 	const out: Record<string, BlockTenantInfo> = {};

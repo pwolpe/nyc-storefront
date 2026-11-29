@@ -39,6 +39,10 @@ export function lookupOpeningSignal(bbl: string): OpeningSignal | null {
 	return ensureLoaded().byBbl[clean] ?? null;
 }
 
+export function getOpeningsIndex(): OpeningsIndexFile {
+	return ensureLoaded();
+}
+
 export function getOpeningsDofYear(): number {
 	return ensureLoaded().dofYear || 2025;
 }

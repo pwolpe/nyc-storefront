@@ -1,8 +1,16 @@
 <script lang="ts">
 	import type { PageData } from './$types';
-	import type { BlockLot, BlockTenantInfo, BlockTenantsResponse } from '$lib/types';
+	import type { BlockLot, BlockLotsResponse, BlockTenantInfo, BlockTenantsResponse } from '$lib/types';
 	import { pct, rateTone, signedNum } from '$lib/format';
-	import { blockTenantsClientCache, warmBlock, warmBuilding } from '$lib/clientCache';
+	import {
+		blockTenantsClientCache,
+		getBlockLots,
+		getMergedLiveReconciliations,
+		warmBlock,
+		warmBuilding
+	} from '$lib/clientCache';
+	import { downloadCsv } from '$lib/csvExport';
+	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BlockElevation from '$lib/components/BlockElevation.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
@@ -17,17 +25,109 @@
 			data.clustersData.meta.dofHistory?.[data.clustersData.meta.dofHistory.length - 1]?.year ??
 			2025
 	);
-	const openingsByBbl = $derived(data.openings?.byBbl ?? {});
-	const blockFilingCount = $derived.by(() => {
+	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
+	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
+	const blockReopenedCount = $derived.by(() => {
 		const seen = new Set<string>();
-		for (const sf of seg.storefronts) {
-			if (!sf.vacant || !sf.bbl) continue;
-			const b = sf.bbl.split('.')[0].trim();
-			if (openingsByBbl[b]) seen.add(b);
-		}
+		const checkLot = (lot: BlockLot) => {
+			if (lot.vacantCount <= 0) return;
+			const bbls = [lot.bbl, ...lot.storefronts.map((sf) => sf.bbl || '')]
+				.map((b) => b.split('.')[0].trim())
+				.filter(Boolean);
+			if (bbls.some((b) => liveByBbl[b]?.status === 'reopened' || openingsByBbl[b]?.kind === 'reopened')) {
+				seen.add(lot.id);
+			}
+		};
+		for (const lot of [...activeSideA, ...activeSideB]) checkLot(lot);
 		return seen.size;
 	});
-	const lotsData = $derived(data.lotsData);
+	const blockRedevCount = $derived.by(() => {
+		const seen = new Set<string>();
+		const checkLot = (lot: BlockLot) => {
+			if (lot.vacantCount <= 0) return;
+			const bbls = [lot.bbl, ...lot.storefronts.map((sf) => sf.bbl || '')]
+				.map((b) => b.split('.')[0].trim())
+				.filter(Boolean);
+			if (
+				bbls.some(
+					(b) =>
+						liveByBbl[b]?.status === 'demolished' ||
+						liveByBbl[b]?.status === 'redevelopment' ||
+						openingsByBbl[b]?.kind === 'demolished' ||
+						openingsByBbl[b]?.kind === 'redevelopment'
+				)
+			) {
+				seen.add(lot.id);
+			}
+		};
+		for (const lot of [...activeSideA, ...activeSideB]) checkLot(lot);
+		return seen.size;
+	});
+	const blockFilingCount = $derived.by(() => {
+		const seen = new Set<string>();
+		const checkLot = (lot: BlockLot) => {
+			if (lot.vacantCount <= 0) return;
+			const bbls = [lot.bbl, ...lot.storefronts.map((sf) => sf.bbl || '')]
+				.map((b) => b.split('.')[0].trim())
+				.filter(Boolean);
+			if (
+				bbls.some(
+					(b) =>
+						liveByBbl[b]?.status === 'reopened' ||
+						liveByBbl[b]?.status === 'demolished' ||
+						liveByBbl[b]?.status === 'redevelopment' ||
+						openingsByBbl[b]?.kind === 'reopened' ||
+						openingsByBbl[b]?.kind === 'demolished' ||
+						openingsByBbl[b]?.kind === 'redevelopment'
+				)
+			) {
+				return;
+			}
+			if (bbls.some((b) => Boolean(openingsByBbl[b]))) {
+				seen.add(lot.id);
+			}
+		};
+		for (const lot of [...activeSideA, ...activeSideB]) checkLot(lot);
+		return seen.size;
+	});
+	let asyncLots = $state<BlockLotsResponse | null>(null);
+	let loadingLots = $state(false);
+	const lotsData = $derived(
+		data.lotsData && data.lotsData.segmentId === seg.id
+			? data.lotsData
+			: asyncLots && asyncLots.segmentId === seg.id
+				? asyncLots
+				: null
+	);
+
+	$effect(() => {
+		const cid = cluster.id;
+		const sid = seg.id;
+		if (data.lotsData && data.lotsData.segmentId === sid) {
+			asyncLots = data.lotsData;
+			loadingLots = false;
+			return;
+		}
+		if (asyncLots && asyncLots.segmentId === sid) {
+			loadingLots = false;
+			return;
+		}
+		let cancelled = false;
+		loadingLots = true;
+		getBlockLots(cid, sid)
+			.then((res) => {
+				if (!cancelled && res && res.segmentId === sid) {
+					asyncLots = res;
+				}
+			})
+			.catch(() => {})
+			.finally(() => {
+				if (!cancelled) loadingLots = false;
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	let tenantsByBbl = $state<Record<string, BlockTenantInfo>>({});
 	let availableYears = $state<number[]>([]);
@@ -99,7 +199,6 @@
 		lotsData && lotsData.segmentId === seg.id ? lotsData.sideB : fallbackSideB
 	);
 	const plutoLoaded = $derived(Boolean(lotsData && lotsData.segmentId === seg.id && lotsData.plutoLoaded));
-	const loadingLots = false;
 
 	// Non-blocking enrichment: immediately seed with 0ms pre-baked business names from SSR lotsData,
 	// then hydrate 2019–2025 Time Machine & live Socrata updates (with 0ms client cache on revisit!)
@@ -184,6 +283,42 @@
 		}, 550);
 		return () => clearTimeout(timer);
 	});
+	function exportBlockCsv() {
+		const lots = [...activeSideA, ...activeSideB];
+		const rows = lots.map((l) => {
+			const bbls = [l.bbl, ...l.storefronts.map((sf) => sf.bbl || '')]
+				.map((b) => b.split('.')[0].trim())
+				.filter(Boolean);
+			const rec = bbls.map((b) => liveByBbl[b]).find(Boolean);
+			const sig = bbls.map((b) => openingsByBbl[b]).find(Boolean);
+			const postDof = rec
+				? `${rec.status}: ${rec.businessName}`
+				: sig
+					? `${sig.kind}: ${sig.label} (${sig.sources.join('+')})`
+					: '';
+			const tenantNames = bbls
+				.flatMap((b) => tenantsByBbl[b]?.tenants ?? [])
+				.map((t) => t.name)
+				.slice(0, 3)
+				.join('; ');
+			return [
+				l.sideLabel,
+				l.address,
+				l.bbl,
+				l.kind,
+				l.vacantCount,
+				l.vacantCount + l.occupiedCount,
+				tenantNames,
+				postDof,
+				l.bbl ? `https://nycstorefront.com/cluster/${cluster.id}/block/${seg.id}/building/${l.bbl}` : ''
+			];
+		});
+		downloadCsv(
+			`block-${seg.streetSlug}-${seg.id}.csv`,
+			['Side', 'Address', 'BBL', 'Building Type', 'Vacant Units', 'Total Units', 'Known Tenants', `Post-${dofYear} Update`, 'URL'],
+			rows
+		);
+	}
 </script>
 
 <svelte:head>
@@ -243,6 +378,22 @@
 					{#if seg.isDividing}
 						<span class="div-tag">Border street</span>
 					{/if}
+					{#if blockReopenedCount > 0}
+						<span
+							class="reopened-pill"
+							title="{blockReopenedCount} storefront{blockReopenedCount === 1 ? '' : 's'} filed vacant in DOF {dofYear} {blockReopenedCount === 1 ? 'has' : 'have'} since been verified open"
+						>
+							{blockReopenedCount} reopened since {dofYear}
+						</span>
+					{/if}
+					{#if blockRedevCount > 0}
+						<span
+							class="redev-pill"
+							title="{blockRedevCount} DOF {dofYear} vacant site{blockRedevCount === 1 ? '' : 's'} on this block {blockRedevCount === 1 ? 'is' : 'are'} demolished or slated for redevelopment"
+						>
+							{blockRedevCount} demo / redev
+						</span>
+					{/if}
 					{#if blockFilingCount > 0}
 						<span
 							class="filing-pill"
@@ -272,6 +423,14 @@
 			</div>
 			<div class="hero-actions">
 				<span class="kb-hint" title="Use arrow keys to walk blocks, Space to play Time Machine">←→↑↓ walk · Space play</span>
+				<button
+					type="button"
+					class="csv-btn"
+					onclick={exportBlockCsv}
+					title="Export every building on this block as CSV"
+				>
+					Export CSV ↓
+				</button>
 				<ShareButton
 					summary="{seg.streetName} ({seg.between}), {cluster.borough}: {pct(seg.rate, 1)} storefront vacancy ({seg.vacant}/{seg.total} empty)"
 				/>
@@ -286,6 +445,7 @@
 			sideB={activeSideB}
 			{tenantsByBbl}
 			{openingsByBbl}
+			{liveByBbl}
 			{dofYear}
 			{availableYears}
 			{plutoLoaded}
@@ -343,6 +503,23 @@
 		color: var(--muted-light);
 	}
 
+	.csv-btn {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 5px 10px;
+		border: 1px solid var(--rule);
+		border-radius: 6px;
+		background: var(--panel);
+		color: var(--ink-soft);
+		cursor: pointer;
+	}
+
+	.csv-btn:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+	}
+
 	.hero-title-row {
 		display: flex;
 		flex-wrap: wrap;
@@ -387,6 +564,28 @@
 	.delta-pill.worse {
 		background: var(--red-bg);
 		color: var(--red);
+	}
+
+	.reopened-pill {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 3px 8px;
+		border-radius: 5px;
+		background: var(--green-bg);
+		border: 1px solid rgba(22, 121, 75, 0.32);
+		color: var(--green);
+	}
+
+	.redev-pill {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 3px 8px;
+		border-radius: 5px;
+		background: #eef3f8;
+		border: 1px solid #bfd0e0;
+		color: #354f69;
 	}
 
 	.filing-pill {

@@ -3,6 +3,7 @@ import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
 import { PersistentCache } from '$lib/server/cache';
+import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import type { RequestHandler } from './$types';
 import type {
 	BuildingDossier,
@@ -161,7 +162,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v7:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v11:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -207,11 +208,11 @@ async function fetchFreshDossier(
 	const explicitBbls = [rawBbl, ...aliasBbls];
 	const explicitBblIn = explicitBbls.map((b) => `'${b}'`).join(',');
 
-	// 1. PLUTO full property profile
+	// 1. PLUTO full property profile (includes free historic district, landmark, and zoning FAR air-rights fields!)
 	// For condo billing lots (7500+), fetch the small tax block (~5-50 lots) so we can automatically link
 	// pre-condo lots (same owner / same building, e.g. 1007297508 <-> 1007290163 at 424 W 33rd St) in 0 extra round trips!
 	const plutoSelect =
-		'bbl,address,ownername,zipcode,zonedist1,bldgclass,landuse,yearbuilt,numfloors,lotfront,lotdepth,bldgarea,retailarea,resarea,unitsres,unitstotal,assesstot,assessland,council,latitude,longitude';
+		'bbl,address,ownername,zipcode,zonedist1,bldgclass,landuse,yearbuilt,numfloors,lotfront,lotdepth,bldgarea,retailarea,resarea,unitsres,unitstotal,assesstot,assessland,council,latitude,longitude,histdist,landmark,builtfar,commfar,residfar';
 	const plutoWhere = isCondoBilling
 		? `borocode=${boroCode} AND block=${blockNum}`
 		: `borocode=${boroCode} AND block=${blockNum} AND lot=${lotNum}`;
@@ -300,6 +301,37 @@ async function fetchFreshDossier(
 		features?: Array<{ geometry?: GeoJSON.Polygon | GeoJSON.MultiPolygon | null }>;
 	};
 
+	const normBbl = (v: string | undefined) => (v || '').split('.')[0].trim();
+
+	// Fire PLUTO first and immediately chain the fast Street View metadata check onto it
+	// so it overlaps with the slower Socrata queries (OATH / DOF / DOB) instead of adding sequential latency.
+	const plutoPromise = fetchJsonSafe<Record<string, string>>(plutoUrl, 4500);
+	const earlySvPromise = apiKey
+		? plutoPromise.then((rows) => {
+				const p =
+					rows.find((r) => normBbl(r.bbl) === rawBbl) ||
+					rows.find((r) => parseInt(normBbl(r.bbl).slice(6, 10), 10) === lotNum) ||
+					rows[0];
+				if (!p) return null;
+				const pAddr = cleanAddr(p.address || '');
+				const pLat = parseFloat(p.latitude || '');
+				const pLng = parseFloat(p.longitude || '');
+				const loc = pAddr
+					? `${pAddr}, ${boroDisplay}, NY`
+					: Number.isFinite(pLat) && Number.isFinite(pLng)
+						? `${pLat},${pLng}`
+						: '';
+				if (!loc) return null;
+				const metaUrl =
+					'https://maps.googleapis.com/maps/api/streetview/metadata?' +
+					new URLSearchParams({ location: loc, source: 'outdoor', key: apiKey }).toString();
+				return fetchObjectSafe<{ status?: string; date?: string }>(metaUrl, 3500).then((svMeta) => ({
+					addr: pAddr,
+					svMeta
+				}));
+			})
+		: Promise.resolve(null);
+
 	const [
 		plutoRows,
 		rawDofRows,
@@ -311,10 +343,11 @@ async function fetchFreshDossier(
 		dcwpRows,
 		openRestRows,
 		oathHistRows,
-		parcelGeo
+		parcelGeo,
+		earlySv
 	] = await Promise.all([
-		fetchJsonSafe<Record<string, string>>(plutoUrl, 4500),
-		fetchJsonSafe<Record<string, string>>(dofUrl, 4500),
+		plutoPromise,
+		fetchJsonSafe<Record<string, string>>(dofUrl, isCondoBilling ? 6000 : 4500),
 		fetchJsonSafe<Record<string, string>>(oathUrl, 3200),
 		fetchJsonSafe<Record<string, string>>(c311Url, 3200),
 		fetchJsonSafe<Record<string, string>>(dobNowUrl, 3200),
@@ -323,10 +356,9 @@ async function fetchFreshDossier(
 		fetchJsonSafe<Record<string, string>>(dcwpUrl, 3500),
 		fetchJsonSafe<Record<string, string>>(openRestUrl, 2800),
 		fetchJsonSafe<Record<string, string>>(oathHistUrl, 3000),
-		fetchObjectSafe<ParcelGeo>(parcelUrl, 3500)
+		fetchObjectSafe<ParcelGeo>(parcelUrl, 3500),
+		earlySvPromise
 	]);
-
-	const normBbl = (v: string | undefined) => (v || '').split('.')[0].trim();
 	const pluto =
 		plutoRows.find((r) => normBbl(r.bbl) === rawBbl) ||
 		plutoRows.find((r) => parseInt(normBbl(r.bbl).slice(6, 10), 10) === lotNum) ||
@@ -378,8 +410,22 @@ async function fetchFreshDossier(
 		}
 	}
 
+	// Discover storefront condo unit BBL immediately from our 0ms in-memory cluster index (e.g. 1007677501 -> 1007671001)
+	if (isCondoBilling && plutoAddr) {
+		const matchedStorefront = findLocationByAddressOrCoord(plutoAddr, plutoLat, plutoLng);
+		if (matchedStorefront?.bbl && /^[1-5]\d{9}$/.test(matchedStorefront.bbl)) {
+			baseMatchedBbls.add(matchedStorefront.bbl);
+		}
+	}
+
 	// Filter condo block-level DOF rows to THIS building's BBL, explicit alias BBLs, pre-condo sibling BBLs, or condo unit BBLs
 	let dofRows = rawDofRows.filter((r) => baseMatchedBbls.has(normBbl(r.borough_block_lot || r.bbl)));
+	// If block-wide LIKE query timed out on a busy condo block, retry fast indexed exact-BBL lookup (~240ms)
+	if (dofRows.length === 0 && isCondoBilling && baseMatchedBbls.size > 1) {
+		const exactIn = [...baseMatchedBbls].map((b) => `'${b}'`).join(',');
+		const exactDofUrl = `https://data.cityofnewyork.us/resource/92iy-9c3n.json?$where=${encodeURIComponent(`borough_block_lot in (${exactIn})`)}&$order=reporting_year%20DESC&$limit=120`;
+		dofRows = await fetchJsonSafe<Record<string, string>>(exactDofUrl, 3500);
+	}
 	if (dofRows.length === 0 && isCondoBilling && rawDofRows.length > 0) {
 		dofRows = rawDofRows.filter((r) => {
 			const rowBbl = normBbl(r.borough_block_lot || r.bbl);
@@ -617,8 +663,10 @@ async function fetchFreshDossier(
 		if (plutoHouseNum && new RegExp(`^${plutoHouseNum}\\b`).test(upper)) continue;
 		// Skip matches to building owner name
 		if (ownerTokens.length > 0 && ownerTokens.some((tok) => upper.includes(tok))) continue;
-		// Must have an explicit storefront keyword to guarantee high precision (no random person surnames)
-		if (!STOREFRONT_KW.test(upper)) continue;
+		// Keep high-precision commercial tenants: either explicit storefront keyword OR repeat corporate entity (>=2 citations)
+		const rowCnt = parseInt(row.cnt || '1', 10) || 1;
+		const isRepeatCorp = rowCnt >= 2 && /\b(INC|INCORPORATED|LLC|CORP|CORPORATION|LTD|CO)\b/.test(upper);
+		if (!STOREFRONT_KW.test(upper) && !isRepeatCorp) continue;
 
 		const cleaned = cleanBusinessName(raw)
 			.replace(/\b(Intl|International)\s+\d+$/i, '')
@@ -783,10 +831,15 @@ async function fetchFreshDossier(
 	}
 	const finalAddress = bestAddr || dofHistory[0]?.units[0]?.address || `BBL ${rawBbl}`;
 
-	// Optional fast Google Street View metadata check (~120ms) when key is configured
+	// Reuse overlapped Street View metadata result when address matches; only re-query if condo typo-correction changed finalAddress
 	let streetViewAvailable = false;
 	let streetViewDate: string | null = null;
-	if (apiKey && (finalAddress || (lat && lng))) {
+	if (earlySv && (!finalAddress || earlySv.addr === finalAddress || finalAddress.startsWith('BBL '))) {
+		if (earlySv.svMeta?.status === 'OK') {
+			streetViewAvailable = true;
+			streetViewDate = earlySv.svMeta.date || null;
+		}
+	} else if (apiKey && (finalAddress || (lat && lng))) {
 		const loc = finalAddress && !finalAddress.startsWith('BBL ') ? `${finalAddress}, ${boroDisplay}, NY` : `${lat},${lng}`;
 		const metaUrl =
 			'https://maps.googleapis.com/maps/api/streetview/metadata?' +
@@ -807,6 +860,22 @@ async function fetchFreshDossier(
 			: 'Not listed in city records'
 		: titleCase(rawOwner);
 
+	const parseFar = (v: string | undefined): number | null => {
+		const n = parseFloat(v || '');
+		return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+	};
+	const builtFar = parseFar(pluto.builtfar);
+	const commFar = parseFar(pluto.commfar) ?? 0;
+	const residFar = parseFar(pluto.residfar) ?? 0;
+	const maxAllowedFar = Math.max(commFar, residFar) > 0 ? Math.max(commFar, residFar) : null;
+	const unusedFarRatio =
+		builtFar !== null && maxAllowedFar !== null && maxAllowedFar > builtFar
+			? Math.round(((maxAllowedFar - builtFar) / maxAllowedFar) * 100) / 100
+			: null;
+
+	const historicDistrict = (pluto.histdist || '').trim() || null;
+	const landmarkName = (pluto.landmark || '').trim() || null;
+
 	const dossier: BuildingDossier = {
 		bbl: rawBbl,
 		borough: boroDisplay,
@@ -819,6 +888,11 @@ async function fetchFreshDossier(
 		zoning: pluto.zonedist1 || '',
 		bldgClass: pluto.bldgclass || '',
 		landUseLabel: resolveLandUseLabel(pluto.landuse, pluto.bldgclass),
+		historicDistrict,
+		landmarkName,
+		builtFar,
+		maxAllowedFar,
+		unusedFarRatio,
 		yearBuilt: parseNum(pluto.yearbuilt),
 		floors: parseNum(pluto.numfloors),
 		lotFrontFt: parseNum(pluto.lotfront),

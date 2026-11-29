@@ -57,8 +57,11 @@ import type {
 	BuildingDossier,
 	ClusterShard,
 	LandlordXrayResponse,
+	LiveReconciliation,
 	StreetViewAuditResult
 } from '$lib/types';
+
+import { liveSignals } from '$lib/liveSignals.svelte';
 
 export interface CachedFieldNote {
 	bbl: string;
@@ -66,6 +69,42 @@ export interface CachedFieldNote {
 	summary: string;
 	citations: Array<{ title: string; url: string }>;
 	webGrounded: boolean;
+	liveReconciliation?: LiveReconciliation | null;
+	livePlaces?: import('$lib/types').BuildingLivePlace[];
+	listing?: import('$lib/types').BuildingListingSignal | null;
+}
+
+export const liveReconciliationClientMap = new Map<string, LiveReconciliation>();
+
+export function recordClientReconciliation(rec: LiveReconciliation | null | undefined): void {
+	if (!rec?.bbl) return;
+	const clean = rec.bbl.split('.')[0].trim();
+	if (clean) {
+		liveReconciliationClientMap.set(clean, { ...rec, bbl: clean });
+		liveSignals.record(rec);
+	}
+}
+
+export function clearClientReconciliation(bbl: string | null | undefined): void {
+	if (!bbl) return;
+	const clean = bbl.split('.')[0].trim();
+	if (clean) {
+		liveReconciliationClientMap.delete(clean);
+		liveSignals.remove(clean);
+	}
+}
+
+export function getMergedLiveReconciliations(
+	serverMap?: Record<string, LiveReconciliation> | null
+): Record<string, LiveReconciliation> {
+	const merged: Record<string, LiveReconciliation> = {
+		...(serverMap ?? {}),
+		...liveSignals.liveReconciliations
+	};
+	for (const [k, v] of liveReconciliationClientMap.entries()) {
+		merged[k] = v;
+	}
+	return merged;
 }
 
 export interface CachedClusterBrief {
@@ -78,6 +117,12 @@ export const buildingCache = new ClientCache<BuildingDossier>(1000 * 60 * 20, 12
 export const blockLotsClientCache = new ClientCache<BlockLotsResponse>(1000 * 60 * 30, 160);
 export const blockTenantsClientCache = new ClientCache<BlockTenantsResponse>(1000 * 60 * 20, 160);
 export const xrayClientCache = new ClientCache<LandlordXrayResponse>(1000 * 60 * 30, 120);
+export const acrisClientCache = new ClientCache<{
+	bbl: string;
+	items: import('$lib/types').BuildingAcrisItem[];
+	lastSale: { date: string; amount: number } | null;
+	latestMortgage: { date: string; amount: number; label: string } | null;
+}>(1000 * 60 * 30, 120);
 export const fieldNoteClientCache = new ClientCache<CachedFieldNote>(1000 * 60 * 30, 120);
 export const visionAuditClientCache = new ClientCache<StreetViewAuditResult>(1000 * 60 * 30, 120);
 export const clusterBriefClientCache = new ClientCache<CachedClusterBrief>(1000 * 60 * 30, 80);
@@ -126,6 +171,22 @@ export function warmBuilding(bbl: string, aliases?: string[]): void {
 		});
 		if (!res.ok) return null;
 		return (await res.json()) as BuildingDossier;
+	});
+}
+
+export function getBlockLots(
+	clusterId: string,
+	segmentId: string,
+	fetchFn: typeof fetch = fetch
+): Promise<BlockLotsResponse | null> {
+	const key = `${clusterId}:${segmentId}`;
+	if (!clusterId || !segmentId) return Promise.resolve(null);
+	return blockLotsClientCache.getOrFetch(key, async () => {
+		const res = await fetchFn(
+			`/api/block-lots?cluster=${encodeURIComponent(clusterId)}&segment=${encodeURIComponent(segmentId)}`
+		);
+		if (!res.ok) return null;
+		return (await res.json()) as BlockLotsResponse;
 	});
 }
 

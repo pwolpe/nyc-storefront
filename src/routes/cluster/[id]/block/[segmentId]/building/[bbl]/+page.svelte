@@ -5,9 +5,13 @@
 	import { _extractDoorNeighbors, type DoorNeighbor } from './+page';
 	import type {
 		BlockLotsResponse,
+		BuildingAcrisItem,
 		BuildingDossier,
 		BuildingDofYear,
+		BuildingListingSignal,
+		BuildingLivePlace,
 		LandlordXrayResponse,
+		LiveReconciliation,
 		StreetViewAuditResult
 	} from '$lib/types';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
@@ -19,13 +23,18 @@
 		formatMonthYear
 	} from '$lib/nycGlossary';
 	import {
+		acrisClientCache,
 		blockLotsClientCache,
 		buildingCache,
+		clearClientReconciliation,
 		fieldNoteClientCache,
+		getMergedLiveReconciliations,
+		recordClientReconciliation,
 		visionAuditClientCache,
 		warmBuilding,
 		xrayClientCache
 	} from '$lib/clientCache';
+	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
@@ -53,7 +62,7 @@
 	let loading = $state(false);
 	let loadError = $state('');
 
-	type EvidenceTab = 'tenants' | 'dof' | 'permits' | 'oath' | 'c311';
+	type EvidenceTab = 'tenants' | 'dof' | 'permits' | 'acris' | 'oath' | 'c311';
 	let activeTab = $state<EvidenceTab>('tenants');
 	let showAllRows = $state(false);
 	let hoveredYear = $state<number | null>(null);
@@ -67,15 +76,205 @@
 		summary: string;
 		citations: Array<{ title: string; url: string }>;
 		webGrounded: boolean;
+		liveReconciliation?: LiveReconciliation | null;
+		livePlaces?: BuildingLivePlace[];
+		listing?: BuildingListingSignal | null;
 	}
 
 	let aiFieldNote = $state<AiBriefState | null>(null);
 	let aiFieldLoading = $state(false);
+	let aiFieldStreaming = $state(false);
+	let aiFieldVerifying = $state(false);
+	let earlyPlaces = $state<{ bbl: string; places: BuildingLivePlace[]; rec: LiveReconciliation | null } | null>(null);
 	let aiConfigured = $state(true);
 
-	// 🔍 Landlord X-Ray (unmasks shell LLCs via NYC HPD + finds other empty storefronts in portfolio)
+	// Verified Local Tip ("Something changed here?")
+	let tipOpen = $state(false);
+	let tipClaim = $state<'reopened' | 'closed' | 'demolished' | 'redevelopment' | 'for_lease'>('reopened');
+	let tipBizName = $state('');
+	let tipNote = $state('');
+	let tipSubmitting = $state(false);
+	let tipResult = $state<{ verified: boolean; message: string } | null>(null);
+
+	async function submitLocalTip(e: Event) {
+		e.preventDefault();
+		if (!dossier || tipSubmitting) return;
+		tipSubmitting = true;
+		tipResult = null;
+		try {
+			const res = await fetch('/api/report-change', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					bbl: dossier.bbl,
+					aliases: data.initialAliases || [],
+					address: dossier.address,
+					borough: dossier.borough,
+					zipcode: dossier.zipcode,
+					lat: dossier.lat,
+					lng: dossier.lng,
+					href: `/cluster/${cluster.id}/block/${seg.id}/building/${dossier.bbl}`,
+					dofYear: latestDofYear,
+					claimType: tipClaim,
+					businessName: tipBizName.trim(),
+					note: tipNote.trim()
+				})
+			});
+			const parsed = (await res.json()) as {
+				ok?: boolean;
+				verified?: boolean;
+				message?: string;
+				liveReconciliation?: LiveReconciliation | null;
+			};
+			tipResult = {
+				verified: Boolean(parsed.verified),
+				message: parsed.message || 'Checked live records.'
+			};
+			if (parsed.verified) {
+				if (parsed.liveReconciliation) {
+					recordClientReconciliation(parsed.liveReconciliation);
+					for (const a of data.initialAliases || []) {
+						recordClientReconciliation({ ...parsed.liveReconciliation, bbl: a });
+					}
+				} else {
+					clearClientReconciliation(dossier.bbl);
+				}
+				fieldNoteClientCache.set(dossier.bbl, {
+					bbl: dossier.bbl,
+					verdictTag:
+						tipClaim === 'reopened'
+							? 'Now open'
+							: tipClaim === 'demolished'
+								? 'Demolished'
+								: tipClaim === 'redevelopment'
+									? 'Redevelopment'
+									: tipClaim === 'for_lease'
+										? 'Active listing'
+										: 'Closed',
+					summary: parsed.message || aiFieldNote?.summary || '',
+					citations: aiFieldNote?.citations || [],
+					webGrounded: true,
+					liveReconciliation: parsed.liveReconciliation ?? null,
+					livePlaces: activeLivePlaces
+				});
+				aiFieldNote = fieldNoteClientCache.get(dossier.bbl);
+				tipBizName = '';
+				tipNote = '';
+			}
+		} catch {
+			tipResult = { verified: false, message: 'Could not reach verification service right now.' };
+		} finally {
+			tipSubmitting = false;
+		}
+	}
+
+	// 🔍 Landlord X-Ray (unmasks shell LLCs via NYC HPD + NYS DOS + finds other empty storefronts in portfolio)
 	let xray = $state<LandlordXrayResponse | null>(null);
 	let xrayOpen = $state(false);
+
+	// 🏛️ NYC ACRIS Real Property Deeds, Mortgages & Commercial Leases (non-blocking, 7d server cached)
+	let acrisData = $state<{
+		bbl: string;
+		items: BuildingAcrisItem[];
+		lastSale: { date: string; amount: number } | null;
+		latestMortgage: { date: string; amount: number; label: string } | null;
+	} | null>(null);
+
+	$effect(() => {
+		const d = dossier;
+		if (!d) {
+			acrisData = null;
+			return;
+		}
+		if (acrisData?.bbl === d.bbl) return;
+
+		const cachedA = acrisClientCache.get(d.bbl);
+		if (cachedA) {
+			acrisData = cachedA;
+			return;
+		}
+
+		const controller = new AbortController();
+		acrisData = null;
+		const params = new URLSearchParams({ bbl: d.bbl });
+		if (data.initialAliases && data.initialAliases.length > 0) {
+			params.set('alias', data.initialAliases.join(','));
+		}
+		if (d.address && !d.address.startsWith('BBL ')) params.set('address', d.address);
+		if (d.lat != null && d.lng != null) {
+			params.set('lat', String(d.lat));
+			params.set('lng', String(d.lng));
+		}
+		fetch(`/api/acris?${params.toString()}`, { signal: controller.signal })
+			.then((r) => (r.ok ? r.json() : null))
+			.then(
+				(
+					res: {
+						bbl: string;
+						items: BuildingAcrisItem[];
+						lastSale: { date: string; amount: number } | null;
+						latestMortgage: { date: string; amount: number; label: string } | null;
+					} | null
+				) => {
+					if (!controller.signal.aborted && res?.bbl === d.bbl) {
+						acrisClientCache.set(d.bbl, res);
+						acrisData = res;
+					}
+				}
+			)
+			.catch(() => {});
+
+		return () => controller.abort();
+	});
+
+	const activeAcrisItems = $derived(
+		acrisData && dossier && acrisData.bbl === dossier.bbl ? acrisData.items : (dossier?.acris ?? [])
+	);
+	const activeLastSale = $derived(
+		acrisData && dossier && acrisData.bbl === dossier.bbl
+			? acrisData.lastSale
+			: (dossier?.lastSale ?? null)
+	);
+	const activeLatestMortgage = $derived(
+		acrisData && dossier && acrisData.bbl === dossier.bbl
+			? acrisData.latestMortgage
+			: (dossier?.latestMortgage ?? null)
+	);
+
+	const isResidentialOnly = $derived(
+		Boolean(
+			dossier &&
+				dossier.dofHistory.length === 0 &&
+				dossier.tenants.length === 0 &&
+				(dossier.retailAreaSqft ?? 0) === 0
+		)
+	);
+
+	// Smart default Evidence tab: never leave a residential building stranded on an empty "Businesses & Licenses 0" tab
+	let lastTabBbl = '';
+	$effect(() => {
+		const d = dossier;
+		if (!d) return;
+		const acrisCount = activeAcrisItems.length;
+		if (d.bbl !== lastTabBbl) {
+			lastTabBbl = d.bbl;
+			showAllRows = false;
+			if (d.tenants.length > 0) activeTab = 'tenants';
+			else if (d.dofHistory.length > 0) activeTab = 'dof';
+			else if (acrisCount > 0) activeTab = 'acris';
+			else if (d.permits.length > 0) activeTab = 'permits';
+			else if (d.oathCases.length > 0) activeTab = 'oath';
+			else if (d.complaints311.length > 0) activeTab = 'c311';
+			else activeTab = isResidentialOnly ? 'c311' : 'tenants';
+		} else if (
+			acrisCount > 0 &&
+			((activeTab === 'tenants' && d.tenants.length === 0) ||
+				(activeTab === 'dof' && d.dofHistory.length === 0) ||
+				(activeTab === 'c311' && d.complaints311.length === 0))
+		) {
+			activeTab = 'acris';
+		}
+	});
 
 	// 👁️ Street View Vision Audit (multimodal facade inspection + Reality Gap detection)
 	let visionAudit = $state<StreetViewAuditResult | null>(null);
@@ -217,11 +416,17 @@
 			}
 		}
 
+		const fallbackSf = seg.storefronts.find(
+			(sf) => sf.bbl && (sf.bbl.split('.')[0].trim() === d.bbl || (data.initialAliases || []).includes(sf.bbl.split('.')[0].trim()))
+		);
 		return {
 			bbl: d.bbl,
+			aliases: data.initialAliases || [],
 			address: d.address,
 			borough: d.borough,
 			zipcode: d.zipcode,
+			lat: d.lat ?? fallbackSf?.lat ?? null,
+			lng: d.lng ?? fallbackSf?.lng ?? null,
 			ownerName: d.ownerName,
 			isCondo: d.isCondo,
 			yearBuilt: d.yearBuilt,
@@ -259,78 +464,201 @@
 				date: c.date,
 				type: c.type,
 				descriptor: c.descriptor
-			}))
+			})),
+			droppedFiling: d.droppedSignal
+				? {
+						priorYear: d.droppedSignal.priorYear,
+						priorCount: d.droppedSignal.priorCount,
+						latestYear: d.droppedSignal.latestYear,
+						latestCount: d.droppedSignal.latestCount,
+						sampleUnits: d.droppedSignal.priorAddresses.slice(0, 6)
+					}
+				: null,
+			historicDistrict: d.historicDistrict ?? null,
+			landmarkName: d.landmarkName ?? null,
+			unusedAirRights:
+				d.builtFar != null &&
+				d.maxAllowedFar != null &&
+				d.unusedFarRatio != null &&
+				d.unusedFarRatio >= 0.35 &&
+				d.maxAllowedFar - d.builtFar >= 1.5
+					? `Only ${d.builtFar.toFixed(1)} of ${d.maxAllowedFar.toFixed(1)} allowed FAR built (~${Math.round(d.unusedFarRatio * 100)}% unused air rights — high redevelopment potential)`
+					: null,
+			lastSale: d.lastSale ?? null,
+			latestMortgage: d.latestMortgage ?? null,
+			acrisHighlights: (d.acris || [])
+				.filter((a) => a.kind === 'lease' || a.kind === 'zoning' || a.kind === 'other')
+				.slice(0, 3)
+				.map((a) => ({ date: a.date, label: a.label, amount: a.amount })),
+			isResidentialOnly:
+				d.dofHistory.length === 0 && d.tenants.length === 0 && (d.retailAreaSqft ?? 0) === 0
 		};
 	}
 
-	// Auto-run unified web-grounded Field Note on commercial storefront buildings (skip pure residential/civic lots)
+	// Auto-run unified web-grounded Field Note / Building Note with 2-phase NDJSON streaming
+	// (works for both commercial storefronts AND historic/residential NYC buildings!)
 	$effect(() => {
 		const d = dossier;
 		if (!d) {
 			aiFieldNote = null;
 			aiFieldLoading = false;
+			aiFieldStreaming = false;
+			aiFieldVerifying = false;
+			earlyPlaces = null;
 			return;
 		}
-		if (aiFieldNote?.bbl === d.bbl) return;
-
-		const hasStorefrontSignal =
-			d.dofHistory.length > 0 || d.tenants.length > 0 || (d.retailAreaSqft ?? 0) > 0;
-		if (!hasStorefrontSignal) {
-			aiFieldNote = null;
-			aiFieldLoading = false;
-			return;
-		}
+		if (aiFieldNote?.bbl === d.bbl && !aiFieldStreaming) return;
 
 		const cachedFn = fieldNoteClientCache.get(d.bbl);
 		if (cachedFn) {
 			aiFieldNote = cachedFn;
 			aiFieldLoading = false;
+			aiFieldStreaming = false;
+			aiFieldVerifying = false;
+			earlyPlaces = cachedFn.livePlaces?.length
+				? { bbl: d.bbl, places: cachedFn.livePlaces, rec: cachedFn.liveReconciliation ?? null }
+				: null;
 			return;
 		}
 
 		const controller = new AbortController();
 		aiFieldNote = null;
+		earlyPlaces = null;
 		aiFieldLoading = true;
+		aiFieldStreaming = false;
+		aiFieldVerifying = false;
 
-		fetch('/api/ai/building-brief', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(buildBriefPayload(d)),
-			signal: controller.signal
-		})
-			.then((r) => (r.ok ? r.json() : null))
-			.then(
-				(
-					res: {
-						configured?: boolean;
-						verdictTag?: string;
-						summary?: string;
-						citations?: Array<{ title: string; url: string }>;
-						webGrounded?: boolean;
-					} | null
-				) => {
-					if (controller.signal.aborted) return;
-					if (res && res.configured === false) {
-						aiConfigured = false;
-						return;
-					}
-					if (res?.summary) {
-						const note = {
-							bbl: d.bbl,
-							verdictTag: res.verdictTag,
-							summary: res.summary,
-							citations: res.citations || [],
-							webGrounded: Boolean(res.webGrounded)
-						};
-						fieldNoteClientCache.set(d.bbl, note);
-						aiFieldNote = note;
-					}
+		const handleEvent = (evt: Record<string, unknown>) => {
+			if (controller.signal.aborted) return;
+			const type = evt.type;
+			if (type === 'places') {
+				const places = Array.isArray(evt.livePlaces) ? (evt.livePlaces as BuildingLivePlace[]) : [];
+				const rec = (evt.preliminaryReconciliation as LiveReconciliation | null | undefined) ?? null;
+				earlyPlaces = { bbl: d.bbl, places, rec };
+			} else if (type === 'draft') {
+				const summary = typeof evt.summary === 'string' ? evt.summary : '';
+				const verdictTag = typeof evt.verdictTag === 'string' ? evt.verdictTag : undefined;
+				if (summary || verdictTag) {
+					aiFieldStreaming = true;
+					aiFieldNote = {
+						bbl: d.bbl,
+						verdictTag: verdictTag || aiFieldNote?.verdictTag,
+						summary,
+						citations: [],
+						webGrounded: true,
+						liveReconciliation: earlyPlaces?.bbl === d.bbl ? earlyPlaces.rec : null,
+						livePlaces: earlyPlaces?.bbl === d.bbl ? earlyPlaces.places : undefined
+					};
 				}
-			)
-			.catch(() => {})
-			.finally(() => {
-				if (!controller.signal.aborted) aiFieldLoading = false;
-			});
+			} else if (type === 'verifying') {
+				aiFieldVerifying = true;
+			} else if (type === 'done' && evt.data && typeof evt.data === 'object') {
+				const res = evt.data as {
+					configured?: boolean;
+					verdictTag?: string;
+					summary?: string;
+					citations?: Array<{ title: string; url: string }>;
+					webGrounded?: boolean;
+					liveReconciliation?: LiveReconciliation | null;
+					livePlaces?: BuildingLivePlace[];
+					listing?: BuildingListingSignal | null;
+				};
+				aiFieldStreaming = false;
+				aiFieldVerifying = false;
+				if (res.configured === false) {
+					aiConfigured = false;
+					return;
+				}
+				if (res.livePlaces?.length) {
+					earlyPlaces = {
+						bbl: d.bbl,
+						places: res.livePlaces,
+						rec: res.liveReconciliation ?? null
+					};
+				}
+				if (res.summary) {
+					const note: AiBriefState = {
+						bbl: d.bbl,
+						verdictTag: res.verdictTag,
+						summary: res.summary,
+						citations: res.citations || [],
+						webGrounded: Boolean(res.webGrounded),
+						liveReconciliation: res.liveReconciliation ?? null,
+						livePlaces: res.livePlaces,
+						listing: res.listing ?? null
+					};
+					fieldNoteClientCache.set(d.bbl, note);
+					if (res.liveReconciliation) {
+						recordClientReconciliation(res.liveReconciliation);
+						for (const a of data.initialAliases || []) {
+							recordClientReconciliation({ ...res.liveReconciliation, bbl: a });
+						}
+					} else {
+						clearClientReconciliation(d.bbl);
+						for (const a of data.initialAliases || []) {
+							clearClientReconciliation(a);
+						}
+					}
+					aiFieldNote = note;
+				}
+			}
+		};
+
+		(async () => {
+			try {
+				const resp = await fetch('/api/ai/building-brief', {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						Accept: 'application/x-ndjson, application/json'
+					},
+					body: JSON.stringify(buildBriefPayload(d)),
+					signal: controller.signal
+				});
+				if (!resp.ok) return;
+
+				const ct = resp.headers.get('content-type') || '';
+				if (ct.includes('ndjson') && resp.body) {
+					const reader = resp.body.getReader();
+					const decoder = new TextDecoder();
+					let buf = '';
+					while (true) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						buf += decoder.decode(value, { stream: true });
+						let nl: number;
+						while ((nl = buf.indexOf('\n')) !== -1) {
+							const line = buf.slice(0, nl).trim();
+							buf = buf.slice(nl + 1);
+							if (!line) continue;
+							try {
+								handleEvent(JSON.parse(line) as Record<string, unknown>);
+							} catch {
+								// ignore malformed chunk
+							}
+						}
+					}
+					if (buf.trim()) {
+						try {
+							handleEvent(JSON.parse(buf.trim()) as Record<string, unknown>);
+						} catch {
+							// ignore
+						}
+					}
+				} else {
+					const res = (await resp.json()) as Record<string, unknown>;
+					handleEvent({ type: 'done', data: res });
+				}
+			} catch {
+				// ignore abort or transient network error
+			} finally {
+				if (!controller.signal.aborted) {
+					aiFieldLoading = false;
+					aiFieldStreaming = false;
+					aiFieldVerifying = false;
+				}
+			}
+		})();
 
 		return () => controller.abort();
 	});
@@ -637,12 +965,69 @@
 		return lines;
 	});
 
-	// 1-line "Share of the Block" plain-English context callout
+	// 1-line "Share of the Block" plain-English context callout (adapts to live post-DOF status!)
 	const blockShareNote = $derived.by(() => {
 		if (!dossier || seg.total === 0) return null;
 		const latest = dossier.dofHistory[0];
 		if (!latest || latest.total === 0) return null;
 		const blkPct = pct(seg.rate, 0);
+		const dofYr = liveReconciliation?.dofYear || latest.year || latestDofYear;
+
+		if (liveReconciliation?.status === 'reopened' && latest.vacant > 0 && seg.vacant > 0) {
+			const cappedVac = Math.min(latest.vacant, seg.vacant);
+			if (cappedVac === seg.vacant && seg.vacant === 1) {
+				return {
+					tone: 'better' as const,
+					text: `Was the only empty storefront on this block of ${seg.streetName} in DOF ${dofYr} (1 of ${seg.total}) — now filled.`
+				};
+			}
+			if (cappedVac === seg.vacant) {
+				return {
+					tone: 'better' as const,
+					text: `Accounted for all ${seg.vacant} empty storefronts on this block of ${seg.streetName} in DOF ${dofYr} — now reopened.`
+				};
+			}
+			return {
+				tone: 'better' as const,
+				text: `Was ${cappedVac} of the ${seg.vacant} empty storefronts on this block of ${seg.streetName} in DOF ${dofYr} — now filled.`
+			};
+		}
+
+		if (
+			(liveReconciliation?.status === 'demolished' ||
+				liveReconciliation?.status === 'redevelopment') &&
+			latest.vacant > 0 &&
+			seg.vacant > 0
+		) {
+			const cappedVac = Math.min(latest.vacant, seg.vacant);
+			const suffix =
+				liveReconciliation.status === 'demolished'
+					? 'since demolished for new construction'
+					: 'slated for redevelopment';
+			if (cappedVac === seg.vacant && seg.vacant === 1) {
+				return {
+					tone: 'slate' as const,
+					text: `Was the only storefront flagged vacant on this block of ${seg.streetName} in DOF ${dofYr} (1 of ${seg.total}) — ${suffix}.`
+				};
+			}
+			if (cappedVac === seg.vacant) {
+				return {
+					tone: 'slate' as const,
+					text: `Accounted for all ${seg.vacant} storefronts flagged vacant on this block of ${seg.streetName} in DOF ${dofYr} — ${suffix}.`
+				};
+			}
+			return {
+				tone: 'slate' as const,
+				text: `Accounted for ${cappedVac} of the ${seg.vacant} storefronts flagged vacant on this block in DOF ${dofYr} — ${suffix}.`
+			};
+		}
+
+		if (liveReconciliation?.status === 'closed' && latest.vacant === 0) {
+			return {
+				tone: 'worse' as const,
+				text: `Was reported open on this block of ${seg.streetName} in DOF ${dofYr} — now confirmed closed.`
+			};
+		}
 
 		if (latest.vacant > 0 && seg.vacant > 0) {
 			const cappedVac = Math.min(latest.vacant, seg.vacant);
@@ -689,10 +1074,103 @@
 		return histMax;
 	});
 
+	const droppedUnitSummary = $derived.by(() => {
+		const ds = dossier?.droppedSignal;
+		if (!ds) return null;
+
+		const rawAddrs = ds.priorAddresses || [];
+		const shortUnits = rawAddrs
+			.map((addr) => {
+				const commaIdx = addr.indexOf(',');
+				if (commaIdx !== -1) {
+					const after = addr.slice(commaIdx + 1).trim();
+					if (after.length >= 2) return after;
+				}
+				return addr.trim();
+			})
+			.filter(Boolean);
+
+		const uniqueShort = [...new Set(shortUnits)].sort((a, b) =>
+			a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+		);
+
+		const upperSuiteCount = rawAddrs.filter((a) =>
+			/\b(?:suite|ste|floor|fl|room|rm|lobby|apt|unit|mezz|cellar|bsmt)\b/i.test(a)
+		).length;
+		const mostlySuites = rawAddrs.length >= 2 && upperSuiteCount / rawAddrs.length >= 0.5;
+
+		if (ds.latestCount === 0) {
+			return {
+				tag: `NO ${ds.latestYear} FILING`,
+				headline: `0 spaces reported in ${ds.latestYear} (was ${ds.priorCount} in ${ds.priorYear})`,
+				why: 'Either no longer retail or left off the landlord’s annual tax filing.',
+				units: uniqueShort
+			};
+		}
+
+		return {
+			tag: 'FEWER UNITS FILED',
+			headline: `${ds.latestCount} ${ds.latestCount === 1 ? 'space' : 'spaces'} reported in ${ds.latestYear} vs. ${ds.priorCount} in ${ds.priorYear}`,
+			why: mostlySuites
+				? 'Mostly upper-floor or interior suites stopped being listed on the storefront roll.'
+				: 'Usually means spaces were combined, converted off-retail, or left off the latest filing.',
+			units: uniqueShort
+		};
+	});
+
 	const openingSignal = $derived.by(() => {
-		const bbl = (dossier?.bbl || '').split('.')[0].trim();
-		if (!bbl) return null;
-		return data.openings?.byBbl?.[bbl] ?? null;
+		const cleanBbl = (dossier?.bbl || '').split('.')[0].trim();
+		if (!cleanBbl) return null;
+		const map = liveSignals.openings?.byBbl;
+		if (!map) return null;
+		if (map[cleanBbl]) return map[cleanBbl];
+		for (const a of data.initialAliases || []) {
+			if (map[a]) return map[a];
+		}
+		return null;
+	});
+
+	const activeLivePlaces = $derived.by<BuildingLivePlace[]>(() => {
+		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.livePlaces?.length) {
+			return aiFieldNote.livePlaces;
+		}
+		if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl && earlyPlaces.places.length) {
+			return earlyPlaces.places;
+		}
+		return [];
+	});
+
+	const liveReconciliation = $derived.by<LiveReconciliation | null>(() => {
+		const cleanBbl = (dossier?.bbl || '').split('.')[0].trim();
+		if (!cleanBbl) return null;
+		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.liveReconciliation) {
+			return aiFieldNote.liveReconciliation;
+		}
+		if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl && earlyPlaces.rec) {
+			return earlyPlaces.rec;
+		}
+		const merged = getMergedLiveReconciliations(liveSignals.liveReconciliations);
+		if (merged[cleanBbl]) return merged[cleanBbl];
+		for (const a of data.initialAliases || []) {
+			if (merged[a]) return merged[a];
+		}
+		if (
+			openingSignal?.kind === 'reopened' ||
+			openingSignal?.kind === 'demolished' ||
+			openingSignal?.kind === 'redevelopment'
+		) {
+			return {
+				bbl: cleanBbl,
+				status: openingSignal.kind,
+				businessName: openingSignal.label,
+				rating: openingSignal.rating ?? null,
+				reviewCount: openingSignal.reviewCount ?? null,
+				source: openingSignal.kind === 'reopened' ? 'google_places' : 'dob_permit',
+				verifiedAt: openingSignal.placesCheckedAt || openingSignal.date || '',
+				dofYear: latestDofYear
+			};
+		}
+		return null;
 	});
 
 	// Visual 2019–latest horizontal occupancy timeline + crisp trajectory verdict
@@ -1006,8 +1484,74 @@
 				<div class="hero-copy">
 					<div class="title-row">
 						<h1>{displayTitle}</h1>
-						{#if currentStatus}
+						{#if liveReconciliation?.status === 'reopened'}
+							<span
+								class="status-pill tone-reopened"
+								title="Verified open since NYC DOF {liveReconciliation.dofYear} filing{liveReconciliation.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}"
+							>
+								Reopened · {liveReconciliation.businessName}
+							</span>
+							{#if currentStatus}
+								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+							{/if}
+						{:else if liveReconciliation?.status === 'demolished'}
+							<span
+								class="status-pill tone-redev"
+								title="Demolished for new construction since DOF {liveReconciliation.dofYear}"
+							>
+								Demolished · New construction
+							</span>
+							{#if currentStatus}
+								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+							{/if}
+						{:else if liveReconciliation?.status === 'redevelopment'}
+							<span
+								class="status-pill tone-redev"
+								title="Slated for redevelopment since DOF {liveReconciliation.dofYear}"
+							>
+								Redevelopment site
+							</span>
+							{#if currentStatus}
+								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+							{/if}
+						{:else if liveReconciliation?.status === 'closed'}
+							<span class="status-pill tone-vacant" title="Confirmed closed since DOF {liveReconciliation.dofYear}">
+								Closed · Formerly {liveReconciliation.businessName}
+							</span>
+							{#if currentStatus}
+								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+							{/if}
+						{:else if currentStatus}
 							<span class="status-pill tone-{currentStatus.tone}">{currentStatus.label}</span>
+						{/if}
+						{#if aiFieldNote?.bbl === dossier.bbl && aiFieldNote.listing && !liveReconciliation}
+							{#if aiFieldNote.listing.status === 'for_lease'}
+								{#if aiFieldNote.listing.url}
+									<a
+										href={aiFieldNote.listing.url}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="status-pill tone-listing"
+										title="Active commercial brokerage listing{aiFieldNote.listing.broker ? ` via ${aiFieldNote.listing.broker}` : ''}"
+									>
+										For lease{aiFieldNote.listing.askingRent ? ` · ${aiFieldNote.listing.askingRent}` : ''} ↗
+									</a>
+								{:else}
+									<span
+										class="status-pill tone-listing"
+										title="Active commercial listing{aiFieldNote.listing.broker ? ` via ${aiFieldNote.listing.broker}` : ''}"
+									>
+										For lease{aiFieldNote.listing.askingRent ? ` · ${aiFieldNote.listing.askingRent}` : ''}
+									</span>
+								{/if}
+							{:else if aiFieldNote.listing.status === 'off_market' && dossier.consecutiveVacantYears >= 2}
+								<span
+									class="status-pill tone-offmarket"
+									title="No active LoopNet, Crexi, or brokerage lease listing found on the open web"
+								>
+									No active listing
+								</span>
+							{/if}
 						{/if}
 					</div>
 
@@ -1050,6 +1594,12 @@
 									{#if xray.businessAddress}
 										<span class="xr-addr">Registered office: {xray.businessAddress}</span>
 									{/if}
+									<a
+										href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
+										class="xr-full-link"
+									>
+										Open full landlord scorecard →
+									</a>
 								</div>
 								{#if xray.totalStorefronts > 0}
 									<div class="xr-stat">
@@ -1104,7 +1654,13 @@
 					{/if}
 
 					<!-- Unified Current Status & Field Note Card (merges Post-DOF Filing + AI Field Note into one calm briefing) -->
-					<div class="story-box" class:ai-upgraded={Boolean(aiFieldNote)} class:ai-loading={aiFieldLoading && aiConfigured && !aiFieldNote}>
+					<div
+						class="story-box"
+						class:ai-upgraded={Boolean(aiFieldNote)}
+						class:status-reopened={liveReconciliation?.status === 'reopened'}
+						class:status-redev={liveReconciliation?.status === 'demolished' || liveReconciliation?.status === 'redevelopment'}
+						class:ai-loading={aiFieldLoading && aiConfigured && !aiFieldNote}
+					>
 						{#if openingSignal}
 							<details class="filing-line">
 								<summary class="fl-summary">
@@ -1135,13 +1691,17 @@
 						{#if aiFieldNote}
 							<div class="fn-head">
 								<span class="fn-kicker">
-									✦ Field Note{aiFieldNote.webGrounded ? ' · NYC Records + Live Web' : ''}
+									✦ {isResidentialOnly ? 'Building Note' : 'Field Note'}{aiFieldNote.webGrounded ? ' · NYC Records + Live Web' : ''}
 								</span>
-								{#if aiFieldNote.verdictTag}
+								{#if aiFieldVerifying}
+									<span class="fn-verdict verifying">Verifying live status…</span>
+								{:else if aiFieldNote.verdictTag}
 									<span class="fn-verdict">{aiFieldNote.verdictTag}</span>
 								{/if}
 							</div>
-							<p class="fn-summary">{aiFieldNote.summary}</p>
+							<p class="fn-summary">
+								{aiFieldNote.summary}{#if aiFieldStreaming}<span class="stream-caret" aria-hidden="true"></span>{/if}
+							</p>
 							{#if aiFieldNote.citations.length > 0}
 								<div class="web-cites">
 									{#each aiFieldNote.citations as c}
@@ -1176,15 +1736,34 @@
 						{/if}
 					</div>
 
-					<!-- Automated Discrepancy Alert (when storefront units vanished between filings) -->
-					{#if dossier.droppedSignal}
-						<div class="dropped-alert">
-							<span class="da-tag">UNREPORTED UNIT</span>
-							<span>
-								Dropped from {dossier.droppedSignal.priorCount} unit{dossier.droppedSignal.priorCount === 1 ? '' : 's'} ({dossier.droppedSignal.priorYear})
-								to {dossier.droppedSignal.latestCount} ({dossier.droppedSignal.latestYear}) — missing: {dossier.droppedSignal.priorAddresses.join(', ')}.
-							</span>
-						</div>
+					<!-- Plain-English Collapsible Filing Note (when fewer commercial units were reported vs. prior year) -->
+					{#if droppedUnitSummary}
+						<details class="dropped-alert">
+							<summary class="da-summary">
+								<span class="da-tag">{droppedUnitSummary.tag}</span>
+								<span class="da-text">
+									<strong>{droppedUnitSummary.headline}</strong>
+									<span class="da-why"> — {droppedUnitSummary.why}</span>
+								</span>
+								{#if droppedUnitSummary.units.length > 0}
+									<span class="da-toggle">
+										{droppedUnitSummary.units.length} {droppedUnitSummary.units.length === 1 ? 'unit' : 'units'} ▾
+									</span>
+								{/if}
+							</summary>
+							{#if droppedUnitSummary.units.length > 0}
+								<div class="da-body">
+									<div class="da-chips">
+										{#each droppedUnitSummary.units as u}
+											<span class="da-chip">{u}</span>
+										{/each}
+									</div>
+									<p class="da-explainer">
+										NYC requires landlords to file ground-floor commercial storefronts once a year. Missing units don’t always mean a vacancy—they often reflect combined spaces, upper-floor suites removed from the retail roll, or unfiled units.
+									</p>
+								</div>
+							{/if}
+						</details>
 					{/if}
 
 					<!-- Compact 6-Metric Property Grid (Plain English + official code on hover/subtitle) -->
@@ -1194,8 +1773,14 @@
 							<b>{dossier.yearBuilt || '—'} · {dossier.floors ? `${dossier.floors} floors` : '—'}</b>
 						</div>
 						<div class="ms-cell">
-							<span class="ms-k">Retail Space</span>
-							<b>{dossier.retailAreaSqft ? `${numFmt(dossier.retailAreaSqft)} sq ft` : 'Not listed'}</b>
+							<span class="ms-k">{isResidentialOnly ? 'Building Area' : 'Retail Space'}</span>
+							<b>
+								{#if isResidentialOnly}
+									{dossier.bldgAreaSqft ? `${numFmt(dossier.bldgAreaSqft)} sq ft` : 'Not listed'}
+								{:else}
+									{dossier.retailAreaSqft ? `${numFmt(dossier.retailAreaSqft)} sq ft` : 'Not listed'}
+								{/if}
+							</b>
 						</div>
 						<div class="ms-cell">
 							<span class="ms-k">Lot Width</span>
@@ -1203,10 +1788,19 @@
 						</div>
 						<div
 							class="ms-cell"
-							title="NYC Dept. of Finance tax assessment (typically ~45% of market value for commercial/mixed-use buildings)"
+							title="NYC Dept. of Finance tax assessment (typically ~45% of market value) plus latest recorded NYC ACRIS sale or mortgage"
 						>
 							<span class="ms-k">Tax Assessed</span>
 							<b>{moneyFmt(dossier.assessedTotal)}</b>
+							{#if activeLastSale}
+								<span class="ms-sub">
+									Last sale {moneyFmt(activeLastSale.amount)} ({activeLastSale.date.slice(0, 4)})
+								</span>
+							{:else if activeLatestMortgage}
+								<span class="ms-sub">
+									Mortgage {moneyFmt(activeLatestMortgage.amount)} ({activeLatestMortgage.date.slice(0, 4)})
+								</span>
+							{/if}
 						</div>
 						<div class="ms-cell">
 							<span class="ms-k">Building Units</span>
@@ -1215,7 +1809,18 @@
 						<div class="ms-cell" title="NYC Zoning: {dossier.zoning || '—'} · Building Class: {dossier.bldgClass || '—'}">
 							<span class="ms-k">Zoning &amp; Type</span>
 							<b class="ms-plain">{bldgClassPlain || zoningPlain}</b>
-							{#if dossier.zoning || dossier.bldgClass}
+							{#if dossier.historicDistrict || dossier.landmarkName}
+								<span class="ms-sub ms-flag">
+									{dossier.historicDistrict || dossier.landmarkName}
+								</span>
+							{:else if dossier.builtFar != null && dossier.maxAllowedFar != null && dossier.unusedFarRatio != null && dossier.unusedFarRatio >= 0.35 && dossier.maxAllowedFar - dossier.builtFar >= 1.5}
+								<span
+									class="ms-sub ms-air"
+									title="Floor Area Ratio: only {dossier.builtFar.toFixed(1)} of {dossier.maxAllowedFar.toFixed(1)} allowed FAR is built — significant unused air rights"
+								>
+									{Math.round(dossier.unusedFarRatio * 100)}% unused air rights ({dossier.builtFar.toFixed(1)}/{dossier.maxAllowedFar.toFixed(1)} FAR)
+								</span>
+							{:else if dossier.zoning || dossier.bldgClass}
 								<span class="ms-sub">{zoningPlain} ({[dossier.zoning, dossier.bldgClass].filter(Boolean).join(' · ')})</span>
 							{/if}
 						</div>
@@ -1224,21 +1829,128 @@
 					<div class="ext-links">
 						{#if dossier.lat && dossier.lng}
 							<a href={streetViewUrl(dossier.lat, dossier.lng)} target="_blank" rel="noopener noreferrer">
-								Interactive Street View ↗
+								Street View ↗
+							</a>
+							<a
+								href="https://1940s.nyc/map#17.5/{dossier.lat.toFixed(5)}/{dossier.lng.toFixed(5)}"
+								target="_blank"
+								rel="noopener noreferrer"
+								title="View 1940s NYC Dept. of Records archival tax photo for this lot"
+							>
+								1940s Tax Photo ↗
 							</a>
 						{/if}
-						<a href={cityRecordUrl} target="_blank" rel="noopener noreferrer">City Record ↗</a>
-						<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">NYC DOB Profile ↗</a>
+						<a
+							href="https://zola.planning.nyc.gov/l/lot/{dossier.bbl[0]}/{dossier.block}/{dossier.lot}"
+							target="_blank"
+							rel="noopener noreferrer"
+							title="NYC Dept. of City Planning Zoning & Land Use Map (ZoLa)"
+						>
+							NYC ZoLa ↗
+						</a>
+						<a
+							href="https://whoownswhat.justfix.org/en/bbl/{dossier.bbl}"
+							target="_blank"
+							rel="noopener noreferrer"
+							title="JustFix Who Owns What landlord & HPD history"
+						>
+							Who Owns What ↗
+						</a>
+						<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">DOB Profile ↗</a>
+						{#if dossier.councilDistrict}
+							<a
+								href="/district/{dossier.councilDistrict}"
+								title="Open NYC Council District {dossier.councilDistrict} storefront scorecard"
+							>
+								Council Dist. {dossier.councilDistrict} →
+							</a>
+						{/if}
+						<button
+							type="button"
+							class="tip-trigger"
+							onclick={() => {
+								tipOpen = !tipOpen;
+								tipResult = null;
+							}}
+						>
+							{tipOpen ? 'Close update' : 'Something changed?'}
+						</button>
 						<span class="ext-bbl" title="NYC Borough-Block-Lot tax parcel ID">BBL {dossier.bbl}</span>
 					</div>
+
+					{#if tipOpen}
+						<form class="tip-box" onsubmit={submitLocalTip}>
+							<div class="tip-head">
+								<span class="tip-kicker">Verified Street Update</span>
+								<span class="tip-sub">We cross-check every tip live against Google Places &amp; public web records before updating.</span>
+							</div>
+							<div class="tip-controls">
+								<select bind:value={tipClaim} aria-label="What changed">
+									<option value="reopened">Now open as a business</option>
+									<option value="closed">Closed / now empty</option>
+									<option value="demolished">Demolished / new construction</option>
+									<option value="redevelopment">Slated for redevelopment</option>
+									<option value="for_lease">Actively for lease</option>
+								</select>
+								{#if tipClaim === 'reopened' || tipClaim === 'closed'}
+									<input
+										type="text"
+										bind:value={tipBizName}
+										placeholder="Business name (e.g. Bar Lento)"
+										maxlength="80"
+									/>
+								{:else}
+									<input
+										type="text"
+										bind:value={tipNote}
+										placeholder="Optional detail (e.g. asking rent, demolition status)"
+										maxlength="180"
+									/>
+								{/if}
+								<button type="submit" class="tip-submit" disabled={tipSubmitting}>
+									{tipSubmitting ? 'Verifying…' : 'Verify & update'}
+								</button>
+							</div>
+							{#if tipResult}
+								<p class="tip-feedback" class:ok={tipResult.verified}>
+									{tipResult.verified ? '✓ ' : ''}{tipResult.message}
+								</p>
+							{/if}
+						</form>
+					{/if}
 				</div>
 
 				<div class="hero-media">
-					<BuildingHeroVisual {dossier} {visionAudit} {visionLoading} />
+					<BuildingHeroVisual
+						{dossier}
+						{visionAudit}
+						{visionLoading}
+						{liveReconciliation}
+						livePlaces={activeLivePlaces}
+					/>
 				</div>
 			</section>
 
-			<!-- 2. Visual 2019–2025 Storefront Occupancy & Trajectory Chart -->
+			<!-- 2. Visual 2019–2025 Storefront Occupancy (or calm Residential Context Strip when no retail on lot) -->
+			{#if isResidentialOnly}
+				<section class="res-strip surface" aria-label="Residential building context">
+					<div class="rs-left">
+						<span class="rs-tag">Residential Lot</span>
+						<span class="rs-copy">
+							No ground-floor commercial storefronts on this building.
+							{#if seg.total > 0}
+								Elsewhere on this block of {seg.streetName}:
+								<strong>{seg.total - seg.vacant} of {seg.total} storefronts open</strong>{#if seg.vacant > 0}{' '}({seg.vacant} empty){/if}.
+							{:else}
+								Quiet residential stretch of {seg.streetName}.
+							{/if}
+						</span>
+					</div>
+					<a href="/cluster/{cluster.id}/block/{seg.id}" class="rs-link">
+						Walk this block →
+					</a>
+				</section>
+			{:else}
 			<section class="timeline-card surface">
 				<div class="tl-head">
 					<div class="tl-title-wrap">
@@ -1509,36 +2221,41 @@
 					</div>
 				{/if}
 			</section>
+			{/if}
 
 			<!-- 3. Single Compact Tabbed Evidence Panel (replaces 4 giant scrolling lists) -->
 			<section class="evidence-card surface" bind:this={evidenceEl}>
 				<div class="ev-tabs" role="tablist" aria-label="Official NYC building records">
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === 'tenants'}
-						class="ev-tab"
-						class:active={activeTab === 'tenants'}
-						onclick={() => {
-							activeTab = 'tenants';
-							showAllRows = false;
-						}}
-					>
-						Businesses &amp; Licenses <em>{dossier.tenants.length}</em>
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === 'dof'}
-						class="ev-tab"
-						class:active={activeTab === 'dof'}
-						onclick={() => {
-							activeTab = 'dof';
-							showAllRows = false;
-						}}
-					>
-						Storefront History <em>{dossier.dofHistory.length}</em>
-					</button>
+					{#if !isResidentialOnly || dossier.tenants.length > 0}
+						<button
+							type="button"
+							role="tab"
+							aria-selected={activeTab === 'tenants'}
+							class="ev-tab"
+							class:active={activeTab === 'tenants'}
+							onclick={() => {
+								activeTab = 'tenants';
+								showAllRows = false;
+							}}
+						>
+							Businesses &amp; Licenses <em>{dossier.tenants.length}</em>
+						</button>
+					{/if}
+					{#if !isResidentialOnly || dossier.dofHistory.length > 0}
+						<button
+							type="button"
+							role="tab"
+							aria-selected={activeTab === 'dof'}
+							class="ev-tab"
+							class:active={activeTab === 'dof'}
+							onclick={() => {
+								activeTab = 'dof';
+								showAllRows = false;
+							}}
+						>
+							Storefront History <em>{dossier.dofHistory.length}</em>
+						</button>
+					{/if}
 					<button
 						type="button"
 						role="tab"
@@ -1565,6 +2282,21 @@
 					>
 						Renovation Permits <em>{dossier.permits.length}</em>
 					</button>
+					{#if activeAcrisItems.length > 0}
+						<button
+							type="button"
+							role="tab"
+							aria-selected={activeTab === 'acris'}
+							class="ev-tab"
+							class:active={activeTab === 'acris'}
+							onclick={() => {
+								activeTab = 'acris';
+								showAllRows = false;
+							}}
+						>
+							Deeds &amp; Mortgages <em>{activeAcrisItems.length}</em>
+						</button>
+					{/if}
 					<button
 						type="button"
 						role="tab"
@@ -1703,6 +2435,44 @@
 							{#if dossier.permits.length > 6}
 								<button type="button" class="more-btn" onclick={() => (showAllRows = !showAllRows)}>
 									{showAllRows ? 'Show fewer' : `Show all ${dossier.permits.length} permits`}
+								</button>
+							{/if}
+						{/if}
+					{:else if activeTab === 'acris'}
+						{@const acrisRows = activeAcrisItems}
+						{#if acrisRows.length === 0}
+							<p class="empty-msg">No recent recorded deeds, mortgages, or leases found in NYC ACRIS.</p>
+						{:else}
+							{@const rows = showAllRows ? acrisRows : acrisRows.slice(0, 6)}
+							<ul class="ev-list">
+								{#each rows as doc}
+									<li class="ev-row">
+										<div class="er-main">
+											<span class="er-date">{doc.date || '—'}</span>
+											<span class="er-agency" title="NYC ACRIS code: {doc.docType}">
+												{doc.label}
+											</span>
+											{#if doc.amount}
+												<span class="er-desc acris-amt">{moneyFmt(doc.amount)}</span>
+											{/if}
+										</div>
+										<div class="er-meta">
+											<a
+												href="https://a836-acris.nyc.gov/DS/DocumentSearch/DocumentImageView?doc_id={encodeURIComponent(doc.documentId)}"
+												target="_blank"
+												rel="noopener noreferrer"
+												class="acris-link"
+												title="Open official NYC ACRIS recorded document"
+											>
+												ACRIS ↗
+											</a>
+										</div>
+									</li>
+								{/each}
+							</ul>
+							{#if acrisRows.length > 6}
+								<button type="button" class="more-btn" onclick={() => (showAllRows = !showAllRows)}>
+									{showAllRows ? 'Show fewer' : `Show all ${acrisRows.length} filings`}
 								</button>
 							{/if}
 						{/if}
@@ -1884,6 +2654,229 @@
 		text-overflow: ellipsis;
 	}
 
+	.ms-sub.ms-flag {
+		color: #6b4e16;
+		font-weight: 500;
+	}
+
+	.ms-sub.ms-air {
+		color: #334155;
+		font-weight: 500;
+	}
+
+	.acris-amt {
+		font-family: var(--font-mono);
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.acris-link {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		color: var(--ink-soft);
+		text-decoration: none;
+		padding: 1px 6px;
+		border: 1px solid var(--rule);
+		border-radius: 4px;
+		background: var(--page);
+		transition: border-color 0.12s ease, color 0.12s ease;
+	}
+
+	.acris-link:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+	}
+
+	.res-strip {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		flex-wrap: wrap;
+		padding: 12px 16px;
+	}
+
+	.rs-left {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-wrap: wrap;
+		min-width: 0;
+	}
+
+	.rs-tag {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		padding: 2px 7px;
+		border-radius: 4px;
+		background: var(--page);
+		border: 1px solid var(--rule);
+		color: var(--ink-soft);
+		white-space: nowrap;
+	}
+
+	.rs-copy {
+		font-size: 12.5px;
+		color: var(--muted);
+		line-height: 1.45;
+	}
+
+	.rs-copy strong {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.rs-link {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: none;
+		white-space: nowrap;
+	}
+
+	.rs-link:hover {
+		color: var(--accent);
+	}
+
+	.status-pill.tone-listing {
+		background: #fffbeb;
+		color: #92400e;
+		border: 1px solid rgba(180, 83, 9, 0.28);
+		text-decoration: none;
+	}
+
+	a.status-pill.tone-listing:hover {
+		background: #fef3c7;
+		border-color: #b45309;
+	}
+
+	.status-pill.tone-offmarket {
+		background: #f4f4f2;
+		color: #57534e;
+		border: 1px solid var(--rule);
+	}
+
+	.xr-full-link {
+		display: inline-block;
+		margin-top: 4px;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: none;
+	}
+
+	.xr-full-link:hover {
+		color: var(--accent);
+	}
+
+	.tip-trigger {
+		border: 0;
+		background: transparent;
+		padding: 0;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink-soft);
+		cursor: pointer;
+		text-decoration: underline;
+		text-decoration-color: var(--line);
+		text-underline-offset: 2px;
+	}
+
+	.tip-trigger:hover {
+		color: var(--accent);
+		text-decoration-color: var(--accent);
+	}
+
+	.tip-box {
+		margin-top: 10px;
+		padding: 10px 12px;
+		border: 1px solid var(--rule);
+		border-left: 3px solid var(--ink);
+		border-radius: 6px;
+		background: var(--page);
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.tip-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 8px;
+	}
+
+	.tip-kicker {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--ink);
+	}
+
+	.tip-sub {
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.tip-controls {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.tip-controls select,
+	.tip-controls input {
+		font-family: var(--font-body);
+		font-size: 12px;
+		padding: 5px 8px;
+		border: 1px solid var(--line);
+		border-radius: 5px;
+		background: #ffffff;
+		color: var(--ink);
+	}
+
+	.tip-controls input {
+		flex: 1;
+		min-width: 170px;
+	}
+
+	.tip-submit {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 5px 11px;
+		border: 1px solid var(--ink);
+		border-radius: 5px;
+		background: var(--ink);
+		color: #ffffff;
+		cursor: pointer;
+	}
+
+	.tip-submit:disabled {
+		opacity: 0.55;
+		cursor: wait;
+	}
+
+	.tip-feedback {
+		margin: 0;
+		font-size: 11.5px;
+		color: var(--muted);
+	}
+
+	.tip-feedback.ok {
+		color: #0e7c4f;
+		font-weight: 500;
+	}
+
 	/* 1. Editorial 2-Column Hero */
 	.hero-split {
 		display: grid;
@@ -1948,6 +2941,26 @@
 	.status-pill.tone-open {
 		background: var(--green-bg);
 		color: var(--green);
+	}
+
+	.status-pill.tone-reopened {
+		background: var(--green-bg);
+		color: var(--green);
+		border: 1px solid rgba(22, 121, 75, 0.3);
+	}
+
+	.status-pill.tone-redev {
+		background: #eef3f8;
+		color: #354f69;
+		border: 1px solid #bfd0e0;
+	}
+
+	.status-pill.tone-baseline {
+		background: var(--quiet);
+		color: var(--muted);
+		font-weight: 500;
+		text-decoration: line-through;
+		text-decoration-color: rgba(107, 107, 102, 0.45);
 	}
 
 	.sub-meta {
@@ -2193,6 +3206,26 @@
 		border-left-color: #e62217;
 	}
 
+	.story-box.status-reopened {
+		border-left-color: var(--green);
+	}
+
+	.story-box.status-reopened .fn-kicker {
+		color: var(--green);
+	}
+
+	.story-box.status-redev {
+		border-left-color: #475f78;
+	}
+
+	.story-box.status-redev .fn-kicker {
+		color: #354f69;
+	}
+
+	.block-context-note.tone-slate .bc-dot {
+		background: #475f78;
+	}
+
 	.story-box.ai-loading {
 		border-left-color: var(--line);
 		min-height: 92px;
@@ -2255,6 +3288,29 @@
 		border-radius: 4px;
 		background: var(--quiet);
 		color: var(--ink);
+	}
+
+	.fn-verdict.verifying {
+		color: #0e7c4f;
+		background: #f0faf5;
+		border: 1px solid rgba(14, 124, 79, 0.25);
+	}
+
+	.stream-caret {
+		display: inline-block;
+		width: 6px;
+		height: 12px;
+		margin-left: 3px;
+		vertical-align: -1px;
+		background: var(--ink-muted);
+		border-radius: 1px;
+		animation: caretBlink 0.9s steps(2, start) infinite;
+	}
+
+	@keyframes caretBlink {
+		to {
+			opacity: 0;
+		}
 	}
 
 	.story-box p.fn-summary {
@@ -2399,15 +3455,24 @@
 	}
 
 	.dropped-alert {
-		display: flex;
-		align-items: baseline;
-		gap: 8px;
 		padding: 8px 12px;
 		background: var(--amber-bg);
 		border: 1px solid #f0cfa0;
 		border-radius: var(--radius-sm);
 		font-size: 12px;
 		color: #6b3f04;
+	}
+
+	.da-summary {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		cursor: pointer;
+		list-style: none;
+	}
+
+	.da-summary::-webkit-details-marker {
+		display: none;
 	}
 
 	.da-tag {
@@ -2417,6 +3482,62 @@
 		font-weight: 700;
 		letter-spacing: 0.05em;
 		color: var(--amber);
+	}
+
+	.da-text {
+		flex: 1;
+		min-width: 0;
+		line-height: 1.4;
+	}
+
+	.da-text strong {
+		font-weight: 600;
+		color: #4f2d02;
+	}
+
+	.da-why {
+		color: #7c5218;
+	}
+
+	.da-toggle {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		color: var(--amber);
+		white-space: nowrap;
+	}
+
+	.da-body {
+		margin-top: 8px;
+		padding-top: 8px;
+		border-top: 1px solid rgba(212, 160, 82, 0.38);
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+	}
+
+	.da-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+
+	.da-chip {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		padding: 1.5px 6px;
+		border-radius: 4px;
+		background: rgba(255, 255, 255, 0.72);
+		border: 1px solid #e6c186;
+		color: #5c3704;
+	}
+
+	.da-explainer {
+		margin: 0;
+		font-size: 11px;
+		line-height: 1.42;
+		color: #7c5218;
 	}
 
 	.mini-specs {

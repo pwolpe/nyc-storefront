@@ -11,6 +11,11 @@ on:
         required: false
         default: false
         type: boolean
+      send_digest_always:
+        description: 'Send daily email digest even if no new changes occurred'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -38,6 +43,7 @@ jobs:
       - name: Refresh post-DOF commercial filings index
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
         run: |
           if [ "${{ inputs.reclassify_all }}" = "true" ]; then
             node scripts/build-openings-index.mjs --reclassify-all
@@ -47,6 +53,19 @@ jobs:
 
       - name: Run guardrail tests
         run: npm test
+
+      - name: Send daily data-change email digest
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          DIGEST_EMAIL_TO: ${{ secrets.DIGEST_EMAIL_TO }}
+          DIGEST_EMAIL_FROM: ${{ secrets.DIGEST_EMAIL_FROM }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ "${{ inputs.send_digest_always }}" = "true" ]; then
+            node scripts/send-daily-digest.mjs --always
+          else
+            node scripts/send-daily-digest.mjs
+          fi
 
       - name: Commit and push if filings changed
         run: |

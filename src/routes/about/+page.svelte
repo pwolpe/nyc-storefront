@@ -141,30 +141,33 @@
 						<strong>Block-level architecture</strong>
 						<p>
 							Every street elevation is raycast live from NYC MapPLUTO parcel polygons, showing true
-							building widths, heights, corner wraps, and a playable 2019–{dofYear} Time Machine.
+							building widths, heights, corner wraps, historic districts, unused air rights (FAR),
+							and a playable 2019–{dofYear} Time Machine.
 						</p>
 					</div>
 					<div class="hood-card">
-						<strong>Cleaned city filings</strong>
+						<strong>Two-layer truth &amp; Live Pulse</strong>
 						<p>
-							In the raw DOF tax dataset, buildings that file both a February vacancy report and a
-							June annual return get counted twice (~1,700 duplicate vacancies/yr), and 2023+
-							business-type codes are scrambled. We strip out both quirks before building any cluster
-							or block view.
+							Annual DOF tax filings are cleaned of duplicate Feb/June reports (~1,700/yr) and
+							scrambled 2023+ codes, then layered with live Google Places checks, DOB demolition &amp;
+							buildout permits, and liquor filings so reopened or demolished sites stand out across
+							every building, block, cluster, and the citywide Live Pulse map.
 						</p>
 					</div>
 					<div class="hood-card">
-						<strong>Landlord X-Ray</strong>
+						<strong>Landlord X-Ray, Scorecards &amp; Finance</strong>
 						<p>
-							Cross-references shell LLCs through NYC HPD registrations to surface the real managing
-							entity and every other empty storefront in their portfolio.
+							Unmasks shell LLCs via NYC HPD and the NY State Dept. of State LLC registry, pairs them
+							with NYC ACRIS deeds, mortgages &amp; commercial leases, and publishes shareable
+							Landlord &amp; City Council District scorecards plus 1-click CSV corridor exports.
 						</p>
 					</div>
 					<div class="hood-card">
-						<strong>Vision &amp; live web checks</strong>
+						<strong>Live photos, asking rents &amp; verified tips</strong>
 						<p>
-							Building dossiers cross-check city tax filings against Google Street View imagery and
-							recent local retail news to catch buildouts, new leases, and reporting gaps.
+							Building pages fuse Street View vision checks, Google Places photos, commercial asking
+							rents, and 1940s tax-photo / ZoLa cross-links — plus a live-verified “Something
+							changed?” tip loop and daily citywide <a href="/pulse">Live Pulse</a> feed.
 						</p>
 					</div>
 				</div>
@@ -182,16 +185,35 @@
 					<dt>Quarterly Trends</dt>
 					<dd>NYC Comptroller / Live XYZ Storefront Vacancy Census (2023 Q3 – 2026 Q3)</dd>
 
-					<dt>Parcels &amp; Streets</dt>
-					<dd>NYC Planning MapPLUTO &amp; CSCL Street Centerlines</dd>
-
-					<dt>Ownership &amp; Tenants</dt>
-					<dd>NYC HPD Registrations, DOHMH, DCWP, Open Restaurants, DOB Permits, OATH, and 311</dd>
-
-					<dt>Post-{dofYear} Filings</dt>
+					<dt>Parcels, Zoning &amp; Landmarks</dt>
 					<dd>
-						NY State Liquor Authority pending licenses, NYC DOB NOW commercial permits &amp; signs,
-						DOHMH, and DCWP (refreshed daily)
+						NYC Planning MapPLUTO (lot footprints, built vs. allowed FAR air rights, LPC Historic
+						Districts &amp; Landmarks) and CSCL Street Centerlines
+					</dd>
+
+					<dt>Deeds, Mortgages &amp; Leases</dt>
+					<dd>
+						NYC Dept. of Finance ACRIS Real Property Master &amp; Legals (recorded sales,
+						refinancings, commercial leases, air-rights transfers, and zoning lot mergers)
+					</dd>
+
+					<dt>Ownership &amp; Shell LLCs</dt>
+					<dd>
+						NYC HPD Building Registrations &amp; Contacts (residential/mixed-use) and NY State Dept.
+						of State Active Corporations &amp; LLC Registry (pure-commercial properties)
+					</dd>
+
+					<dt>Tenants &amp; City Records</dt>
+					<dd>
+						NYC DOHMH Restaurant Inspections, DCWP Operating Businesses, Open Restaurants Archive
+						(2020–2023), OATH Historical Enforcement, DOB Permits, and 311 Service Requests
+					</dd>
+
+					<dt>Post-{dofYear} Live Signals</dt>
+					<dd>
+						NY State Liquor Authority active/pending licenses, NYC DOB NOW buildout, sign,
+						demolition (DM) &amp; new-building (NB) permits, Google Places live status &amp; photos,
+						Google Street View, and live local web reporting
 					</dd>
 				</dl>
 			</div>

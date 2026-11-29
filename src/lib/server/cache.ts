@@ -89,6 +89,12 @@ export class PersistentCache<T> {
 		this.schedulePersist();
 	}
 
+	delete(key: string): void {
+		if (this.map.delete(key)) {
+			this.schedulePersist();
+		}
+	}
+
 	private schedulePersist(): void {
 		if (!this.filePath || this.saveTimer) return;
 		this.saveTimer = setTimeout(() => {
