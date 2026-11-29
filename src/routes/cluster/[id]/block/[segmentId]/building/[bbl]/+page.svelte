@@ -923,7 +923,19 @@
 		if (!dossier) return null;
 		const latest = dossier.dofHistory[0];
 		if (!latest) return { tone: 'neutral', label: dossier.landUseLabel };
+		const sinceYr =
+			dossier.consecutiveVacantYears >= 2
+				? dossier.dofHistory[dossier.consecutiveVacantYears - 1]?.year ?? null
+				: null;
 		if (latest.vacant > 0 && latest.occupied === 0) {
+			if (dossier.consecutiveVacantYears >= 3) {
+				return {
+					tone: 'chronic',
+					label: sinceYr
+						? `Empty ${dossier.consecutiveVacantYears} yrs · since ${sinceYr}`
+						: `Empty ${dossier.consecutiveVacantYears} yrs`
+				};
+			}
 			return {
 				tone: 'vacant',
 				label:
@@ -933,7 +945,13 @@
 			};
 		}
 		if (latest.vacant > 0) {
-			return { tone: 'mixed', label: `${latest.vacant}/${latest.total} Vacant` };
+			return {
+				tone: dossier.consecutiveVacantYears >= 3 ? 'chronic' : 'mixed',
+				label:
+					dossier.consecutiveVacantYears >= 3
+						? `${latest.vacant}/${latest.total} Vacant · ${dossier.consecutiveVacantYears}y`
+						: `${latest.vacant}/${latest.total} Vacant`
+			};
 		}
 		return { tone: 'open', label: `${latest.occupied} Open` };
 	});
@@ -1918,7 +1936,7 @@
 						class:ai-upgraded={Boolean(aiFieldNote)}
 						class:status-reopened={liveReconciliation?.status === 'reopened'}
 						class:status-open={currentStatus?.tone === 'open' && !liveReconciliation}
-						class:status-vacant={(currentStatus?.tone === 'vacant' &&
+						class:status-vacant={((currentStatus?.tone === 'vacant' || currentStatus?.tone === 'chronic') &&
 							liveReconciliation?.status !== 'reopened' &&
 							liveReconciliation?.status !== 'demolished' &&
 							liveReconciliation?.status !== 'redevelopment') ||
@@ -3411,6 +3429,11 @@
 	.status-pill.tone-vacant {
 		background: var(--red-bg);
 		color: var(--red);
+	}
+
+	.status-pill.tone-chronic {
+		background: #6b0f1a;
+		color: #ffffff;
 	}
 
 	.status-pill.tone-mixed {

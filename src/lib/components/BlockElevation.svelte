@@ -573,8 +573,8 @@
 	const legendItems = $derived.by(() => {
 		const all = [...displaySideA, ...displaySideB];
 		const defs: Array<{ key: SpotlightKey; sw: string; label: string }> = [
-			{ key: 'vacant', sw: 'vacant', label: 'Vacant' },
 			{ key: 'chronic', sw: 'chronic', label: '3+ yr empty' },
+			{ key: 'vacant', sw: 'vacant', label: 'Vacant' },
 			{ key: 'reopened', sw: 'reopened', label: `Reopened since ${dofYear}` },
 			{ key: 'redev', sw: 'redev', label: 'Demo / Redev' },
 			{ key: 'filing', sw: 'filing', label: `Post-${dofYear} filing` },
@@ -804,8 +804,8 @@
 										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
 											{openingShortTag(lotOpening)}
 										</span>
-									{:else if isChronic && widthPct >= 3.8}
-										<span class="age-pill" title="Vacant {yrStreak} years">{yrStreak}y</span>
+									{:else if isChronic && widthPct >= 2.2}
+										<span class="age-pill" title="Empty {yrStreak} consecutive years">{yrStreak}y</span>
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
 									{#if lotOpening && widthPct >= 5.2}
@@ -948,8 +948,8 @@
 										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
 											{openingShortTag(lotOpening)}
 										</span>
-									{:else if isChronic && widthPct >= 3.8}
-										<span class="age-pill" title="Vacant {yrStreak} years">{yrStreak}y</span>
+									{:else if isChronic && widthPct >= 2.2}
+										<span class="age-pill" title="Empty {yrStreak} consecutive years">{yrStreak}y</span>
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
 									{#if lotOpening && widthPct >= 5.2}
@@ -1915,7 +1915,14 @@
 	}
 
 	.lot-bldg.chronic {
-		border-color: rgba(122, 17, 29, 0.55);
+		border-color: #7a111d;
+		background: repeating-linear-gradient(
+			-45deg,
+			#fdf2f2 0px,
+			#fdf2f2 6px,
+			#fae5e6 6px,
+			#fae5e6 12px
+		);
 	}
 
 	.lot-bldg.is-reopened {
