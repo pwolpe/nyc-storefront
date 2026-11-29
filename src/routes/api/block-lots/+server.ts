@@ -1,6 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
+import { lookupRentStabilization } from '$lib/server/rentStabIndex';
 import { lookupPrebakedTenants } from '$lib/server/tenantsIndex';
 import type { RequestHandler } from './$types';
 import type {
@@ -912,7 +913,13 @@ function buildBlockLotsFromPolygons(
 	const mergedB = mergeOrphans(sideB, orphanLotsB);
 	const blockBbls = new Set<string>();
 	for (const l of [...mergedA, ...mergedB]) {
-		if (/^[1-5]\d{9}$/.test(l.bbl)) blockBbls.add(l.bbl);
+		if (/^[1-5]\d{9}$/.test(l.bbl)) {
+			blockBbls.add(l.bbl);
+			const rs = lookupRentStabilization(l.bbl);
+			if (rs && rs.latestUnits > 0) {
+				l.rentStabUnits = rs.latestUnits;
+			}
+		}
 		for (const sf of l.storefronts) {
 			const sb = (sf.bbl || '').split('.')[0].trim();
 			if (/^[1-5]\d{9}$/.test(sb)) blockBbls.add(sb);
@@ -937,6 +944,7 @@ const plutoCache = new PersistentCache<BlockLotsResponse>(
 	1000 * 60 * 60 * 24 * 60 // SWR up to 60 days
 );
 const shardMemCache = new Map<string, ClusterShard>();
+const blockLotsInflight = new Map<string, Promise<BlockLotsResponse>>();
 
 async function loadFreshBlockLots(
 	clusterId: string,
@@ -1016,7 +1024,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		throw error(400, 'Invalid cluster or segment identifier');
 	}
 
-	const cacheKey = `v12:${clusterId}:${segmentId}`;
+	const cacheKey = `v13:${clusterId}:${segmentId}`;
 	const cached = plutoCache.getWithStatus(cacheKey);
 	if (cached && cached.data.plutoLoaded) {
 		if (cached.stale) {
@@ -1034,10 +1042,19 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		});
 	}
 
-	const payload = await loadFreshBlockLots(clusterId, segmentId, fetch);
-	if (payload.plutoLoaded) {
-		plutoCache.set(cacheKey, payload);
+	let inflight = blockLotsInflight.get(cacheKey);
+	if (!inflight) {
+		inflight = loadFreshBlockLots(clusterId, segmentId, fetch)
+			.then((p) => {
+				if (p.plutoLoaded) plutoCache.set(cacheKey, p);
+				return p;
+			})
+			.finally(() => {
+				blockLotsInflight.delete(cacheKey);
+			});
+		blockLotsInflight.set(cacheKey, inflight);
 	}
+	const payload = await inflight;
 
 	return json(payload, {
 		headers: {

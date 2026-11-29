@@ -542,7 +542,7 @@
 	const sideBLabel = $derived(segment.sideLabels[1] || (segment.isHoriz ? 'South' : 'East'));
 
 	// Interactive legend spotlight filter: click any legend pill to isolate matching buildings on the block
-	type SpotlightKey = 'vacant' | 'chronic' | 'reopened' | 'redev' | 'filing' | 'occupied' | 'mixed' | 'residential' | 'civic';
+	type SpotlightKey = 'vacant' | 'chronic' | 'reopened' | 'redev' | 'filing' | 'occupied' | 'mixed' | 'residential' | 'rentstab' | 'civic';
 	let spotlight = $state<SpotlightKey | null>(null);
 
 	$effect(() => {
@@ -566,6 +566,7 @@
 		if (key === 'occupied') return lot.kind === 'occupied';
 		if (key === 'mixed') return lot.kind === 'mixed';
 		if (key === 'residential') return lot.kind === 'residential';
+		if (key === 'rentstab') return (lot.rentStabUnits ?? 0) > 0;
 		if (key === 'civic') return lot.kind === 'civic' || lot.kind === 'park';
 		return true;
 	}
@@ -581,6 +582,7 @@
 			{ key: 'occupied', sw: 'occupied', label: 'Open' },
 			{ key: 'mixed', sw: 'mixed', label: 'Mixed' },
 			{ key: 'residential', sw: 'residential', label: 'Residential' },
+			{ key: 'rentstab', sw: 'rentstab', label: 'Rent-Stab' },
 			{ key: 'civic', sw: 'civic', label: 'Civic' }
 		];
 		return defs
@@ -701,6 +703,7 @@
 				<span class="rb-facts">
 					{activeLot.frontFt} ft · {activeLot.floors}F
 					{#if activeLot.unitsRes > 0}· {activeLot.unitsRes} res{/if}
+					{#if activeLot.rentStabUnits && activeLot.rentStabUnits > 0}· {activeLot.rentStabUnits} rent-stab{/if}
 					{#if activeLot.yearBuilt}· {activeLot.yearBuilt}{/if}
 					· {activeLot.landUseLabel}
 				</span>
@@ -1377,6 +1380,10 @@
 
 	.sw.occupied {
 		background: var(--green);
+	}
+
+	.sw.rentstab {
+		background: #52525b;
 	}
 
 	.sw.mixed {

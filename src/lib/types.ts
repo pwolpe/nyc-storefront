@@ -329,6 +329,7 @@ export interface BlockLot {
 	frontFt: number;
 	floors: number;
 	unitsRes: number;
+	rentStabUnits?: number | null;
 	yearBuilt: number | null;
 	bldgClass: string;
 	landUseLabel: string;

@@ -38,6 +38,7 @@ const residentialCache = new PersistentCache<ResidentialProfile>(
 	2500,
 	1000 * 60 * 60 * 24 * 30 // 30 days SWR
 );
+const residentialInflight = new Map<string, Promise<ResidentialProfile>>();
 
 function parseNum(v: unknown): number | null {
 	if (v === null || v === undefined || v === '') return null;
@@ -443,6 +444,34 @@ async function fetchFreshResidential(
 			$group: 'residential_commercial_ind'
 		}).toString();
 
+	// Overlap DOF Comparable Valuation (co-op/condo NOI) directly in Stage 1 to eliminate sequential latency
+	const dashedBbl = `${boroCode}-${blockPad5}-${lotPad4}`;
+	const hintCls = hintBldgClass.toUpperCase();
+	const likelyCoopHint = hintCls === 'C6' || hintCls === 'C8' || hintCls === 'D0' || hintCls === 'D4' || hintCls === 'R9';
+	const stage1CompPromise = likelyCoopHint
+		? fetchJsonSafe<Record<string, string>>(
+				'https://data.cityofnewyork.us/resource/myei-c3fa.json?' +
+					new URLSearchParams({
+						$where: `boro_block_lot='${dashedBbl}'`,
+						$order: 'report_year DESC',
+						$limit: '1'
+					}).toString(),
+				3800,
+				0
+			)
+		: likelyCondo
+			? fetchJsonSafe<Record<string, string>>(
+					'https://data.cityofnewyork.us/resource/9ck6-2jew.json?' +
+						new URLSearchParams({
+							$where: `boro_block_lot='${dashedBbl}'`,
+							$order: 'report_year DESC',
+							$limit: '1'
+						}).toString(),
+					3800,
+					0
+				)
+			: Promise.resolve<Record<string, string>[]>([]);
+
 	const [
 		assessRows,
 		hpdRows,
@@ -453,7 +482,8 @@ async function fetchFreshResidential(
 		abatementRows,
 		taxLienRows,
 		facadeRows,
-		evictionRows
+		evictionRows,
+		stage1CompRows
 	] = await Promise.all([
 		fetchJsonSafe<Record<string, string>>(assessUrl, 6000, 1),
 		fetchJsonSafe<{ class?: string; cnt?: string }>(hpdUrl, 4000, 0),
@@ -464,7 +494,8 @@ async function fetchFreshResidential(
 		fetchJsonSafe<Record<string, string>>(abatementUrl, 3500, 0),
 		fetchJsonSafe<Record<string, string>>(taxLienUrl, 3500, 0),
 		fetchJsonSafe<Record<string, string>>(facadeUrl, 3500, 0),
-		fetchJsonSafe<Record<string, string>>(evictionsUrl, 3500, 0)
+		fetchJsonSafe<Record<string, string>>(evictionsUrl, 3500, 0),
+		stage1CompPromise
 	]);
 
 	const energyGrade = parseEnergyRow(energyRows[0]);
@@ -523,8 +554,7 @@ async function fetchFreshResidential(
 		};
 	}
 
-	// Stage 2: Condo unit roster (STRICT match by condo_number — never pull unrelated condos on the same tax block!) + DOF Comparable Valuation
-	const dashedBbl = `${boroCode}-${blockPad5}-${lotPad4}`;
+	// Stage 2: Condo unit roster (STRICT match by condo_number) + fallback comparable if ownership differed from hint
 	const stage2Tasks: Promise<Record<string, string>[]>[] = [];
 
 	const shouldFetchCondoUnits = ownershipKind === 'condo' && Boolean(condoNumber && condoNumber !== '0');
@@ -544,7 +574,12 @@ async function fetchFreshResidential(
 		stage2Tasks.push(Promise.resolve([]));
 	}
 
-	if (ownershipKind === 'coop') {
+	const alreadyFetchedComp =
+		(ownershipKind === 'coop' && likelyCoopHint) ||
+		(ownershipKind === 'condo' && !likelyCoopHint && likelyCondo);
+	if (alreadyFetchedComp) {
+		stage2Tasks.push(Promise.resolve(stage1CompRows));
+	} else if (ownershipKind === 'coop') {
 		const coopCompUrl =
 			'https://data.cityofnewyork.us/resource/myei-c3fa.json?' +
 			new URLSearchParams({
@@ -918,14 +953,25 @@ export const GET: RequestHandler = async ({ url }) => {
 		});
 	}
 
-	const profile = await fetchFreshResidential(rawBbl, hintBldgClass, hintUnitsRes, hintStories);
-	const isTransientEmptyCondo = profile.ownershipKind === 'condo' && profile.units.length === 0;
-	if (
-		!isTransientEmptyCondo &&
-		(profile.units.length > 0 || profile.sales.length > 0 || profile.dofMarketValue !== null)
-	) {
-		residentialCache.set(cacheKey, profile);
+	let inflight = residentialInflight.get(cacheKey);
+	if (!inflight) {
+		inflight = fetchFreshResidential(rawBbl, hintBldgClass, hintUnitsRes, hintStories)
+			.then((profile) => {
+				const isTransientEmptyCondo = profile.ownershipKind === 'condo' && profile.units.length === 0;
+				if (
+					!isTransientEmptyCondo &&
+					(profile.units.length > 0 || profile.sales.length > 0 || profile.dofMarketValue !== null)
+				) {
+					residentialCache.set(cacheKey, profile);
+				}
+				return profile;
+			})
+			.finally(() => {
+				residentialInflight.delete(cacheKey);
+			});
+		residentialInflight.set(cacheKey, inflight);
 	}
+	const profile = await inflight;
 
 	return json(profile, {
 		headers: {

@@ -138,6 +138,7 @@ const dossierCache = new PersistentCache<BuildingDossier>(
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
 );
+const dossierInflight = new Map<string, Promise<BuildingDossier>>();
 
 export const GET: RequestHandler = async ({ url, platform }) => {
 	const rawBbl = (url.searchParams.get('bbl') || '').split('.')[0].trim();
@@ -180,10 +181,21 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 		});
 	}
 
-	const dossier = await fetchFreshDossier(rawBbl, aliasBbls, apiKey);
-	if (dossier && (dossier.dofHistory.length > 0 || dossier.yearBuilt !== null)) {
-		dossierCache.set(cacheKey, dossier);
+	let inflight = dossierInflight.get(cacheKey);
+	if (!inflight) {
+		inflight = fetchFreshDossier(rawBbl, aliasBbls, apiKey)
+			.then((d) => {
+				if (d && (d.dofHistory.length > 0 || d.yearBuilt !== null)) {
+					dossierCache.set(cacheKey, d);
+				}
+				return d;
+			})
+			.finally(() => {
+				dossierInflight.delete(cacheKey);
+			});
+		dossierInflight.set(cacheKey, inflight);
 	}
+	const dossier = await inflight;
 
 	return json(dossier, {
 		headers: {
