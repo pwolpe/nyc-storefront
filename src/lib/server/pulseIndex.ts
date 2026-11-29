@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ClusterShard } from '$lib/types';
+import { sanitizePulseAddress } from '$lib/buildingSignals';
 import { getOpeningsIndex } from './openingsIndex';
 import { getAllLiveReconciliations } from './liveLedger';
 
@@ -88,7 +89,7 @@ export function getBblLocationMap(): Map<string, BblLocation> {
 								sid,
 								lat: sf.lat,
 								lng: sf.lng,
-								address: sf.address || '',
+								address: sanitizePulseAddress(sf.address, det.streetName),
 								vacant: Boolean(sf.vacant)
 							});
 						}
@@ -265,11 +266,16 @@ export function buildLivePulsePayload(): LivePulseResponse {
 		});
 	};
 
+	// Skip upper-floor corporate HQs mistakenly flagged as ground-floor retail reopenings
+	const NON_RETAIL_CORP_HQ_RE =
+		/^(blackstone|kkr|apollo global|carlyle group|citadel|goldman sachs|morgan stanley|jpmorgan|blackrock|bridgewater|two sigma|point72|millennium management|kirkland\s*&\s*ellis|skadden|wachtell|cravath|sullivan\s*&\s*cromwell|mckinsey|bain\s*&\s*company|boston consulting|deloitte|pwc|ey\b|kpmg)$/i;
+
 	// 1. Live verified reconciliations take top precedence (reopened, demolished, redevelopment)
 	for (const [bbl, rec] of Object.entries(live)) {
 		const loc = locMap.get(bbl);
 		if (!loc) continue;
 		if (rec.status === 'reopened') {
+			if (NON_RETAIL_CORP_HQ_RE.test((rec.businessName || '').trim())) continue;
 			const ratingBit = rec.rating ? ` · ${rec.rating.toFixed(1)}★` : '';
 			addSignal(
 				bbl,

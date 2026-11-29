@@ -21,6 +21,18 @@
 
 	const cluster = $derived(data.shard.cluster);
 	const seg = $derived(data.segment);
+	const displayBetween = $derived.by(() => {
+		const pts = seg.line;
+		if (seg.isHoriz && pts && pts.length >= 2 && seg.endA && seg.endB) {
+			const isEastToWest = pts[0][0] > pts[pts.length - 1][0];
+			const leftEnd = isEastToWest ? seg.endB : seg.endA;
+			const rightEnd = isEastToWest ? seg.endA : seg.endB;
+			if (leftEnd && rightEnd && leftEnd !== rightEnd) {
+				return `${leftEnd} – ${rightEnd}`;
+			}
+		}
+		return seg.between;
+	});
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
 	const dofYear = $derived(
 		data.clustersData.meta.latestDofYear ??
@@ -367,7 +379,7 @@
 				<div class="hero-title-row">
 					<h1>
 						{seg.streetName}
-						<span class="between-sub">{seg.between}</span>
+						<span class="between-sub">{displayBetween}</span>
 					</h1>
 					<span class="rate-pill {rateTone(seg.rate)}">
 						{pct(seg.rate, 1)} · {seg.vacant}/{seg.total} vacant

@@ -35,7 +35,7 @@
 		{ key: 'Brooklyn', label: 'Brooklyn', color: '#d97706', width: 1.6 },
 		{ key: 'Queens', label: 'Queens', color: '#2563eb', width: 1.6 },
 		{ key: 'Bronx', label: 'Bronx', color: '#0e6e48', width: 1.5 },
-		{ key: 'Staten Island', label: 'Staten Island', color: '#7c3aed', width: 1.5 }
+		{ key: 'Staten Island', label: 'S.I.', color: '#7c3aed', width: 1.5 }
 	] as const;
 
 	let visibleSeries = $state<Record<string, boolean>>({
@@ -481,6 +481,7 @@
 								type="button"
 								class="series-pill"
 								class:on={visibleSeries[s.key]}
+								title={s.key}
 								onclick={() => toggleSeries(s.key)}
 							>
 								<i style="background:{s.color}"></i>

@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
+import { detectActiveSidewalkShed } from '$lib/buildingSignals';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import type { RequestHandler } from './$types';
@@ -162,7 +163,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v11:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v12:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -237,8 +238,8 @@ async function fetchFreshDossier(
 			: `bbl='${rawBbl}' AND created_date >= '2023-01-01'`;
 	const c311Url = `https://data.cityofnewyork.us/resource/erm2-nwe9.json?$select=${encodeURIComponent('created_date,incident_address,complaint_type,descriptor,status')}&$where=${encodeURIComponent(c311Where)}&$order=created_date%20DESC&$limit=20`;
 
-	// 5. NYC DOB NOW + Legacy DOB Permits
-	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('issued_date,job_type,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in ('${lotNum}','${lotPad4}','${lotPad5}')`)}&$order=issued_date%20DESC&$limit=14`;
+	// 5. NYC DOB NOW + Legacy DOB Permits (includes expired_date for 0-extra-call active Sidewalk Shed detection)
+	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('issued_date,expired_date,job_type,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in ('${lotNum}','${lotPad4}','${lotPad5}')`)}&$order=issued_date%20DESC&$limit=20`;
 
 	const dobLegacyUrl = `https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=${encodeURIComponent('issuance_date,job_type,work_type,permit_status,permit_subtype,owner_s_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block='${blockPad5}' AND lot='${lotPad5}'`)}&$order=issuance_date%20DESC&$limit=12`;
 
@@ -786,6 +787,7 @@ async function fetchFreshDossier(
 	const permits = [...permitsNow, ...permitsLegacy]
 		.sort((a, b) => b.date.localeCompare(a.date))
 		.slice(0, 16);
+	const activeSidewalkShed = detectActiveSidewalkShed(dobNowRows);
 
 	const parseNum = (v: string | undefined): number | null => {
 		const n = parseFloat(v || '');
@@ -916,7 +918,8 @@ async function fetchFreshDossier(
 		consecutiveVacantYears,
 		oathCases,
 		complaints311,
-		permits
+		permits,
+		activeSidewalkShed
 	};
 
 	return dossier;

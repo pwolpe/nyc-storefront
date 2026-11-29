@@ -6,6 +6,7 @@
 	import type { VerifiedChangeEvent } from '$lib/server/changeLog';
 	import { numFmt, pct } from '$lib/format';
 	import { downloadCsv } from '$lib/csvExport';
+	import { warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
@@ -160,10 +161,12 @@
 						<strong class="reopened">{numFmt(pulse.totals.reopened)}</strong>
 						<span>Confirmed reopened</span>
 					</div>
-					<div class="kpi">
-						<strong class="redev">{numFmt(pulse.totals.redev)}</strong>
-						<span>Demo / redevelopment</span>
-					</div>
+					{#if pulse.totals.redev > 0}
+						<div class="kpi">
+							<strong class="redev">{numFmt(pulse.totals.redev)}</strong>
+							<span>Demo / redevelopment</span>
+						</div>
+					{/if}
 					<div class="kpi">
 						<strong class="filing">{numFmt(pulse.totals.filings)}</strong>
 						<span>Opening &amp; buildout filings</span>
@@ -203,7 +206,7 @@
 						{#each [
 							['all', 'All'],
 							['reopened', 'Reopened'],
-							['redev', 'Demo / Redev'],
+							...((pulse?.totals.redev ?? 0) > 0 ? [['redev', 'Demo / Redev']] : []),
 							['opening', 'Openings & Liquor'],
 							['buildout', 'Buildout Permits']
 						] as [k, lbl]}
@@ -229,7 +232,7 @@
 						<input
 							type="search"
 							bind:value={search}
-							placeholder="Filter by business, street, or cluster…"
+							placeholder="Search business, street, or area…"
 						/>
 					</div>
 				</div>
@@ -252,7 +255,14 @@
 												: 'Buildout'}
 								</span>
 								<div class="sr-main">
-									<a href="/cluster/{s.cid}/block/{s.sid}/building/{s.bbl}" class="sr-title">
+									<a
+										href="/cluster/{s.cid}/block/{s.sid}/building/{s.bbl}"
+										class="sr-title"
+										onmouseenter={() => {
+											warmBuilding(s.bbl);
+											warmResidential(s.bbl);
+										}}
+									>
 										{s.label}
 									</a>
 									<span class="sr-meta">
@@ -263,7 +273,14 @@
 									{/if}
 								</div>
 								<div class="sr-links">
-									<a href="/cluster/{s.cid}/block/{s.sid}/building/{s.bbl}" class="sr-btn">
+									<a
+										href="/cluster/{s.cid}/block/{s.sid}/building/{s.bbl}"
+										class="sr-btn"
+										onmouseenter={() => {
+											warmBuilding(s.bbl);
+											warmResidential(s.bbl);
+										}}
+									>
 										Building →
 									</a>
 									<a href="/cluster/{s.cid}/block/{s.sid}" class="sr-btn subtle">Block</a>
@@ -285,7 +302,11 @@
 				<div class="corr-list">
 					{#each topCorridors as item (item.cid)}
 						{#if item.cluster}
-							<a href="/cluster/{item.cid}" class="corr-row">
+							<a
+								href="/cluster/{item.cid}"
+								class="corr-row"
+								onmouseenter={() => warmClusterShard(item.cid)}
+							>
 								<div class="cr-copy">
 									<strong>{item.cluster.name}</strong>
 									<span>
@@ -544,7 +565,7 @@
 	}
 
 	.filter-right input {
-		min-width: 210px;
+		min-width: 248px;
 	}
 
 	.site-list {

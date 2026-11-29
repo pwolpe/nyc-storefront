@@ -3,6 +3,7 @@ import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
+import { parseBedbugRow, parseEnergyRow } from '$lib/buildingSignals';
 import {
 	buildStackingPlan,
 	classifyUnitCategory,
@@ -360,12 +361,37 @@ async function fetchFreshResidential(
 			$limit: '180'
 		}).toString();
 
-	const [assessRows, hpdRows, annualRows, rollingRows] = await Promise.all([
+	// NYC LL84 / LL33 Building Energy & Water Performance (25k+ sq ft buildings)
+	const energyUrl =
+		'https://data.cityofnewyork.us/resource/5zyy-y8am.json?' +
+		new URLSearchParams({
+			$select: 'report_year,energy_star_score,total_location_based_ghg,site_eui_kbtu_ft',
+			$where: `nyc_borough_block_and_lot='${rawBbl}'`,
+			$order: 'report_year DESC',
+			$limit: '1'
+		}).toString();
+
+	// NYC HPD Annual Bedbug Reporting (updated through 2026)
+	const bedbugUrl =
+		'https://data.cityofnewyork.us/resource/wz6d-d3jb.json?' +
+		new URLSearchParams({
+			$select: 'filing_date,infested_dwelling_unit_count,eradicated_unit_count,of_dwelling_units',
+			$where: `bbl='${rawBbl}'`,
+			$order: 'filing_date DESC',
+			$limit: '1'
+		}).toString();
+
+	const [assessRows, hpdRows, annualRows, rollingRows, energyRows, bedbugRows] = await Promise.all([
 		fetchJsonSafe<Record<string, string>>(assessUrl, 6000, 1),
 		fetchJsonSafe<{ class?: string; cnt?: string }>(hpdUrl, 4000, 0),
 		fetchJsonSafe<Record<string, string>>(annualSalesUrl, 6500, 1),
-		fetchJsonSafe<Record<string, string>>(rollingSalesUrl, 6500, 1)
+		fetchJsonSafe<Record<string, string>>(rollingSalesUrl, 6500, 1),
+		fetchJsonSafe<Record<string, string>>(energyUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(bedbugUrl, 3500, 0)
 	]);
+
+	const energyGrade = parseEnergyRow(energyRows[0]);
+	const bedbugReport = parseBedbugRow(bedbugRows[0]);
 
 	const bldgRow = assessRows[0] || {};
 	const assessYear = (bldgRow.year || '2027').trim();
@@ -772,7 +798,9 @@ async function fetchFreshResidential(
 		hpdViolations,
 		dofComparable,
 		rentStabilization,
-		blockComps
+		blockComps,
+		energyGrade,
+		bedbugReport
 	};
 }
 
@@ -786,7 +814,7 @@ export const GET: RequestHandler = async ({ url }) => {
 	const hintUnitsRes = parseInt(url.searchParams.get('unitsRes') || '0', 10) || 0;
 	const hintStories = parseInt(url.searchParams.get('stories') || '0', 10) || null;
 
-	const cacheKey = `v7:${rawBbl}:${hintBldgClass || 'x'}`;
+	const cacheKey = `v8:${rawBbl}:${hintBldgClass || 'x'}`;
 	const cached = residentialCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {

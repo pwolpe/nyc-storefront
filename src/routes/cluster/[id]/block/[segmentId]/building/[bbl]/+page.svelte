@@ -1546,6 +1546,24 @@
 		const prevRate = prev.vacant / Math.max(1, prev.total);
 		const firstRate = first.vacant / Math.max(1, first.total);
 
+		if (liveReconciliation?.status === 'reopened' && latest.vacant > 0) {
+			return {
+				tone: 'better' as const,
+				badge: '● Reopened',
+				detail: `${liveReconciliation.businessName} confirmed open now (was ${latest.vacant}/${latest.total} empty in DOF ${latest.year})`
+			};
+		}
+		if (
+			(liveReconciliation?.status === 'demolished' || liveReconciliation?.status === 'redevelopment') &&
+			latest.vacant > 0
+		) {
+			return {
+				tone: 'steady' as const,
+				badge: liveReconciliation.status === 'demolished' ? 'Demolished' : 'Redevelopment',
+				detail: `Was ${latest.vacant}/${latest.total} flagged empty in DOF ${latest.year} — now cleared/redeveloping`
+			};
+		}
+
 		const recentPrior = chrono.filter((y) => y.year < latest.year && y.year >= latest.year - 3);
 		let recentPeak: BuildingDofYear | null = null;
 		for (const y of recentPrior) {
@@ -1784,6 +1802,15 @@
 								</span>
 							{/if}
 						{/if}
+						{#if dossier.activeSidewalkShed}
+							{@const shed = dossier.activeSidewalkShed}
+							<span
+								class="status-pill tone-shed"
+								title="Active NYC DOB Sidewalk Shed permit issued {formatMonthYear(shed.issuedDate)}, expires {formatMonthYear(shed.expiredDate)}"
+							>
+								Sidewalk shed · since {formatMonthYear(shed.issuedDate)}
+							</span>
+						{/if}
 					</div>
 
 					<div class="sub-meta">
@@ -1889,6 +1916,12 @@
 						class="story-box"
 						class:ai-upgraded={Boolean(aiFieldNote)}
 						class:status-reopened={liveReconciliation?.status === 'reopened'}
+						class:status-open={currentStatus?.tone === 'open' && !liveReconciliation}
+						class:status-vacant={(currentStatus?.tone === 'vacant' &&
+							liveReconciliation?.status !== 'reopened' &&
+							liveReconciliation?.status !== 'demolished' &&
+							liveReconciliation?.status !== 'redevelopment') ||
+							liveReconciliation?.status === 'closed'}
 						class:status-redev={liveReconciliation?.status === 'demolished' || liveReconciliation?.status === 'redevelopment'}
 						class:ai-loading={aiFieldLoading && aiConfigured && !aiFieldNote}
 					>
@@ -2001,7 +2034,7 @@
 					<div class="mini-specs">
 						<div class="ms-cell">
 							<span class="ms-k">Built / Height</span>
-							<b>{dossier.yearBuilt || '—'} · {dossier.floors ? `${dossier.floors} floors` : '—'}</b>
+							<b>{dossier.yearBuilt || '—'} · {dossier.floors ? `${dossier.floors} ${dossier.floors === 1 ? 'floor' : 'floors'}` : '—'}</b>
 						</div>
 						<div class="ms-cell">
 							<span class="ms-k">{isResidentialOnly ? 'Building Area' : 'Retail Space'}</span>
@@ -3639,15 +3672,31 @@
 	}
 
 	.story-box.ai-upgraded {
+		border-left-color: var(--ink);
+	}
+
+	.story-box.status-vacant {
 		border-left-color: #e62217;
 	}
 
+	.story-box.status-open,
 	.story-box.status-reopened {
 		border-left-color: var(--green);
 	}
 
+	.story-box.status-open .fn-kicker,
 	.story-box.status-reopened .fn-kicker {
 		color: var(--green);
+	}
+
+	.story-box.status-vacant .fn-kicker {
+		color: #c81e14;
+	}
+
+	.status-pill.tone-shed {
+		background: #f5f5f4;
+		color: #44403c;
+		border: 1px solid #d6d3d1;
 	}
 
 	.story-box.status-redev {

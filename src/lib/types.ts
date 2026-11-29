@@ -400,6 +400,13 @@ export interface LandlordXrayResponse {
 	totalStorefronts: number;
 	vacantStorefronts: number;
 	buildings: LandlordPortfolioBuilding[];
+	otherBuildings?: Array<{
+		bbl: string;
+		address: string;
+		borough: string;
+		href: string | null;
+		isCurrent: boolean;
+	}>;
 }
 
 export interface StreetViewAuditResult {
@@ -551,6 +558,7 @@ export interface BuildingDossier {
 	oathCases: BuildingOathItem[];
 	complaints311: Building311Item[];
 	permits: BuildingPermitItem[];
+	activeSidewalkShed?: import('./buildingSignals').ActiveSidewalkShed | null;
 	acris?: BuildingAcrisItem[];
 	lastSale?: { date: string; amount: number } | null;
 	latestMortgage?: { date: string; amount: number; label: string } | null;
@@ -688,4 +696,6 @@ export interface ResidentialProfile {
 	dofComparable: DofComparableValuation | null;
 	rentStabilization: RentStabilizationInfo | null;
 	blockComps: NearbyBuildingComp[];
+	energyGrade?: import('./buildingSignals').BuildingEnergyGrade | null;
+	bedbugReport?: import('./buildingSignals').BuildingBedbugReport | null;
 }

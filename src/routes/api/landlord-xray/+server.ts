@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
 import { PersistentCache } from '$lib/server/cache';
+import { getBblLocationMap } from '$lib/server/pulseIndex';
 import type { RequestHandler } from './$types';
 import type {
 	ClustersFile,
@@ -31,7 +32,7 @@ const GENERIC_OWNERS = new Set([
 	'PARKS AND RECREATION'
 ]);
 
-const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v2', 1000 * 60 * 60 * 48, 1200);
+const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v3', 1000 * 60 * 60 * 48, 1200);
 
 const GENERIC_DOS_AGENT_RE =
 	/\b(C\s*T\s+CORPORATION|CORPORATION\s+SERVICE|CSC\b|REGISTERED\s+AGENTS?|LEGALZOOM|INCFILE|NORTHWEST\s+REGISTERED|COGENCY|UNITED\s+CORPORATE|NATIONAL\s+REGISTERED|CAPITOL\s+SERVICES|HARVARD\s+BUSINESS|PARACORP|INCORP\s+SERVICES|ZENBUSINESS|SECRETARY\s+OF\s+STATE)\b/i;
@@ -644,19 +645,41 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		return b.total - a.total;
 	});
 
-	const topBuildings = scored.slice(0, 10);
+	const topBuildings = scored.slice(0, 15);
+	const scoredBbls = new Set(scored.map((b) => b.bbl));
+	const locMap = getBblLocationMap();
 	const buildings: LandlordPortfolioBuilding[] = await Promise.all(
-		topBuildings.map(async (b) => ({
-			bbl: b.bbl,
-			address: b.address,
-			borough: b.borough,
-			vacant: b.vacant,
-			total: b.total,
-			vacantYears: b.vacantYears,
-			href: b.isCurrent ? null : await resolveBuildingHref(b.bbl, b.lat, b.lng, fetch),
-			isCurrent: b.isCurrent
-		}))
+		topBuildings.map(async (b) => {
+			const loc = locMap.get(b.bbl);
+			const fastHref = loc ? `/cluster/${loc.cid}/block/${loc.sid}/building/${b.bbl}` : null;
+			return {
+				bbl: b.bbl,
+				address: b.address,
+				borough: b.borough,
+				vacant: b.vacant,
+				total: b.total,
+				vacantYears: b.vacantYears,
+				href: b.isCurrent ? null : fastHref ?? (await resolveBuildingHref(b.bbl, b.lat, b.lng, fetch)),
+				isCurrent: b.isCurrent
+			};
+		})
 	);
+
+	// Also surface linked residential / non-DOF-storefront NYC buildings so portfolios aren't hidden!
+	const otherBuildings = [...portfolioMap.values()]
+		.filter((m) => !scoredBbls.has(m.bbl))
+		.sort((a, b) => (a.bbl === rawBbl ? -1 : b.bbl === rawBbl ? 1 : a.address.localeCompare(b.address)))
+		.slice(0, 40)
+		.map((m) => {
+			const loc = locMap.get(m.bbl);
+			return {
+				bbl: m.bbl,
+				address: m.address,
+				borough: m.borough,
+				href: loc ? `/cluster/${loc.cid}/block/${loc.sid}/building/${m.bbl}` : null,
+				isCurrent: m.bbl === rawBbl
+			};
+		});
 
 	const responseData: LandlordXrayResponse = {
 		bbl: rawBbl,
@@ -668,7 +691,8 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		commercialBuildings: scored.length,
 		totalStorefronts,
 		vacantStorefronts,
-		buildings
+		buildings,
+		otherBuildings
 	};
 
 	xrayCache.set(rawBbl, responseData);

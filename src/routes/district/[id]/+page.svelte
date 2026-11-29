@@ -6,6 +6,7 @@
 	import type { DistrictScorecardResponse } from '../../api/district/[id]/+server';
 	import { numFmt, pct, ptsDiff } from '$lib/format';
 	import { downloadCsv } from '$lib/csvExport';
+	import { warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 
@@ -122,10 +123,17 @@
 						<strong class="ok">{numFmt(scorecard.reopenedCount + scorecard.filingCount)}</strong>
 						<span>Reopened ({scorecard.reopenedCount}) &amp; filings ({scorecard.filingCount})</span>
 					</div>
-					<div class="kpi">
-						<strong>{numFmt(scorecard.redevCount)}</strong>
-						<span>Demo / redevelopment sites</span>
-					</div>
+					{#if scorecard.redevCount > 0}
+						<div class="kpi">
+							<strong>{numFmt(scorecard.redevCount)}</strong>
+							<span>Demo / redevelopment sites</span>
+						</div>
+					{:else}
+						<div class="kpi">
+							<strong>{numFmt(scorecard.clusterIds.length)}</strong>
+							<span>Commercial clusters in district</span>
+						</div>
+					{/if}
 				</div>
 			{/if}
 		</header>
@@ -136,7 +144,14 @@
 					<span class="kicker">Notable Storefronts &amp; Activity ({scorecard.notableSites.length})</span>
 					<div class="rows">
 						{#each scorecard.notableSites as s (s.bbl)}
-							<a href={s.href} class="row">
+							<a
+								href={s.href}
+								class="row"
+								onmouseenter={() => {
+									warmBuilding(s.bbl);
+									warmResidential(s.bbl);
+								}}
+							>
 								<span class="badge st-{s.status}">{s.status}</span>
 								<div class="r-copy">
 									<strong>{s.address}</strong>
@@ -176,7 +191,11 @@
 								{#each scorecard.clusterIds as item (item.id)}
 									{@const c = clusterById.get(item.id)}
 									{#if c}
-										<a href="/cluster/{item.id}" class="row">
+										<a
+											href="/cluster/{item.id}"
+											class="row"
+											onmouseenter={() => warmClusterShard(item.id)}
+										>
 											<div class="r-copy">
 												<strong>{c.name}</strong>
 												<span>{c.borough} · {pct(c.vacancy_rate, 1)} empty</span>

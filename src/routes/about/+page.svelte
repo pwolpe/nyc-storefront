@@ -207,12 +207,14 @@
 						refinancings, commercial leases, air-rights transfers, and zoning lot mergers)
 					</dd>
 
-					<dt>Condo, Co-op &amp; Unit Sales</dt>
+					<dt>Condo, Co-op &amp; Building Health</dt>
 					<dd>
 						NYC DOF FY2027 Property Valuation &amp; Assessment Roll (unit square footage, common
 						interest %, tax class, owners), DOF Annualized &amp; Rolling Sales (through 2026) with
 						same-block comps, DOF Co-op/Condo Comparable NOI valuations, DOF Rent Stabilization
-						counts (2018–2024 via NYCDB / JustFix), and HPD Open Housing Maintenance Violations
+						counts (2018–2024 via NYCDB / JustFix), NYC Local Law 84 / 33 Building Energy Grades &amp;
+						GHG emissions, NYC HPD Open Housing Violations &amp; Annual Bedbug Reports (through 2026),
+						and active DOB Sidewalk Shed permits
 					</dd>
 
 					<dt>Ownership &amp; Shell LLCs</dt>

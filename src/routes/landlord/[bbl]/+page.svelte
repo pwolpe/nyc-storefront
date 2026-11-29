@@ -4,7 +4,7 @@
 	import type { PageData } from './$types';
 	import type { LandlordXrayResponse } from '$lib/types';
 	import { numFmt, pct } from '$lib/format';
-	import { xrayClientCache } from '$lib/clientCache';
+	import { xrayClientCache, warmBuilding, warmResidential } from '$lib/clientCache';
 	import { downloadCsv } from '$lib/csvExport';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
@@ -43,26 +43,43 @@
 		return onlyVacant ? list.filter((b) => b.vacant > 0) : list;
 	});
 
+	const otherBuildings = $derived(xray?.otherBuildings ?? []);
+
 	const vacRate = $derived(
 		xray && xray.totalStorefronts > 0 ? xray.vacantStorefronts / xray.totalStorefronts : 0
 	);
 
 	function exportLandlordCsv() {
 		if (!xray) return;
-		downloadCsv(
-			`landlord-portfolio-${bbl}.csv`,
-			['Entity', 'Address', 'Borough', 'BBL', 'Vacant Storefronts', 'Total Storefronts', 'Consecutive Vacant Yrs', 'URL'],
-			visibleBuildings.map((b) => [
-				xray!.entityName,
-				b.address,
-				b.borough,
-				b.bbl,
-				b.vacant,
-				b.total,
-				b.vacantYears,
-				b.href ? `https://nycstorefront.com${b.href}` : ''
-			])
-		);
+		if (visibleBuildings.length > 0) {
+			downloadCsv(
+				`landlord-portfolio-${bbl}.csv`,
+				['Entity', 'Address', 'Borough', 'BBL', 'Vacant Storefronts', 'Total Storefronts', 'Consecutive Vacant Yrs', 'URL'],
+				visibleBuildings.map((b) => [
+					xray!.entityName,
+					b.address,
+					b.borough,
+					b.bbl,
+					b.vacant,
+					b.total,
+					b.vacantYears,
+					b.href ? `https://nycstorefront.com${b.href}` : ''
+				])
+			);
+		} else if (otherBuildings.length > 0) {
+			downloadCsv(
+				`landlord-portfolio-${bbl}.csv`,
+				['Entity', 'Address', 'Borough', 'BBL', 'Type', 'URL'],
+				otherBuildings.map((b) => [
+					xray!.entityName,
+					b.address,
+					b.borough,
+					b.bbl,
+					'Residential / Non-DOF Retail',
+					b.href ? `https://nycstorefront.com${b.href}` : ''
+				])
+			);
+		}
 	}
 </script>
 
@@ -127,42 +144,107 @@
 				</div>
 			</header>
 
-			<section class="card surface">
-				<div class="list-head">
-					<span class="kicker">Commercial Portfolio ({visibleBuildings.length})</span>
-					<label class="toggle">
-						<input type="checkbox" bind:checked={onlyVacant} />
-						<span>Only show buildings with empty storefronts</span>
-					</label>
-				</div>
+			{#if visibleBuildings.length > 0 || otherBuildings.length === 0}
+				<section class="card surface">
+					<div class="list-head">
+						<span class="kicker">Commercial Portfolio ({visibleBuildings.length})</span>
+						{#if (xray.buildings?.length ?? 0) > 0}
+							<label class="toggle">
+								<input type="checkbox" bind:checked={onlyVacant} />
+								<span>Only show buildings with empty storefronts</span>
+							</label>
+						{/if}
+					</div>
 
-				{#if visibleBuildings.length === 0}
-					<p class="sub">No matching commercial storefront buildings in this portfolio.</p>
-				{:else}
+					{#if visibleBuildings.length === 0}
+						<p class="sub">No matching commercial storefront buildings in this portfolio.</p>
+					{:else}
+						<div class="rows">
+							{#each visibleBuildings as b (b.bbl)}
+								<div class="row">
+									<div class="r-main">
+										{#if b.href}
+											<a
+												href={b.href}
+												class="r-title"
+												onmouseenter={() => {
+													warmBuilding(b.bbl);
+													warmResidential(b.bbl);
+												}}
+											>
+												{b.address}
+											</a>
+										{:else}
+											<strong class="r-title">{b.address}</strong>
+										{/if}
+										<span class="r-sub">{b.borough} · BBL {b.bbl}</span>
+									</div>
+									<div class="r-stat">
+										<span class="pill" class:vac={b.vacant > 0}>
+											{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
+										</span>
+										{#if b.vacantYears >= 2}
+											<span class="yrs">Empty {b.vacantYears} yrs</span>
+										{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</section>
+			{/if}
+
+			{#if otherBuildings.length > 0}
+				<section class="card surface">
+					<div class="list-head">
+						<span class="kicker">
+							{visibleBuildings.length > 0
+								? `Other Linked NYC Buildings (${otherBuildings.length})`
+								: `Linked NYC Buildings (${otherBuildings.length} of ${xray.totalBuildings})`}
+						</span>
+						<span class="sub">HPD-registered residential &amp; non-DOF retail properties</span>
+					</div>
 					<div class="rows">
-						{#each visibleBuildings as b (b.bbl)}
+						{#each otherBuildings as b (b.bbl)}
 							<div class="row">
 								<div class="r-main">
 									{#if b.href}
-										<a href={b.href} class="r-title">{b.address}</a>
+										<a
+											href={b.href}
+											class="r-title"
+											onmouseenter={() => {
+												warmBuilding(b.bbl);
+												warmResidential(b.bbl);
+											}}
+										>
+											{b.address}{b.isCurrent ? ' (this building)' : ''}
+										</a>
 									{:else}
-										<strong class="r-title">{b.address}</strong>
+										<strong class="r-title">{b.address}{b.isCurrent ? ' (this building)' : ''}</strong>
 									{/if}
 									<span class="r-sub">{b.borough} · BBL {b.bbl}</span>
 								</div>
 								<div class="r-stat">
-									<span class="pill" class:vac={b.vacant > 0}>
-										{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
-									</span>
-									{#if b.vacantYears >= 2}
-										<span class="yrs">Empty {b.vacantYears} yrs</span>
+									{#if b.href}
+										<a
+											href={b.href}
+											class="pill"
+											onmouseenter={() => {
+												warmBuilding(b.bbl);
+												warmResidential(b.bbl);
+											}}
+										>
+											Inspect →
+										</a>
+									{:else}
+										<span class="pill muted">Residential</span>
 									{/if}
 								</div>
 							</div>
 						{/each}
 					</div>
-				{/if}
-			</section>
+				</section>
+			{/if}
 		{/if}
 	</main>
 </div>
@@ -332,6 +414,13 @@
 		border-radius: 4px;
 		background: #ecfdf5;
 		color: #0e7c4f;
+		text-decoration: none;
+	}
+
+	.pill.muted {
+		background: var(--page);
+		color: var(--muted);
+		border: 1px solid var(--rule);
 	}
 
 	.pill.vac {

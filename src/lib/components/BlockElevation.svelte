@@ -654,6 +654,7 @@
 					· {activeLot.landUseLabel}
 				</span>
 			</div>
+			<span class="rb-cta" aria-hidden="true">Inspect →</span>
 		{:else}
 			<span class="rb-idle">Hover any building below to inspect its tenants, width, and storefronts</span>
 		{/if}
@@ -1438,6 +1439,15 @@
 		color: var(--muted);
 	}
 
+	.rb-cta {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		color: var(--muted);
+		white-space: nowrap;
+	}
+
 	/* Whisper-quiet 4-way spatial wrapper around the street elevation */
 	.spatial-wrap {
 		display: flex;
@@ -1499,20 +1509,23 @@
 		position: relative;
 		width: 28px;
 		height: 44px;
-		border-radius: 5px;
+		border-radius: 6px;
+		border: 1px solid var(--rule);
+		background: var(--panel);
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		text-decoration: none;
 		font-family: var(--font-mono);
-		font-size: 14px;
+		font-size: 13px;
 		font-weight: 600;
-		color: var(--muted-light);
-		transition: color 0.12s ease, background 0.12s ease;
+		color: var(--muted);
+		transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
 	}
 
 	.side-arrow:hover {
 		color: var(--accent);
+		border-color: var(--line);
 		background: var(--quiet);
 	}
 

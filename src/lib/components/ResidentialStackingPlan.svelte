@@ -362,6 +362,29 @@
 							</span>
 						{/if}
 					{/if}
+					{#if profile.energyGrade?.grade}
+						{@const eg = profile.energyGrade}
+						<span
+							class="res-badge"
+							class:good={eg.grade === 'A' || eg.grade === 'B'}
+							class:mild={eg.grade === 'C'}
+							class:warn={eg.grade === 'D'}
+							title="NYC Local Law 33/84 Energy Grade ({eg.reportYear || 'latest'} filing){eg.ghgTons ? ` · ${eg.ghgTons.toLocaleString()} metric tons CO2e/yr` : ''}{eg.siteEui ? ` · ${eg.siteEui} kBtu/ft²` : ''}"
+						>
+							Energy Grade {eg.grade}{#if eg.score} · {eg.score}/100{/if}
+						</span>
+					{/if}
+					{#if profile.bedbugReport}
+						{@const bb = profile.bedbugReport}
+						<span
+							class="res-badge"
+							class:good={bb.infestedUnits === 0}
+							class:warn={bb.infestedUnits > 0}
+							title="NYC HPD Annual Bedbug Filing ({formatShortDate(bb.filingDate)}){bb.totalUnits ? ` · ${bb.totalUnits} dwelling units` : ''}{bb.infestedUnits > 0 && bb.eradicatedUnits > 0 ? ` · ${bb.eradicatedUnits} eradicated` : ''}"
+						>
+							Bedbugs: {bb.infestedUnits === 0 ? '0 reported' : `${bb.infestedUnits} ${bb.infestedUnits === 1 ? 'unit' : 'units'}`} · {bb.filingDate.slice(0, 4)}
+						</span>
+					{/if}
 				</div>
 			</div>
 

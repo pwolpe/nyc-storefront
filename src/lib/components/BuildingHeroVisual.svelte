@@ -454,7 +454,9 @@
 				{/if}
 			</div>
 		{/if}
-		{#if visionLoading && !visionAudit}
+		{#if timelineDelta?.tone === 'reopened'}
+			<!-- Verified live via Google Places: skip noisy AI camera guess which can misread neighboring awnings -->
+		{:else if visionLoading && !visionAudit}
 			<div class="hv-audit loading" aria-live="polite">
 				<div class="va-head">
 					<span class="va-kicker muted">

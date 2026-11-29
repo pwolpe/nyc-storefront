@@ -41,10 +41,10 @@ const BORO_NAMES: Record<string, string> = {
 };
 
 const districtCache = new PersistentCache<DistrictScorecardResponse>(
-	'council-district-v1',
-	1000 * 60 * 60 * 24, // 24h fresh
+	'council-district-v3',
+	1000 * 60 * 15, // 15m fresh so live reopenings reflect fast
 	60,
-	1000 * 60 * 60 * 24 * 14 // 14d SWR
+	1000 * 60 * 60 * 24 * 7 // 7d SWR
 );
 
 function titleCase(s: string): string {
@@ -63,7 +63,7 @@ async function buildDistrictScorecard(district: number): Promise<DistrictScoreca
 		'https://data.cityofnewyork.us/resource/64uk-42ks.json?' +
 		new URLSearchParams({
 			$select: 'bbl,address,ownername,retailarea',
-			$where: `council='${district}' AND retailarea > 0`,
+			$where: `council='${district}' AND (retailarea > 0 OR comarea > 0)`,
 			$limit: '5000'
 		}).toString();
 
