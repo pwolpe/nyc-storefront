@@ -430,6 +430,15 @@
 		height: 280px;
 	}
 
+	@media (max-width: 640px) {
+		.hv-frame {
+			height: 220px;
+		}
+		.hero-visual.has-audit .hv-frame {
+			height: 210px;
+		}
+	}
+
 	.hv-controls {
 		position: absolute;
 		top: 10px;

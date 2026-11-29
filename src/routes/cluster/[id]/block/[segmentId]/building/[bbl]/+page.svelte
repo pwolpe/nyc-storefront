@@ -1690,7 +1690,7 @@
 
 			<!-- 1. Editorial 2-Column Hero: Building Story + Live Street View / Parcel / Aerial Visual -->
 			<section class="hero-split">
-				<div class="hero-copy">
+				<div class="hero-header">
 					<div class="title-row">
 						<h1>{displayTitle}</h1>
 						{#if liveReconciliation?.status === 'reopened'}
@@ -1870,7 +1870,9 @@
 							{/if}
 						</div>
 					{/if}
+				</div>
 
+				<div class="hero-details">
 					<!-- Unified Current Status & Field Note Card (merges Post-DOF Filing + AI Field Note into one calm briefing) -->
 					<div
 						class="story-box"
@@ -3182,14 +3184,32 @@
 	.hero-split {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) 480px;
-		gap: 20px;
+		grid-template-rows: auto 1fr;
+		grid-template-areas:
+			'head media'
+			'details media';
+		gap: 10px 20px;
 		align-items: start;
 	}
 
-	.hero-copy {
+	.hero-header {
+		grid-area: head;
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
+		min-width: 0;
+	}
+
+	.hero-details {
+		grid-area: details;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		min-width: 0;
+	}
+
+	.hero-media {
+		grid-area: media;
 		min-width: 0;
 	}
 
@@ -5346,7 +5366,15 @@
 	}
 
 	@media (max-width: 960px) {
-		.hero-split,
+		.hero-split {
+			grid-template-columns: 1fr;
+			grid-template-rows: auto;
+			grid-template-areas:
+				'head'
+				'media'
+				'details';
+			gap: 12px;
+		}
 		.loading-hero {
 			grid-template-columns: 1fr;
 		}
