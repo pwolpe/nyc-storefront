@@ -464,7 +464,7 @@
 
 	function bldgHeight(floors: number): number {
 		const f = Math.max(1, Math.min(50, floors || 3));
-		return Math.round(40 + Math.sqrt(f) * 9.8);
+		return Math.round(38 + Math.sqrt(f) * 9.2);
 	}
 
 	function shortLabel(lot: BlockLot): string {
@@ -1086,10 +1086,10 @@
 	.elevation-card {
 		width: 100%;
 		min-width: 0;
-		padding: 12px 16px 14px;
+		padding: 10px 16px 12px;
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
+		gap: 8px;
 	}
 
 	.time-machine {
@@ -1725,7 +1725,7 @@
 	.lots-track {
 		position: relative;
 		width: 100%;
-		height: 118px;
+		height: 106px;
 	}
 
 	.empty-side-note {

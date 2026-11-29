@@ -175,6 +175,7 @@
 		const rentStabCount = lots.filter((l) => (l.rentStabUnits ?? 0) > 0).length;
 		const reopenedList: string[] = [];
 		const filingList: string[] = [];
+		const chronicList: string[] = [];
 		const notableLots: string[] = [];
 		let chronicCount = 0;
 
@@ -183,7 +184,15 @@
 				.map((b) => b.split('.')[0].trim())
 				.filter(Boolean);
 			const tInfo = bbls.map((b) => tenantsByBbl[b]).find(Boolean);
-			if (l.vacantCount > 0 && (tInfo?.vacantYears ?? 0) >= 3) chronicCount++;
+			if (l.vacantCount > 0 && (tInfo?.vacantYears ?? 0) >= 3) {
+				chronicCount++;
+				if (chronicList.length < 3) {
+					const tenantName = tInfo?.tenants?.[0]?.name;
+					chronicList.push(
+						`${l.address}${tenantName ? ` (${tenantName})` : ''} empty ${tInfo!.vacantYears} yrs`
+					);
+				}
+			}
 			const rec = bbls.map((b) => liveByBbl[b]).find(Boolean);
 			const sig = bbls.map((b) => openingsByBbl[b]).find(Boolean);
 			if (rec?.status === 'reopened' && reopenedList.length < 4) {
@@ -220,6 +229,7 @@
 				lotCount: lots.length,
 				rentStabCount,
 				chronicCount,
+				chronicList,
 				reopenedList,
 				filingList,
 				notableLots
@@ -590,6 +600,19 @@
 			</div>
 		</header>
 
+		{#if blockNote || blockNoteStreaming}
+			<aside class="block-note" aria-label="Block summary">
+				<span class="bn-kicker">✦ Block Note</span>
+				{#if blockNote}
+					<p class="bn-text">
+						{blockNote}{#if blockNoteStreaming}<span class="bn-caret" aria-hidden="true"></span>{/if}
+					</p>
+				{:else}
+					<p class="bn-text bn-loading">Reading block filings &amp; storefronts…</p>
+				{/if}
+			</aside>
+		{/if}
+
 		<!-- Pure Zero-Scroll Two-Sided Street Elevation -->
 		<BlockElevation
 			segment={seg}
@@ -605,15 +628,6 @@
 			loading={loadingLots}
 			clusterId={cluster.id}
 		/>
-
-		{#if blockNote}
-			<aside class="block-note surface" aria-label="Block summary">
-				<span class="bn-kicker">✦ Block Note</span>
-				<p class="bn-text">
-					{blockNote}{#if blockNoteStreaming}<span class="bn-caret" aria-hidden="true"></span>{/if}
-				</p>
-			</aside>
-		{/if}
 	</main>
 </div>
 
@@ -633,25 +647,25 @@
 		width: 100%;
 		max-width: 1240px;
 		min-width: 0;
-		padding-top: 14px;
-		padding-bottom: 18px;
+		padding-top: 10px;
+		padding-bottom: 16px;
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
+		gap: 9px;
 	}
 
 	.block-note {
 		display: flex;
 		align-items: baseline;
-		gap: 12px;
-		padding: 10px 14px;
-		border-left: 3px solid var(--ink);
+		gap: 10px;
+		padding: 3px 0 3px 11px;
+		border-left: 2px solid var(--ink);
 	}
 
 	.bn-kicker {
 		flex: none;
 		font-family: var(--font-mono);
-		font-size: 10px;
+		font-size: 9.5px;
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
@@ -661,8 +675,14 @@
 	.bn-text {
 		margin: 0;
 		font-size: 12.5px;
-		line-height: 1.48;
+		line-height: 1.44;
 		color: var(--ink-soft);
+	}
+
+	.bn-loading {
+		color: var(--muted-light);
+		font-family: var(--font-mono);
+		font-size: 11px;
 	}
 
 	.bn-caret {

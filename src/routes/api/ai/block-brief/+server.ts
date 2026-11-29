@@ -26,6 +26,7 @@ interface BlockBriefBody {
 	lotCount?: number;
 	rentStabCount?: number;
 	chronicCount?: number;
+	chronicList?: string[];
 	reopenedList?: string[];
 	filingList?: string[];
 	notableLots?: string[];
@@ -60,7 +61,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		return json({ error: 'Missing block identifier' }, { status: 400 });
 	}
 
-	const cacheKey = `${cid}:${sid}:${body.reopenedList?.length ?? 0}:${body.chronicCount ?? 0}:${body.rentStabCount ?? 0}`;
+	const cacheKey = `${cid}:${sid}:${body.reopenedList?.length ?? 0}:${body.chronicCount ?? 0}:${body.chronicList?.length ?? 0}:${body.rentStabCount ?? 0}`;
 	const cached = blockBriefCache.get(cacheKey);
 	if (cached) {
 		return json({ configured: true, summary: cached.summary, cached: true });
@@ -86,7 +87,8 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		`STOREFRONTS (DOF 2025): ${vacCount} of ${totCount} vacant (${vacPct} vacancy${leasedNote})${deltaStr ? `, ${deltaStr}` : ''}.`
 	];
 	if ((body.chronicCount ?? 0) > 0) {
-		lines.push(`LONG-TERM EMPTY (3+ YRS): ${body.chronicCount} storefronts.`);
+		const details = body.chronicList && body.chronicList.length > 0 ? `: ${body.chronicList.slice(0, 3).join('; ')}` : '';
+		lines.push(`LONG-TERM EMPTY (3+ YRS): ${body.chronicCount} storefront${body.chronicCount === 1 ? '' : 's'}${details}.`);
 	}
 	if (body.reopenedList && body.reopenedList.length > 0) {
 		lines.push(`CONFIRMED REOPENED SINCE DOF 2025: ${body.reopenedList.slice(0, 4).join('; ')}.`);
