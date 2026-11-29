@@ -2158,7 +2158,7 @@
 
 				<div
 					class="occ-chart"
-					style="grid-template-columns: repeat({timelineYears.length}, minmax(0, 1fr))"
+					style="--occ-cols: {timelineYears.length}"
 					role="group"
 					aria-label="Interactive yearly storefront occupancy chart from 2019 to {timelineEndYear}"
 					onmouseleave={() => (hoveredYear = null)}
@@ -4049,7 +4049,7 @@
 
 	.occ-chart {
 		display: grid;
-		grid-template-columns: repeat(7, minmax(0, 1fr));
+		grid-template-columns: repeat(var(--occ-cols, 7), minmax(0, 1fr));
 		gap: 8px;
 		padding: 10px 10px 8px;
 		background: var(--page);
@@ -5380,10 +5380,39 @@
 		}
 		.occ-chart {
 			grid-template-columns: repeat(4, minmax(0, 1fr));
+			gap: 6px;
 		}
 		.ev-row {
 			flex-direction: column;
 			gap: 3px;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.mini-specs {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 10px 14px;
+		}
+		.occ-ratio {
+			font-size: 9.5px;
+			max-width: 100%;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		.ev-tabs {
+			flex-wrap: nowrap;
+			overflow-x: auto;
+			-webkit-overflow-scrolling: touch;
+			scrollbar-width: none;
+		}
+		.ev-tabs::-webkit-scrollbar {
+			display: none;
+		}
+		.ev-tab {
+			flex: none;
+			white-space: nowrap;
+			padding: 8px 10px 9px;
+			font-size: 12px;
 		}
 	}
 </style>

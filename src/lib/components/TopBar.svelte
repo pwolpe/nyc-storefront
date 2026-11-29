@@ -1694,4 +1694,11 @@
 			width: auto;
 		}
 	}
+
+	@media (max-width: 640px) {
+		.crumbs .sep,
+		.crumbs .crumb:not(.root) {
+			display: none;
+		}
+	}
 </style>
