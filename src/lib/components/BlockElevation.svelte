@@ -540,27 +540,78 @@
 	const rightCompass = $derived(segment.isHoriz ? 'E' : 'N');
 	const sideALabel = $derived(segment.sideLabels[0] || (segment.isHoriz ? 'North' : 'West'));
 	const sideBLabel = $derived(segment.sideLabels[1] || (segment.isHoriz ? 'South' : 'East'));
+
+	// Interactive legend spotlight filter: click any legend pill to isolate matching buildings on the block
+	type SpotlightKey = 'vacant' | 'chronic' | 'reopened' | 'redev' | 'filing' | 'occupied' | 'mixed' | 'residential' | 'civic';
+	let spotlight = $state<SpotlightKey | null>(null);
+
+	$effect(() => {
+		const _sid = segment.id;
+		void _sid;
+		spotlight = null;
+	});
+
+	function lotMatchesSpotlight(lot: BlockLot, key: SpotlightKey): boolean {
+		const lotOpening = getLotOpening(lot);
+		const isReopened = lotOpening?.kind === 'reopened';
+		const isRedev = isRedevOpening(lotOpening);
+		const lotCtx = getLotContext(lot);
+		const yrStreak = selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears;
+		const isChronic = lot.vacantCount > 0 && yrStreak >= 3;
+		if (key === 'reopened') return isReopened;
+		if (key === 'redev') return isRedev;
+		if (key === 'filing') return Boolean(lotOpening && !isReopened && !isRedev);
+		if (key === 'chronic') return isChronic && !isReopened && !isRedev;
+		if (key === 'vacant') return lot.kind === 'vacant' || lot.vacantCount > 0;
+		if (key === 'occupied') return lot.kind === 'occupied';
+		if (key === 'mixed') return lot.kind === 'mixed';
+		if (key === 'residential') return lot.kind === 'residential';
+		if (key === 'civic') return lot.kind === 'civic' || lot.kind === 'park';
+		return true;
+	}
+
+	const legendItems = $derived.by(() => {
+		const all = [...displaySideA, ...displaySideB];
+		const defs: Array<{ key: SpotlightKey; sw: string; label: string }> = [
+			{ key: 'vacant', sw: 'vacant', label: 'Vacant' },
+			{ key: 'chronic', sw: 'chronic', label: '3+ yr empty' },
+			{ key: 'reopened', sw: 'reopened', label: `Reopened since ${dofYear}` },
+			{ key: 'redev', sw: 'redev', label: 'Demo / Redev' },
+			{ key: 'filing', sw: 'filing', label: `Post-${dofYear} filing` },
+			{ key: 'occupied', sw: 'occupied', label: 'Open' },
+			{ key: 'mixed', sw: 'mixed', label: 'Mixed' },
+			{ key: 'residential', sw: 'residential', label: 'Residential' },
+			{ key: 'civic', sw: 'civic', label: 'Civic' }
+		];
+		return defs
+			.map((d) => ({ ...d, count: all.filter((l) => lotMatchesSpotlight(l, d.key)).length }))
+			.filter((d) => d.count > 0);
+	});
 </script>
 
 <section class="elevation-card surface">
-	<!-- Compact Top Meta + Legend Row -->
+	<!-- Compact Top Meta + Interactive Spotlight Legend Row -->
 	<div class="elev-meta-bar">
-		<div class="elev-legend">
-			<span class="leg"><i class="sw vacant"></i>Vacant</span>
-			<span class="leg"><i class="sw chronic"></i>3+ yr empty</span>
-			{#if hasAnyReopened}
-				<span class="leg"><i class="sw reopened"></i>Reopened since {dofYear}</span>
+		<div class="elev-legend" role="group" aria-label="Spotlight buildings by status">
+			{#each legendItems as item (item.key)}
+				<button
+					type="button"
+					class="leg leg-btn"
+					class:active={spotlight === item.key}
+					class:dimmed={spotlight !== null && spotlight !== item.key}
+					onclick={() => (spotlight = spotlight === item.key ? null : item.key)}
+					title="Click to spotlight {item.label.toLowerCase()} buildings on this block"
+				>
+					<i class="sw {item.sw}"></i>
+					<span>{item.label}</span>
+					<em class="leg-cnt">{item.count}</em>
+				</button>
+			{/each}
+			{#if spotlight}
+				<button type="button" class="leg-clear" onclick={() => (spotlight = null)}>
+					Show all ×
+				</button>
 			{/if}
-			{#if hasAnyRedev}
-				<span class="leg"><i class="sw redev"></i>Demo / Redev</span>
-			{/if}
-			{#if hasAnyFiling}
-				<span class="leg"><i class="sw filing"></i>Post-{dofYear} filing</span>
-			{/if}
-			<span class="leg"><i class="sw occupied"></i>Open</span>
-			<span class="leg"><i class="sw mixed"></i>Mixed</span>
-			<span class="leg"><i class="sw residential"></i>Residential</span>
-			<span class="leg"><i class="sw civic"></i>Civic</span>
 		</div>
 		<div class="pluto-status">
 			{#if loading}
@@ -730,6 +781,8 @@
 								class:is-redev={isRedev}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
+								class:spot-dim={spotlight !== null && !lotMatchesSpotlight(lot, spotlight)}
+								class:spot-hit={spotlight !== null && lotMatchesSpotlight(lot, spotlight)}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
 								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic && !isReopened && !isRedev ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
@@ -857,6 +910,8 @@
 								class:is-redev={isRedev}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
+								class:spot-dim={spotlight !== null && !lotMatchesSpotlight(lot, spotlight)}
+								class:spot-hit={spotlight !== null && lotMatchesSpotlight(lot, spotlight)}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
 								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic && !isReopened && !isRedev ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
@@ -1210,6 +1265,69 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
+	}
+
+	.leg-btn {
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--muted);
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		padding: 2px 6px;
+		border-radius: 4px;
+		cursor: pointer;
+		transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+	}
+
+	.leg-btn:hover {
+		background: var(--quiet);
+		color: var(--ink);
+	}
+
+	.leg-btn.active {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #ffffff;
+	}
+
+	.leg-btn.active .leg-cnt {
+		color: rgba(255, 255, 255, 0.72);
+	}
+
+	.leg-btn.dimmed {
+		opacity: 0.45;
+	}
+
+	.leg-cnt {
+		font-style: normal;
+		font-size: 9.5px;
+		color: var(--muted-light);
+	}
+
+	.leg-clear {
+		border: 1px solid var(--rule);
+		background: var(--panel);
+		color: var(--ink-soft);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		padding: 2px 7px;
+		border-radius: 4px;
+		cursor: pointer;
+	}
+
+	.leg-clear:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+	}
+
+	.lot-bldg.spot-dim {
+		opacity: 0.2;
+		filter: saturate(0.25);
+	}
+
+	.lot-bldg.spot-hit {
+		box-shadow: 0 0 0 1.5px rgba(17, 17, 17, 0.32);
+		z-index: 3;
 	}
 
 	.sw {

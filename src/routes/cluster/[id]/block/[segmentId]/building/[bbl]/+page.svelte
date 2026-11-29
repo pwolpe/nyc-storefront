@@ -279,7 +279,7 @@
 
 	$effect(() => {
 		const d = dossier;
-		if (!d || !hasResidentialComponent) {
+		if (!d) {
 			residentialProfile = null;
 			residentialLoading = false;
 			return;
@@ -295,7 +295,7 @@
 
 		let cancelled = false;
 		residentialProfile = null;
-		residentialLoading = true;
+		residentialLoading = hasResidentialComponent;
 		const params = new URLSearchParams({ bbl: d.bbl });
 		if (d.bldgClass) params.set('bldgClass', d.bldgClass);
 		if (d.unitsRes > 0) params.set('unitsRes', String(d.unitsRes));
@@ -2552,8 +2552,8 @@
 			</section>
 			{/if}
 
-			<!-- 2b. Residential Condo / Co-op Stacking Plan, Unit Roll, Sales & Tax Intelligence -->
-			{#if hasResidentialComponent}
+			<!-- 2b. Condo / Co-op Stacking Plan, Commercial Compliance, Energy, LL11 & Unit Intelligence -->
+			{#if residentialProfile || (hasResidentialComponent && residentialLoading)}
 				<ResidentialStackingPlan
 					profile={residentialProfile}
 					loading={residentialLoading}

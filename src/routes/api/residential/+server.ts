@@ -136,6 +136,14 @@ function classifyOwnership(
 			label: cls.startsWith('D') ? 'Elevator Rental Building' : 'Walk-Up Rental Building'
 		};
 	}
+	if (cls.startsWith('O')) return { kind: 'other', label: 'Office Building' };
+	if (cls.startsWith('K')) return { kind: 'other', label: 'Commercial Retail Building' };
+	if (cls.startsWith('L')) return { kind: 'other', label: 'Commercial Loft Building' };
+	if (cls.startsWith('H')) return { kind: 'other', label: 'Hotel' };
+	if (cls.startsWith('E') || cls.startsWith('F') || cls.startsWith('G')) {
+		return { kind: 'other', label: 'Industrial / Commercial Building' };
+	}
+	if (unitsRes === 0) return { kind: 'other', label: 'Commercial Property' };
 	return { kind: 'other', label: 'Residential Building' };
 }
 
@@ -826,7 +834,9 @@ async function fetchFreshResidential(
 				? coopApts
 				: hintUnitsRes > 0
 					? hintUnitsRes
-					: assessUnits;
+					: ownershipKind === 'other'
+						? 0
+						: assessUnits;
 	const totalUnits =
 		ownershipKind === 'condo' && units.length > 0
 			? units.length
@@ -891,7 +901,7 @@ export const GET: RequestHandler = async ({ url }) => {
 	const hintUnitsRes = parseInt(url.searchParams.get('unitsRes') || '0', 10) || 0;
 	const hintStories = parseInt(url.searchParams.get('stories') || '0', 10) || null;
 
-	const cacheKey = `v11:${rawBbl}:${hintBldgClass || 'x'}`;
+	const cacheKey = `v13:${rawBbl}:${hintBldgClass || 'x'}`;
 	const cached = residentialCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {

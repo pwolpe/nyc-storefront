@@ -322,8 +322,8 @@
 			<div class="skel-pill"></div>
 		</div>
 	</section>
-{:else if profile && (profile.units.length > 0 || profile.sales.length > 0 || profile.dofMarketValue !== null || profile.hpdViolations !== null)}
-	<section class="res-card surface" aria-label="Residential units, stacking plan, and sales intelligence">
+{:else if profile && (profile.units.length > 0 || profile.sales.length > 0 || profile.dofMarketValue !== null || profile.hpdViolations !== null || Boolean(profile.energyGrade?.grade) || Boolean(profile.facadeSafety) || Boolean(profile.marshalEvictions?.total) || Boolean(profile.taxAbatements?.length) || Boolean(profile.taxLien) || profile.blockComps.length > 0)}
+	<section class="res-card surface" aria-label="Property compliance, valuation, units, and sales intelligence">
 		<!-- Header -->
 		<div class="res-head">
 			<div class="res-title-group">
@@ -332,11 +332,13 @@
 						? 'CONDOMINIUM UNIT ROLL & STACKING PLAN'
 						: profile.ownershipKind === 'coop'
 							? 'CO-OP APARTMENTS & SALES STACKING PLAN'
-							: 'RESIDENTIAL VALUATION, TAX & BUILDING HEALTH'}
+							: profile.ownershipKind === 'other'
+								? 'PROPERTY COMPLIANCE, VALUATION & TAX'
+								: 'RESIDENTIAL VALUATION, TAX & BUILDING HEALTH'}
 				</p>
 				<div class="res-title-row">
 					<h2 class="res-title">{profile.ownershipLabel}</h2>
-					{#if profile.residentialUnitCount > 0}
+					{#if profile.ownershipKind !== 'other' && profile.residentialUnitCount > 0}
 						<span class="res-badge">
 							{profile.residentialUnitCount} {profile.residentialUnitCount === 1 ? 'residence' : 'residences'}
 							{#if profile.commercialUnitCount > 0}
