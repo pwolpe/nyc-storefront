@@ -1144,7 +1144,7 @@
 			title="Overlay post-DOF {dofYear} confirmed reopenings, active buildouts, and demolitions on the map"
 		>
 			<span class="pm-dot" aria-hidden="true"></span>
-			<span>2026 Pins</span>
+			<span>2026 Activity</span>
 			{#if livePulse}
 				<em class="pt-cnt">{numFmt(livePulse.totals.totalBuildings)}</em>
 			{/if}

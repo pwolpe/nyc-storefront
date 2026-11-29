@@ -150,6 +150,14 @@
 	function looksLikeQuestion(q: string): boolean {
 		const s = q.trim().toLowerCase();
 		if (s.endsWith('?')) return true;
+		if (/^\d+\s*[+\-*/^=]\s*\d+/.test(s)) return true;
+		if (
+			/^(what|what's|whats|who|who's|whos|where|where's|wheres|why|how|which|tell\s+me|write\s+|explain\s+|calculate\s+|solve\s+|ignore\s+|forget\s+|pretend\s+|act\s+as\b)/i.test(
+				s
+			)
+		) {
+			return true;
+		}
 		if (s.split(/\s+/).length >= 4) {
 			if (
 				/\b(where|which|what|who|show|find|most|emptiest|worst|best|lively|busy|rebound|bounce|improv|worsen|used to|formerly|empty|vacant|trend|getting)\b/.test(
@@ -226,6 +234,8 @@
 				for (const feat of json.features ?? []) {
 					const coords = feat?.geometry?.coordinates;
 					if (!coords || coords.length < 2) continue;
+					const conf = Number(feat?.properties?.confidence ?? 1);
+					if (Number.isFinite(conf) && conf < 0.55) continue;
 					hits.push({
 						label: String(feat.properties?.name || feat.properties?.label || ''),
 						borough: String(feat.properties?.borough || ''),
@@ -477,7 +487,8 @@
 			);
 			const json = await res.json();
 			const feat = json.features?.[0];
-			if (feat?.geometry?.coordinates) {
+			const conf = Number(feat?.properties?.confidence ?? 0);
+			if (feat?.geometry?.coordinates && (!Number.isFinite(conf) || conf >= 0.65)) {
 				const [lng, lat] = feat.geometry.coordinates as [number, number];
 				const bbl = String(feat.properties?.addendum?.pad?.bbl || '').replace(/\D/g, '');
 				const ok = await jumpToCoord(lng, lat, String(feat.properties?.street || ''), bbl);
