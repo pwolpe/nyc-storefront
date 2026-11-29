@@ -727,8 +727,6 @@
 				aiError.length > 0 ||
 				query.trim().length >= 3)
 	);
-
-	const isRootView = $derived(!cluster && !block && !building);
 </script>
 
 <header class="topbar">
@@ -759,42 +757,34 @@
 				</span>
 			</a>
 
-			{#if isRootView}
-				<div class="primary-nav" role="navigation" aria-label="Primary views">
-					<a href="/" class="pnav-link" class:active={!section}>Map</a>
-					<a href="/trends" class="pnav-link" class:active={section === 'Trends'}>Trends</a>
-					<a href="/pulse" class="pnav-link" class:active={section === 'Pulse'}>Pulse</a>
-				</div>
-			{:else}
-				{#if cluster}
-					<span class="sep" aria-hidden="true">/</span>
-					<a href="/cluster/{cluster.id}" class="crumb" class:current={!block} title={cluster.name}>
-						<span class="crumb-name">{cluster.name}</span>
-						<span class="rate-mono {rateTone(cluster.rate)}">{pct(cluster.rate, 1)}</span>
-					</a>
-				{/if}
+			{#if cluster}
+				<span class="sep" aria-hidden="true">/</span>
+				<a href="/cluster/{cluster.id}" class="crumb" class:current={!block} title={cluster.name}>
+					<span class="crumb-name">{cluster.name}</span>
+					<span class="rate-mono {rateTone(cluster.rate)}">{pct(cluster.rate, 1)}</span>
+				</a>
+			{/if}
 
-				{#if cluster && block}
+			{#if cluster && block}
+				<span class="sep" aria-hidden="true">/</span>
+				{#if building}
+					<a
+						href="/cluster/{cluster.id}/block/{block.id}"
+						class="crumb"
+						title={block.label}
+					>
+						<span class="crumb-name">{block.label}</span>
+						<span class="rate-mono {rateTone(block.rate)}">{pct(block.rate, 1)}</span>
+					</a>
 					<span class="sep" aria-hidden="true">/</span>
-					{#if building}
-						<a
-							href="/cluster/{cluster.id}/block/{block.id}"
-							class="crumb"
-							title={block.label}
-						>
-							<span class="crumb-name">{block.label}</span>
-							<span class="rate-mono {rateTone(block.rate)}">{pct(block.rate, 1)}</span>
-						</a>
-						<span class="sep" aria-hidden="true">/</span>
-						<span class="crumb current" title={building.label}>
-							<span class="crumb-name">{building.label}</span>
-						</span>
-					{:else}
-						<span class="crumb current" title={block.label}>
-							<span class="crumb-name">{block.label}</span>
-							<span class="rate-mono {rateTone(block.rate)}">{pct(block.rate, 1)}</span>
-						</span>
-					{/if}
+					<span class="crumb current" title={building.label}>
+						<span class="crumb-name">{building.label}</span>
+					</span>
+				{:else}
+					<span class="crumb current" title={block.label}>
+						<span class="crumb-name">{block.label}</span>
+						<span class="rate-mono {rateTone(block.rate)}">{pct(block.rate, 1)}</span>
+					</span>
 				{/if}
 			{/if}
 		</nav>
@@ -1132,11 +1122,11 @@
 			{/if}
 		</div>
 
-		{#if !isRootView}
+		<nav class="top-nav" aria-label="Primary sections">
 			<a href="/trends" class="about-link" class:active={section === 'Trends'}>Trends</a>
 			<a href="/pulse" class="about-link" class:active={section === 'Pulse'}>Pulse</a>
-		{/if}
-		<a href="/about" class="about-link" class:active={section === 'About'}>About</a>
+			<a href="/about" class="about-link" class:active={section === 'About'}>About</a>
+		</nav>
 	</div>
 </header>
 
@@ -1261,38 +1251,6 @@
 		pointer-events: none;
 	}
 
-	.primary-nav {
-		display: inline-flex;
-		align-items: center;
-		gap: 2px;
-		margin-left: 10px;
-		padding: 2px;
-		background: var(--page);
-		border: 1px solid var(--rule);
-		border-radius: 7px;
-	}
-
-	.pnav-link {
-		text-decoration: none;
-		font-size: 12.5px;
-		font-weight: 500;
-		color: var(--muted);
-		padding: 4px 10px;
-		border-radius: 5px;
-		transition: color 0.12s ease, background 0.12s ease;
-	}
-
-	.pnav-link:hover {
-		color: var(--ink);
-	}
-
-	.pnav-link.active {
-		background: var(--panel);
-		color: var(--ink);
-		font-weight: 600;
-		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-	}
-
 	.crumb-name {
 		white-space: nowrap;
 		overflow: hidden;
@@ -1341,6 +1299,13 @@
 		flex: none;
 	}
 
+	.top-nav {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		flex: none;
+	}
+
 	.about-link {
 		font-size: 12.5px;
 		font-weight: 500;
@@ -1348,6 +1313,7 @@
 		text-decoration: none;
 		padding: 4px 7px;
 		border-radius: var(--radius-sm);
+		white-space: nowrap;
 		transition: color 0.12s ease, background 0.12s ease;
 	}
 
@@ -1355,6 +1321,10 @@
 	.about-link.active {
 		color: var(--ink);
 		background: var(--quiet);
+	}
+
+	.about-link.active {
+		font-weight: 600;
 	}
 
 	.search-shell {
@@ -1698,17 +1668,25 @@
 		}
 		.bar-right {
 			width: 100%;
+			gap: 6px;
 		}
 		.search-shell {
-			flex: 1;
+			flex: 1 1 0%;
+			min-width: 0;
 		}
 		.find-form {
 			width: 100%;
+			min-width: 0;
 		}
 		.find-form input,
 		.find-form.focused input {
-			flex: 1;
-			width: auto;
+			flex: 1 1 0%;
+			min-width: 0;
+			width: 0;
+		}
+		.about-link {
+			padding: 4px 6px;
+			font-size: 12px;
 		}
 		.search-drop {
 			left: 0;
