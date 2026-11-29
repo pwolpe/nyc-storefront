@@ -356,13 +356,16 @@ function buildBlockLotsFromPolygons(
 	features: GeoJsonPolygonFeature[],
 	plutoLoaded: boolean
 ): BlockLotsResponse {
-	const line = seg.line;
+	// Guarantee canonical orientation: horizontal streets ALWAYS run West (x=0, left) -> East (x=1, right)
+	const flipHoriz =
+		seg.isHoriz && seg.line.length >= 2 && seg.line[0][0] > seg.line[seg.line.length - 1][0];
+	const line = flipHoriz ? [...seg.line].reverse() : seg.line;
 	const lat0 = line.reduce((s, p) => s + p[1], 0) / line.length;
 	const lng0 = line.reduce((s, p) => s + p[0], 0) / line.length;
 	const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
 	const ky = 111320;
 	const targetStreetKey = normalizeStreetKey(seg.streetName);
-	const endAKey = normalizeStreetKey(seg.endA || '');
+	const endAKey = normalizeStreetKey((flipHoriz ? seg.endB : seg.endA) || '');
 	const endBKey = normalizeStreetKey(seg.endB || '');
 
 	// 1. Project centerline to local meters
@@ -1013,7 +1016,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		throw error(400, 'Invalid cluster or segment identifier');
 	}
 
-	const cacheKey = `v11:${clusterId}:${segmentId}`;
+	const cacheKey = `v12:${clusterId}:${segmentId}`;
 	const cached = plutoCache.getWithStatus(cacheKey);
 	if (cached && cached.data.plutoLoaded) {
 		if (cached.stale) {

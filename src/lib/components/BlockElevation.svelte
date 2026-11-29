@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { warmBuilding } from '$lib/clientCache';
+	import { warmAcris, warmBlock, warmBuilding, warmResidential } from '$lib/clientCache';
 	import type {
 		BlockLot,
 		BlockNavLinks,
@@ -403,21 +403,42 @@
 			})
 	);
 
+	// Canonical West -> East orientation on horizontal blocks (fixes rare reversed outer-borough polylines)
+	const flipHoriz = $derived(
+		Boolean(
+			segment.isHoriz &&
+				segment.line.length >= 2 &&
+				segment.line[0][0] > segment.line[segment.line.length - 1][0]
+		)
+	);
+
 	// Citywide 4-way + cross-street spatial navigation (precomputed across ALL 371 clusters at build time
 	// so you can walk seamlessly across cluster borders, stopping only at water, parks, or dead ends!)
 	const spatialNav = $derived.by<BlockNavLinks>(() => {
-		if (segment.nav) return segment.nav;
-		const wrap = (s: SegmentSummary | null | undefined): BlockNavTarget | null =>
-			s
-				? { clusterId, segId: s.id, streetName: s.streetName, between: s.between }
-				: null;
+		const raw: BlockNavLinks = segment.nav
+			? segment.nav
+			: (() => {
+					const wrap = (s: SegmentSummary | null | undefined): BlockNavTarget | null =>
+						s
+							? { clusterId, segId: s.id, streetName: s.streetName, between: s.between }
+							: null;
+					return {
+						up: null,
+						down: null,
+						left: wrap(segment.prevSegId ? shardSegments.find((s) => s.id === segment.prevSegId) : null),
+						right: wrap(segment.nextSegId ? shardSegments.find((s) => s.id === segment.nextSegId) : null),
+						turnLeft: null,
+						turnRight: null
+					};
+				})();
+		if (!flipHoriz) return raw;
 		return {
-			up: null,
-			down: null,
-			left: wrap(segment.prevSegId ? shardSegments.find((s) => s.id === segment.prevSegId) : null),
-			right: wrap(segment.nextSegId ? shardSegments.find((s) => s.id === segment.nextSegId) : null),
-			turnLeft: null,
-			turnRight: null
+			up: raw.up,
+			down: raw.down,
+			left: raw.right,
+			right: raw.left,
+			turnLeft: raw.turnRight,
+			turnRight: raw.turnLeft
 		};
 	});
 
@@ -474,14 +495,25 @@
 
 	let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 
+	function warmLotFull(lot: BlockLot) {
+		const cleanBbl = (lot.bbl || '').split('.')[0].trim();
+		if (!/^[1-5]\d{9}$/.test(cleanBbl)) return;
+		const aliases = lot.storefronts.map((sf) => sf.bbl).filter((b): b is string => Boolean(b));
+		warmBuilding(cleanBbl, aliases);
+		warmAcris(cleanBbl, aliases);
+		if (lot.unitsRes > 0 || /^[RCDBAS]/i.test(lot.bldgClass || '')) {
+			warmResidential(cleanBbl, {
+				bldgClass: lot.bldgClass,
+				unitsRes: lot.unitsRes,
+				stories: lot.floors
+			});
+		}
+	}
+
 	function handleLotHover(lot: BlockLot) {
 		hoveredLotId = lot.id;
 		if (prefetchTimer) clearTimeout(prefetchTimer);
-		const cleanBbl = (lot.bbl || '').split('.')[0].trim();
-		if (!/^[1-5]\d{9}$/.test(cleanBbl)) return;
-		prefetchTimer = setTimeout(() => {
-			warmBuilding(cleanBbl);
-		}, 110);
+		prefetchTimer = setTimeout(() => warmLotFull(lot), 65);
 	}
 
 	function handleLotLeave() {
@@ -500,8 +532,12 @@
 		}
 	}
 
-	const endALabel = $derived(segment.endA || (segment.isHoriz ? 'West End' : 'South End'));
-	const endBLabel = $derived(segment.endB || (segment.isHoriz ? 'East End' : 'North End'));
+	const rawEndA = $derived(flipHoriz ? segment.endB : segment.endA);
+	const rawEndB = $derived(flipHoriz ? segment.endA : segment.endB);
+	const endALabel = $derived(rawEndA || (segment.isHoriz ? 'West End' : 'South End'));
+	const endBLabel = $derived(rawEndB || (segment.isHoriz ? 'East End' : 'North End'));
+	const leftCompass = $derived(segment.isHoriz ? 'W' : 'S');
+	const rightCompass = $derived(segment.isHoriz ? 'E' : 'N');
 	const sideALabel = $derived(segment.sideLabels[0] || (segment.isHoriz ? 'North' : 'West'));
 	const sideBLabel = $derived(segment.sideLabels[1] || (segment.isHoriz ? 'South' : 'East'));
 </script>
@@ -696,6 +732,7 @@
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
 								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic && !isReopened && !isRedev ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
+								onpointerdown={() => warmLotFull(lot)}
 								onmouseleave={handleLotLeave}
 								onfocus={() => handleLotHover(lot)}
 								onblur={handleLotLeave}
@@ -755,12 +792,15 @@
 							<a
 								href="/cluster/{spatialNav.turnLeft.clusterId}/block/{spatialNav.turnLeft.segId}"
 								class="cross-end left clickable"
+								onmouseenter={() => warmBlock(spatialNav.turnLeft!.clusterId, spatialNav.turnLeft!.segId)}
 								title="Turn onto {spatialNav.turnLeft.streetName} ({spatialNav.turnLeft.between})"
 							>
+								<em class="compass-tag">{leftCompass}</em>
 								<span>{endALabel}</span>
 							</a>
 						{:else}
 							<div class="cross-end left">
+								<em class="compass-tag">{leftCompass}</em>
 								<span>{endALabel}</span>
 							</div>
 						{/if}
@@ -774,13 +814,16 @@
 							<a
 								href="/cluster/{spatialNav.turnRight.clusterId}/block/{spatialNav.turnRight.segId}"
 								class="cross-end right clickable"
+								onmouseenter={() => warmBlock(spatialNav.turnRight!.clusterId, spatialNav.turnRight!.segId)}
 								title="Turn onto {spatialNav.turnRight.streetName} ({spatialNav.turnRight.between})"
 							>
 								<span>{endBLabel}</span>
+								<em class="compass-tag">{rightCompass}</em>
 							</a>
 						{:else}
 							<div class="cross-end right">
 								<span>{endBLabel}</span>
+								<em class="compass-tag">{rightCompass}</em>
 							</div>
 						{/if}
 					</div>
@@ -816,6 +859,7 @@
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
 								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic && !isReopened && !isRedev ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
+								onpointerdown={() => warmLotFull(lot)}
 								onmouseleave={handleLotLeave}
 								onfocus={() => handleLotHover(lot)}
 								onblur={handleLotLeave}
@@ -1924,6 +1968,17 @@
 		color: var(--accent);
 		text-decoration: underline;
 		text-underline-offset: 3px;
+	}
+
+	.compass-tag {
+		font-style: normal;
+		font-size: 9px;
+		font-weight: 700;
+		padding: 1px 4.5px;
+		border-radius: 3px;
+		background: rgba(255, 255, 255, 0.16);
+		color: rgba(255, 255, 255, 0.85);
+		letter-spacing: 0.04em;
 	}
 
 	.road-center {

@@ -549,3 +549,115 @@ export interface BuildingDossier {
 	lastSale?: { date: string; amount: number } | null;
 	latestMortgage?: { date: string; amount: number; label: string } | null;
 }
+
+export type ResidentialOwnershipKind =
+	| 'condo'
+	| 'coop'
+	| 'rental'
+	| 'townhouse'
+	| 'mixed'
+	| 'other';
+
+export interface UnitSaleRecord {
+	date: string;
+	price: number;
+	unit: string;
+	lot: string;
+	sqft: number | null;
+	pricePerSqft: number | null;
+	bldgClass: string;
+	source: 'DOF_ROLLING' | 'DOF_ANNUAL';
+}
+
+export interface ResidentialUnit {
+	id: string;
+	unitNumber: string;
+	lot: string;
+	unitBbl: string | null;
+	floorKey: string;
+	floorOrder: number;
+	lineKey: string;
+	category: 'residential' | 'retail' | 'commercial' | 'parking' | 'storage' | 'other';
+	bldgClass: string;
+	sqft: number | null;
+	commonInterestPct: number | null;
+	owner: string | null;
+	isEntityOwner: boolean;
+	marketValue: number | null;
+	taxableValue: number | null;
+	estAnnualTax: number | null;
+	estMonthlyTax: number | null;
+	lastSalePrice: number | null;
+	lastSaleDate: string | null;
+	lastSalePsf: number | null;
+	sales: UnitSaleRecord[];
+}
+
+export interface StackingPlanFloor {
+	floorKey: string;
+	floorLabel: string;
+	floorOrder: number;
+	isCommercialRow: boolean;
+	units: ResidentialUnit[];
+}
+
+export interface HpdViolationsSummary {
+	openClassC: number;
+	openClassB: number;
+	openClassA: number;
+	openClassI: number;
+	openTotal: number;
+}
+
+export interface DofComparableValuation {
+	reportYear: string | null;
+	estimatedGrossIncome: number | null;
+	grossIncomePerSqft: number | null;
+	estimatedExpense: number | null;
+	expensePerSqft: number | null;
+	netOperatingIncome: number | null;
+	fullMarketValue: number | null;
+	marketValuePerSqft: number | null;
+}
+
+export interface ResidentialProfile {
+	bbl: string;
+	ownershipKind: ResidentialOwnershipKind;
+	ownershipLabel: string;
+	taxClass: string | null;
+	condoNumber: string | null;
+	coopNumber: string | null;
+	totalUnits: number;
+	residentialUnitCount: number;
+	commercialUnitCount: number;
+	stories: number | null;
+	grossSqft: number | null;
+	lastAlterationYear: number | null;
+	dofMarketValue: number | null;
+	dofTaxableValue: number | null;
+	estBuildingAnnualTax: number | null;
+	estMedianMonthlyUnitTax: number | null;
+	units: ResidentialUnit[];
+	stackingFloors: StackingPlanFloor[];
+	stackingLines: string[];
+	hasStructuredGrid: boolean;
+	isReconstructedFromSales: boolean;
+	sales: UnitSaleRecord[];
+	stats: {
+		salesCount: number;
+		recentSales24m: number;
+		medianSalePrice: number | null;
+		medianPricePerSqft: number | null;
+		minSalePrice: number | null;
+		maxSalePrice: number | null;
+		medianUnitSqft: number | null;
+	};
+	sponsorConcentration: {
+		topOwner: string;
+		unitCount: number;
+		pctOfUnits: number;
+		commonInterestPct: number | null;
+	} | null;
+	hpdViolations: HpdViolationsSummary | null;
+	dofComparable: DofComparableValuation | null;
+}

@@ -12,8 +12,16 @@
 		BuildingLivePlace,
 		LandlordXrayResponse,
 		LiveReconciliation,
+		ResidentialProfile,
 		StreetViewAuditResult
 	} from '$lib/types';
+	import {
+		buildTenantEras,
+		buildUnifiedTimeline,
+		buildYearEventsMap,
+		isRealGroundFloorPlace,
+		type TimelineEventKind
+	} from '$lib/buildingTimeline';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
 	import {
 		explainBldgClass,
@@ -30,13 +38,17 @@
 		fieldNoteClientCache,
 		getMergedLiveReconciliations,
 		recordClientReconciliation,
+		residentialClientCache,
 		visionAuditClientCache,
+		warmAcris,
 		warmBuilding,
+		warmResidential,
 		xrayClientCache
 	} from '$lib/clientCache';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
+	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 
 	let { data }: { data: PageData } = $props();
@@ -62,8 +74,10 @@
 	let loading = $state(false);
 	let loadError = $state('');
 
-	type EvidenceTab = 'tenants' | 'dof' | 'permits' | 'acris' | 'oath' | 'c311';
-	let activeTab = $state<EvidenceTab>('tenants');
+	type EvidenceTab = 'timeline' | 'tenants' | 'permits' | 'acris' | 'oath' | 'c311';
+	let activeTab = $state<EvidenceTab>('timeline');
+	let timelineFilter = $state<'all' | TimelineEventKind>('all');
+	let showRawDofTable = $state(false);
 	let showAllRows = $state(false);
 	let hoveredYear = $state<number | null>(null);
 	let pinnedYear = $state<number | null>(null);
@@ -194,7 +208,7 @@
 			return;
 		}
 
-		const controller = new AbortController();
+		let cancelled = false;
 		acrisData = null;
 		const params = new URLSearchParams({ bbl: d.bbl });
 		if (data.initialAliases && data.initialAliases.length > 0) {
@@ -205,26 +219,21 @@
 			params.set('lat', String(d.lat));
 			params.set('lng', String(d.lng));
 		}
-		fetch(`/api/acris?${params.toString()}`, { signal: controller.signal })
-			.then((r) => (r.ok ? r.json() : null))
-			.then(
-				(
-					res: {
-						bbl: string;
-						items: BuildingAcrisItem[];
-						lastSale: { date: string; amount: number } | null;
-						latestMortgage: { date: string; amount: number; label: string } | null;
-					} | null
-				) => {
-					if (!controller.signal.aborted && res?.bbl === d.bbl) {
-						acrisClientCache.set(d.bbl, res);
-						acrisData = res;
-					}
+		acrisClientCache
+			.getOrFetch(d.bbl, async () => {
+				const r = await fetch(`/api/acris?${params.toString()}`);
+				return r.ok ? await r.json() : null;
+			})
+			.then((res) => {
+				if (!cancelled && res?.bbl === d.bbl) {
+					acrisData = res;
 				}
-			)
+			})
 			.catch(() => {});
 
-		return () => controller.abort();
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	const activeAcrisItems = $derived(
@@ -250,29 +259,82 @@
 		)
 	);
 
-	// Smart default Evidence tab: never leave a residential building stranded on an empty "Businesses & Licenses 0" tab
+	// 🏢 Residential Condo / Co-op / Townhouse Unit Roll, Stacking Plan & Unit Sales (non-blocking, 7d server cached)
+	let residentialProfile = $state<ResidentialProfile | null>(null);
+	let residentialLoading = $state(false);
+
+	const hasResidentialComponent = $derived(
+		Boolean(
+			dossier &&
+				(dossier.unitsRes > 0 ||
+					dossier.isCondo ||
+					/^[RCDBAS]/i.test((dossier.bldgClass || '').trim()))
+		)
+	);
+
+	$effect(() => {
+		const d = dossier;
+		if (!d || !hasResidentialComponent) {
+			residentialProfile = null;
+			residentialLoading = false;
+			return;
+		}
+		if (residentialProfile?.bbl === d.bbl) return;
+
+		const cachedR = residentialClientCache.get(d.bbl);
+		if (cachedR) {
+			residentialProfile = cachedR;
+			residentialLoading = false;
+			return;
+		}
+
+		let cancelled = false;
+		residentialProfile = null;
+		residentialLoading = true;
+		const params = new URLSearchParams({ bbl: d.bbl });
+		if (d.bldgClass) params.set('bldgClass', d.bldgClass);
+		if (d.unitsRes > 0) params.set('unitsRes', String(d.unitsRes));
+		if (d.floors && d.floors > 0) params.set('stories', String(Math.round(d.floors)));
+
+		residentialClientCache
+			.getOrFetch(d.bbl, async () => {
+				const r = await fetch(`/api/residential?${params.toString()}`);
+				return r.ok ? ((await r.json()) as ResidentialProfile) : null;
+			})
+			.then((res) => {
+				if (!cancelled && res?.bbl === d.bbl) {
+					residentialProfile = res;
+				}
+			})
+			.catch(() => {})
+			.finally(() => {
+				if (!cancelled) {
+					residentialLoading = false;
+				}
+			});
+
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	// Smart default Evidence tab: Unified Timeline leads for residential/mixed stories; never strand on an empty tab
 	let lastTabBbl = '';
 	$effect(() => {
 		const d = dossier;
 		if (!d) return;
-		const acrisCount = activeAcrisItems.length;
 		if (d.bbl !== lastTabBbl) {
 			lastTabBbl = d.bbl;
 			showAllRows = false;
-			if (d.tenants.length > 0) activeTab = 'tenants';
-			else if (d.dofHistory.length > 0) activeTab = 'dof';
-			else if (acrisCount > 0) activeTab = 'acris';
-			else if (d.permits.length > 0) activeTab = 'permits';
-			else if (d.oathCases.length > 0) activeTab = 'oath';
-			else if (d.complaints311.length > 0) activeTab = 'c311';
-			else activeTab = isResidentialOnly ? 'c311' : 'tenants';
-		} else if (
-			acrisCount > 0 &&
-			((activeTab === 'tenants' && d.tenants.length === 0) ||
-				(activeTab === 'dof' && d.dofHistory.length === 0) ||
-				(activeTab === 'c311' && d.complaints311.length === 0))
-		) {
-			activeTab = 'acris';
+			timelineFilter = 'all';
+			showRawDofTable = false;
+			if (isResidentialOnly) {
+				activeTab = 'timeline';
+			} else if (d.tenants.length > 0) {
+				activeTab = 'tenants';
+			} else {
+				activeTab = 'timeline';
+			}
 		}
 	});
 
@@ -671,7 +733,10 @@
 	}
 
 	function prefetchDoor(targetBbl: string | undefined) {
-		if (targetBbl) warmBuilding(targetBbl);
+		if (!targetBbl) return;
+		warmBuilding(targetBbl);
+		warmAcris(targetBbl);
+		warmResidential(targetBbl);
 	}
 
 	// Quietly pre-warm the two adjacent sidewalk doors so ← Prev / Next → clicks open at 0ms!
@@ -679,9 +744,9 @@
 		const p = prevBuilding?.bbl;
 		const n = nextBuilding?.bbl;
 		const timer = setTimeout(() => {
-			if (p) warmBuilding(p);
-			if (n) warmBuilding(n);
-		}, 600);
+			if (p) prefetchDoor(p);
+			if (n) prefetchDoor(n);
+		}, 350);
 		return () => clearTimeout(timer);
 	});
 
@@ -718,11 +783,8 @@
 
 		const applyDossier = (json: BuildingDossier) => {
 			dossier = json;
-			if (json.tenants.length > 0) activeTab = 'tenants';
-			else if (json.dofHistory.length > 0) activeTab = 'dof';
-			else if (json.oathCases.length > 0) activeTab = 'oath';
-			else if (json.permits.length > 0) activeTab = 'permits';
-			else activeTab = 'c311';
+			if (json.tenants.length > 0 && json.dofHistory.length > 0) activeTab = 'tenants';
+			else activeTab = 'timeline';
 		};
 
 		const cached =
@@ -1173,14 +1235,35 @@
 		return null;
 	});
 
-	// Visual 2019–latest horizontal occupancy timeline + crisp trajectory verdict
+	const liveOperationalRetail = $derived.by(() =>
+		activeLivePlaces.filter(isRealGroundFloorPlace)
+	);
+
+	const hasLive2026Column = $derived(
+		Boolean(
+			latestDofYear < 2026 &&
+				(liveReconciliation || openingSignal || liveOperationalRetail.length > 0)
+		)
+	);
+
+	const timelineEndYear = $derived(hasLive2026Column ? 2026 : latestDofYear);
+
+	// Visual 2019–2026 horizontal occupancy timeline + live post-DOF column
 	const timelineYears = $derived.by(() => {
 		const years: number[] = [];
 		for (let y = 2019; y <= latestDofYear; y++) years.push(y);
 		const map = new Map<number, BuildingDofYear>();
 		for (const y of dossier?.dofHistory ?? []) map.set(y.year, y);
 
-		return years.map((yr) => {
+		const cols: Array<{
+			year: number;
+			rec: BuildingDofYear | null;
+			state: 'open' | 'mixed' | 'vacant' | 'dropped' | 'none' | 'live-open' | 'live-demo' | 'live-closed';
+			sub: string;
+			ratio: string;
+			isLive?: boolean;
+			liveDetail?: string;
+		}> = years.map((yr) => {
 			const rec = map.get(yr) ?? null;
 			let state: 'open' | 'mixed' | 'vacant' | 'dropped' | 'none' = 'none';
 			let sub = 'No filing';
@@ -1206,6 +1289,86 @@
 			}
 			return { year: yr, rec, state, sub, ratio };
 		});
+
+		if (hasLive2026Column) {
+			let state: 'live-open' | 'live-demo' | 'live-closed' = 'live-open';
+			let sub = 'Live open';
+			let ratio = 'Live';
+			let liveDetail = '';
+
+			if (liveReconciliation?.status === 'demolished' || openingSignal?.kind === 'demolished') {
+				state = 'live-demo';
+				sub = 'Demolished';
+				ratio = 'Demo';
+				liveDetail = 'Site cleared / demolition filing since DOF 2025.';
+			} else if (liveReconciliation?.status === 'redevelopment' || openingSignal?.kind === 'redevelopment') {
+				state = 'live-demo';
+				sub = 'Redev.';
+				ratio = 'Work';
+				liveDetail = openingSignal?.label || 'Active redevelopment filing since DOF 2025.';
+			} else if (liveReconciliation?.status === 'closed') {
+				state = 'live-closed';
+				sub = 'Closed';
+				ratio = 'Closed';
+				liveDetail = 'Confirmed closed since DOF 2025.';
+			} else if (liveReconciliation?.status === 'reopened') {
+				state = 'live-open';
+				sub = liveReconciliation.businessName || 'Reopened';
+				ratio = 'Open';
+				liveDetail = `${liveReconciliation.businessName || 'New tenant'} verified open since DOF ${liveReconciliation.dofYear}.`;
+			} else if (liveOperationalRetail.length > 0) {
+				state = 'live-open';
+				sub = liveOperationalRetail[0].name;
+				ratio = `${liveOperationalRetail.length} live`;
+				liveDetail = `Live ground-floor businesses on Google Places: ${liveOperationalRetail.map((p) => p.name).join(', ')}.`;
+			} else if (openingSignal) {
+				state = 'live-open';
+				sub = openingSignal.label || 'Activity';
+				ratio = 'Filing';
+				liveDetail = `Post-DOF filing: ${openingSignal.label}`;
+			}
+
+			cols.push({
+				year: 2026,
+				rec: null,
+				state,
+				sub,
+				ratio,
+				isLive: true,
+				liveDetail
+			});
+		}
+
+		return cols;
+	});
+
+	const chartYearList = $derived(timelineYears.map((t) => t.year));
+
+	const tenantEras = $derived.by(() => {
+		if (!dossier) return [];
+		return buildTenantEras(dossier, activeLivePlaces, liveReconciliation, chartYearList);
+	});
+
+	const yearEventsMap = $derived.by(() => {
+		if (!dossier) return {};
+		return buildYearEventsMap(dossier, activeAcrisItems, liveReconciliation, chartYearList);
+	});
+
+	const unifiedTimeline = $derived.by(() => {
+		if (!dossier) return [];
+		return buildUnifiedTimeline({
+			dossier,
+			acrisItems: activeAcrisItems,
+			livePlaces: activeLivePlaces,
+			liveReconciliation,
+			openingSignal,
+			residential: residentialProfile
+		});
+	});
+
+	const filteredTimeline = $derived.by(() => {
+		if (timelineFilter === 'all') return unifiedTimeline;
+		return unifiedTimeline.filter((e) => e.kind === timelineFilter);
 	});
 
 	const maxTimelineUnits = $derived(
@@ -1214,7 +1377,10 @@
 
 	// Active year for the interactive strip underneath the occupancy bar chart
 	const inspectedYearCell = $derived.by(() => {
-		const targetYr = hoveredYear ?? pinnedYear ?? dossier?.dofHistory[0]?.year ?? latestDofYear;
+		const targetYr =
+			hoveredYear ??
+			pinnedYear ??
+			(hasLive2026Column ? 2026 : dossier?.dofHistory[0]?.year ?? latestDofYear);
 		return timelineYears.find((c) => c.year === targetYr) ?? timelineYears[timelineYears.length - 1];
 	});
 
@@ -1284,7 +1450,9 @@
 	}
 
 	function jumpToFullDofHistory() {
-		activeTab = 'dof';
+		activeTab = 'timeline';
+		timelineFilter = 'all';
+		showRawDofTable = true;
 		showAllRows = true;
 		evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 	}
@@ -1954,7 +2122,7 @@
 			<section class="timeline-card surface">
 				<div class="tl-head">
 					<div class="tl-title-wrap">
-						<span class="kicker">Storefront Occupancy · 2019–{latestDofYear}</span>
+						<span class="kicker">Storefront Occupancy · 2019–{timelineEndYear}{hasLive2026Column ? ' (Live)' : ''}</span>
 						{#if buildingTrajectory}
 							<div class="tl-verdict tone-{buildingTrajectory.tone}">
 								<strong>{buildingTrajectory.badge}</strong>
@@ -1965,14 +2133,19 @@
 					<span class="tl-legend">
 						<span><i class="sw open"></i>Open unit</span>
 						<span><i class="sw vacant"></i>Vacant unit</span>
-						<span><i class="sw none"></i>Unfiled</span>
+						{#if hasLive2026Column}
+							<span><i class="sw live"></i>2026 Live</span>
+						{:else}
+							<span><i class="sw none"></i>Unfiled</span>
+						{/if}
 					</span>
 				</div>
 
 				<div
 					class="occ-chart"
+					style="grid-template-columns: repeat({timelineYears.length}, minmax(0, 1fr))"
 					role="group"
-					aria-label="Interactive yearly storefront occupancy chart from 2019 to {latestDofYear}"
+					aria-label="Interactive yearly storefront occupancy chart from 2019 to {timelineEndYear}"
 					onmouseleave={() => (hoveredYear = null)}
 				>
 					{#each timelineYears as cell (cell.year)}
@@ -1981,17 +2154,19 @@
 						{@const useBlocks = maxTimelineUnits <= 6}
 						{@const isActiveYr = inspectedYearCell?.year === cell.year}
 						{@const isDrawerYr = unitDrawer?.year === cell.year}
+						{@const yrEvents = yearEventsMap[cell.year] || []}
 						<div
 							role="button"
 							tabindex="0"
 							class="occ-col state-{cell.state}"
 							class:active={isActiveYr}
 							class:drawer-open={isDrawerYr}
+							class:live-col={cell.isLive}
 							onmouseenter={() => (hoveredYear = cell.year)}
 							onfocus={() => (hoveredYear = cell.year)}
 							onclick={() => {
 								if (rec && rec.units.length > 0) {
-									openUnitDrawer(cell.year, null, rec.vacant > 0 ? 'all' : 'all');
+									openUnitDrawer(cell.year, null, 'all');
 								} else {
 									pinnedYear = pinnedYear === cell.year ? null : cell.year;
 									unitDrawer = null;
@@ -2005,7 +2180,9 @@
 							}}
 						>
 							<span class="occ-ratio">
-								{#if rec}
+								{#if cell.isLive}
+									<span class="live-chip-sm">{cell.ratio}</span>
+								{:else if rec}
 									{rec.vacant === 0 ? `${rec.occupied}/${rec.total} open` : `${rec.vacant}/${rec.total} empty`}
 								{:else if cell.state === 'dropped'}
 									Dropped
@@ -2015,7 +2192,11 @@
 							</span>
 
 							<div class="occ-stage">
-								{#if rec && rec.total > 0}
+								{#if cell.isLive}
+									<div class="live-bar {cell.state}" title={cell.liveDetail || cell.sub}>
+										<span class="live-dot"></span>
+									</div>
+								{:else if rec && rec.total > 0}
 									{#if useBlocks}
 										<div class="unit-stack">
 											{#each units as u, uIdx}
@@ -2074,20 +2255,54 @@
 							</div>
 
 							<div class="occ-foot">
-								<span class="occ-yr">{cell.year}</span>
+								<span class="occ-yr">
+									{cell.year}{#if cell.isLive}<sup>*</sup>{/if}
+								</span>
 								<span class="occ-sub" title={cell.sub}>{cell.sub}</span>
+								{#if yrEvents.length > 0}
+									<span class="occ-ticks" title={yrEvents.map((e) => e.label).join(' · ')}>
+										{#each yrEvents as ev}
+											<i class="tick-dot tone-{ev.tone}"></i>
+										{/each}
+									</span>
+								{/if}
 							</div>
 						</div>
 					{/each}
 				</div>
 
+				<!-- Named Tenant Era Strips aligned directly beneath the 2019–2026 year grid -->
+				{#if tenantEras.length > 0}
+					<div class="era-section" aria-label="Known storefront tenants by year">
+						<span class="era-kicker">KNOWN TENANTS BY ERA</span>
+						<div
+							class="era-grid"
+							style="grid-template-columns: repeat({timelineYears.length}, minmax(0, 1fr))"
+						>
+							{#each tenantEras as era (era.id)}
+								<div
+									class="era-bar status-{era.status}"
+									style="grid-column: {era.startCol} / {era.endCol}"
+									title="{era.name} ({era.category}) · {era.rangeLabel}"
+								>
+									<strong class="era-name">{era.name}</strong>
+									<span class="era-span">{era.rangeLabel}</span>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
 				<!-- Interactive Year Inspector Strip (updates on hover; click any bar/chip for full unit breakdown) -->
 				{#if inspectedYearCell}
 					{@const inspUnits = orderedUnits(inspectedYearCell.rec)}
+					{@const inspEvents = yearEventsMap[inspectedYearCell.year] || []}
 					<div class="year-inspector-wrap">
 						<div class="year-inspector" aria-live="polite">
-							<span class="yi-yr">{inspectedYearCell.year}</span>
-							{#if inspectedYearCell.rec}
+							<span class="yi-yr">{inspectedYearCell.year}{inspectedYearCell.isLive ? ' Live' : ''}</span>
+							{#if inspectedYearCell.isLive}
+								<span class="yi-summary">{inspectedYearCell.liveDetail || inspectedYearCell.sub}</span>
+							{:else if inspectedYearCell.rec}
 								{@const r = inspectedYearCell.rec}
 								<span class="yi-summary">
 									{r.vacant === 0
@@ -2137,6 +2352,13 @@
 								</div>
 							{:else}
 								<span class="yi-summary muted">No city storefront filing on record for {inspectedYearCell.year}.</span>
+							{/if}
+							{#if inspEvents.length > 0}
+								<div class="yi-events">
+									{#each inspEvents as ev}
+										<span class="yi-ev-pill tone-{ev.tone}">{ev.label}</span>
+									{/each}
+								</div>
 							{/if}
 						</div>
 
@@ -2223,9 +2445,31 @@
 			</section>
 			{/if}
 
+			<!-- 2b. Residential Condo / Co-op Stacking Plan, Unit Roll, Sales & Tax Intelligence -->
+			{#if hasResidentialComponent}
+				<ResidentialStackingPlan
+					profile={residentialProfile}
+					loading={residentialLoading}
+					buildingAddress={dossier.address}
+				/>
+			{/if}
+
 			<!-- 3. Single Compact Tabbed Evidence Panel (replaces 4 giant scrolling lists) -->
 			<section class="evidence-card surface" bind:this={evidenceEl}>
 				<div class="ev-tabs" role="tablist" aria-label="Official NYC building records">
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'timeline'}
+						class="ev-tab"
+						class:active={activeTab === 'timeline'}
+						onclick={() => {
+							activeTab = 'timeline';
+							showAllRows = false;
+						}}
+					>
+						Timeline <em>{unifiedTimeline.length}</em>
+					</button>
 					{#if !isResidentialOnly || dossier.tenants.length > 0}
 						<button
 							type="button"
@@ -2239,21 +2483,6 @@
 							}}
 						>
 							Businesses &amp; Licenses <em>{dossier.tenants.length}</em>
-						</button>
-					{/if}
-					{#if !isResidentialOnly || dossier.dofHistory.length > 0}
-						<button
-							type="button"
-							role="tab"
-							aria-selected={activeTab === 'dof'}
-							class="ev-tab"
-							class:active={activeTab === 'dof'}
-							onclick={() => {
-								activeTab = 'dof';
-								showAllRows = false;
-							}}
-						>
-							Storefront History <em>{dossier.dofHistory.length}</em>
 						</button>
 					{/if}
 					<button
@@ -2313,38 +2542,140 @@
 				</div>
 
 				<div class="ev-body">
-					{#if activeTab === 'dof'}
-						{#if dossier.dofHistory.length === 0}
-							<p class="empty-msg">No commercial storefront filings found with NYC DOF for this building.</p>
+					{#if activeTab === 'timeline'}
+						<div class="tl-filters" role="group" aria-label="Filter timeline events">
+							<button
+								type="button"
+								class="tl-fchip"
+								class:active={timelineFilter === 'all'}
+								onclick={() => (timelineFilter = 'all')}
+							>
+								All <em>{unifiedTimeline.length}</em>
+							</button>
+							{#if unifiedTimeline.some((e) => e.kind === 'live')}
+								<button
+									type="button"
+									class="tl-fchip"
+									class:active={timelineFilter === 'live'}
+									onclick={() => (timelineFilter = 'live')}
+								>
+									Live &amp; Openings
+								</button>
+							{/if}
+							{#if unifiedTimeline.some((e) => e.kind === 'sale')}
+								<button
+									type="button"
+									class="tl-fchip"
+									class:active={timelineFilter === 'sale'}
+									onclick={() => (timelineFilter = 'sale')}
+								>
+									Sales &amp; Deeds
+								</button>
+							{/if}
+							{#if unifiedTimeline.some((e) => e.kind === 'tenant')}
+								<button
+									type="button"
+									class="tl-fchip"
+									class:active={timelineFilter === 'tenant'}
+									onclick={() => (timelineFilter = 'tenant')}
+								>
+									Tenants
+								</button>
+							{/if}
+							{#if unifiedTimeline.some((e) => e.kind === 'permit')}
+								<button
+									type="button"
+									class="tl-fchip"
+									class:active={timelineFilter === 'permit'}
+									onclick={() => (timelineFilter = 'permit')}
+								>
+									Permits
+								</button>
+							{/if}
+							{#if unifiedTimeline.some((e) => e.kind === 'dof')}
+								<button
+									type="button"
+									class="tl-fchip"
+									class:active={timelineFilter === 'dof'}
+									onclick={() => (timelineFilter = 'dof')}
+								>
+									DOF Shifts
+								</button>
+							{/if}
+						</div>
+
+						{#if filteredTimeline.length === 0}
+							<p class="empty-msg">No dated building events recorded in this category yet.</p>
 						{:else}
-							<div class="dof-list">
-								{#each dossier.dofHistory as yr (yr.year)}
-									<div class="dof-row">
-										<div class="dr-yr">
-											<strong>{yr.year}</strong>
-											<span class:vac={yr.vacant > 0}>{yr.vacant}/{yr.total} empty</span>
+							{@const tlRows = showAllRows ? filteredTimeline : filteredTimeline.slice(0, 10)}
+							<ol class="uni-timeline">
+								{#each tlRows as ev (ev.id)}
+									<li class="ut-item tone-{ev.tone}">
+										<span class="ut-dot" aria-hidden="true"></span>
+										<div class="ut-content">
+											<div class="ut-top">
+												<span class="ut-date">{ev.dateLabel}</span>
+												<span class="ut-badge kind-{ev.kind}">{ev.badge}</span>
+												<strong class="ut-title">{ev.title}</strong>
+												{#if ev.href}
+													<a
+														href={ev.href}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="acris-link ut-link"
+													>
+														{ev.hrefLabel || 'Record ↗'}
+													</a>
+												{/if}
+											</div>
+											{#if ev.detail}
+												<p class="ut-detail">{ev.detail}</p>
+											{/if}
 										</div>
-										<div class="dr-units">
-											{#each yr.units as u}
-												<div class="dr-unit" class:vac={u.vacant}>
-													<span class="du-addr">{u.address}</span>
-													<span class="du-act">
-														{u.activity}
-														{#if u.leaseExpiry}
-															· Lease {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}
-														{/if}
-														{u.construction ? ' · Construction' : ''}
-													</span>
-													<span class="du-pill" class:vac={u.vacant}>{u.vacant ? 'Vacant' : 'Open'}</span>
-												</div>
-											{/each}
-										</div>
-									</div>
+									</li>
 								{/each}
-							</div>
-							<p class="dof-note">
-								Note: NYC DOF's 2023–2025 business-type labels are omitted due to a citywide category-mapping error in NYC Open Data; see Businesses &amp; Licenses for verified tenant names.
-							</p>
+							</ol>
+							{#if filteredTimeline.length > 10}
+								<button type="button" class="more-btn" onclick={() => (showAllRows = !showAllRows)}>
+									{showAllRows ? 'Show fewer events' : `Show all ${filteredTimeline.length} timeline events`}
+								</button>
+							{/if}
+						{/if}
+
+						{#if dossier.dofHistory.length > 0}
+							<details class="raw-dof-details" bind:open={showRawDofTable}>
+								<summary class="raw-dof-summary">
+									Raw NYC DOF storefront filings ({dossier.dofHistory.length} years · 2019–{latestDofYear})
+								</summary>
+								<div class="dof-list">
+									{#each dossier.dofHistory as yr (yr.year)}
+										<div class="dof-row">
+											<div class="dr-yr">
+												<strong>{yr.year}</strong>
+												<span class:vac={yr.vacant > 0}>{yr.vacant}/{yr.total} empty</span>
+											</div>
+											<div class="dr-units">
+												{#each yr.units as u}
+													<div class="dr-unit" class:vac={u.vacant}>
+														<span class="du-addr">{u.address}</span>
+														<span class="du-act">
+															{u.activity}
+															{#if u.leaseExpiry}
+																· Lease {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}
+															{/if}
+															{u.construction ? ' · Construction' : ''}
+														</span>
+														<span class="du-pill" class:vac={u.vacant}>{u.vacant ? 'Vacant' : 'Open'}</span>
+													</div>
+												{/each}
+											</div>
+										</div>
+									{/each}
+								</div>
+								<p class="dof-note">
+									Note: NYC DOF's 2023–2025 business-type labels are omitted due to a citywide category-mapping error in NYC Open Data; verified tenant names appear in the Timeline and Businesses &amp; Licenses tabs.
+								</p>
+							</details>
 						{/if}
 					{:else if activeTab === 'tenants'}
 						{#if dossier.tenants.length === 0}
@@ -4456,6 +4787,313 @@
 
 	.more-btn:hover {
 		border-color: var(--ink);
+		color: var(--ink);
+	}
+
+	/* Upgraded 2019–2026 Occupancy Chart: Live 2026 Column, Event Ticks & Named Tenant Eras */
+	.sw.live {
+		background: var(--green);
+		box-shadow: 0 0 0 2px var(--green-bg);
+	}
+
+	.live-col {
+		background: linear-gradient(180deg, rgba(22, 121, 75, 0.06), transparent);
+	}
+
+	.live-chip-sm {
+		display: inline-block;
+		padding: 1px 5px;
+		border-radius: 4px;
+		font-weight: 700;
+		font-size: 10px;
+		background: var(--green-bg);
+		color: var(--green);
+	}
+
+	.state-live-demo .live-chip-sm {
+		background: var(--amber-bg);
+		color: var(--amber);
+	}
+
+	.state-live-closed .live-chip-sm {
+		background: var(--red-bg);
+		color: var(--red);
+	}
+
+	.live-bar {
+		width: 100%;
+		max-width: 34px;
+		height: 46px;
+		border-radius: 5px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		border: 1.5px dashed var(--green);
+		background: var(--green-bg);
+	}
+
+	.live-bar.live-demo {
+		border-color: var(--amber);
+		background: var(--amber-bg);
+	}
+
+	.live-bar.live-closed {
+		border-color: var(--red);
+		background: var(--red-bg);
+	}
+
+	.live-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--green);
+		animation: load-pulse 1.6s ease-in-out infinite;
+	}
+
+	.live-bar.live-demo .live-dot {
+		background: var(--amber);
+	}
+
+	.live-bar.live-closed .live-dot {
+		background: var(--red);
+	}
+
+	.occ-ticks {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		margin-top: 3px;
+	}
+
+	.tick-dot {
+		width: 5px;
+		height: 5px;
+		border-radius: 50%;
+		background: var(--muted-light);
+	}
+	.tick-dot.tone-positive { background: var(--green); }
+	.tick-dot.tone-warning { background: var(--amber); }
+	.tick-dot.tone-negative { background: var(--red); }
+	.tick-dot.tone-accent { background: var(--accent); }
+
+	.era-section {
+		margin-top: 10px;
+		padding-top: 10px;
+		border-top: 1px solid var(--rule);
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.era-kicker {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		letter-spacing: 0.08em;
+		color: var(--muted);
+	}
+
+	.era-grid {
+		display: grid;
+		gap: 5px 6px;
+	}
+
+	.era-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 4px 9px;
+		border-radius: 5px;
+		font-size: 11.5px;
+		background: var(--quiet);
+		border: 1px solid var(--rule);
+		min-width: 0;
+	}
+
+	.era-bar.status-live,
+	.era-bar.status-active {
+		background: var(--green-bg);
+		border-color: rgba(22, 121, 75, 0.28);
+		color: var(--green);
+	}
+
+	.era-bar.status-former {
+		background: var(--quiet);
+		border-color: var(--rule);
+		color: var(--ink-soft);
+	}
+
+	.era-name {
+		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.era-span {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		opacity: 0.78;
+		flex-shrink: 0;
+	}
+
+	.yi-events {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		flex-wrap: wrap;
+		margin-left: auto;
+	}
+
+	.yi-ev-pill {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		padding: 2px 7px;
+		border-radius: 999px;
+		background: var(--quiet);
+		border: 1px solid var(--rule);
+		color: var(--ink-soft);
+	}
+	.yi-ev-pill.tone-positive { background: var(--green-bg); color: var(--green); border-color: rgba(22, 121, 75, 0.25); }
+	.yi-ev-pill.tone-warning { background: var(--amber-bg); color: var(--amber); border-color: rgba(154, 103, 0, 0.25); }
+	.yi-ev-pill.tone-negative { background: var(--red-bg); color: var(--red); border-color: rgba(217, 56, 30, 0.25); }
+	.yi-ev-pill.tone-accent { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+
+	/* Unified Building Timeline Tab */
+	.tl-filters {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+		margin-bottom: 12px;
+	}
+
+	.tl-fchip {
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink-soft);
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		padding: 3.5px 9px;
+		border-radius: 999px;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+
+	.tl-fchip em {
+		font-style: normal;
+		opacity: 0.7;
+	}
+
+	.tl-fchip.active {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: var(--panel);
+	}
+
+	.uni-timeline {
+		list-style: none;
+		margin: 0;
+		padding: 2px 0 2px 14px;
+		border-left: 1.5px solid var(--rule);
+		display: flex;
+		flex-direction: column;
+		gap: 11px;
+	}
+
+	.ut-item {
+		position: relative;
+		padding-left: 10px;
+	}
+
+	.ut-dot {
+		position: absolute;
+		left: -20px;
+		top: 5px;
+		width: 9px;
+		height: 9px;
+		border-radius: 50%;
+		background: var(--muted-light);
+		border: 2px solid var(--panel);
+		box-shadow: 0 0 0 1px var(--rule);
+	}
+
+	.ut-item.tone-positive .ut-dot { background: var(--green); }
+	.ut-item.tone-negative .ut-dot { background: var(--red); }
+	.ut-item.tone-warning .ut-dot { background: var(--amber); }
+	.ut-item.tone-accent .ut-dot { background: var(--accent); }
+
+	.ut-top {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		flex-wrap: wrap;
+		font-size: 12.5px;
+		line-height: 1.4;
+	}
+
+	.ut-date {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--muted);
+		min-width: 64px;
+	}
+
+	.ut-badge {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		padding: 1.5px 6px;
+		border-radius: 3px;
+		background: var(--quiet);
+		color: var(--ink-soft);
+	}
+
+	.ut-badge.kind-live { background: var(--green-bg); color: var(--green); }
+	.ut-badge.kind-sale { background: var(--accent-soft); color: var(--accent); }
+	.ut-badge.kind-permit { background: var(--amber-bg); color: var(--amber); }
+
+	.ut-title {
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.ut-link {
+		margin-left: auto;
+	}
+
+	.ut-detail {
+		margin: 2px 0 0;
+		font-size: 11.5px;
+		color: var(--muted);
+		line-height: 1.45;
+	}
+
+	.raw-dof-details {
+		margin-top: 14px;
+		padding-top: 10px;
+		border-top: 1px dashed var(--rule);
+	}
+
+	.raw-dof-summary {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--muted);
+		cursor: pointer;
+		user-select: none;
+		padding: 2px 0;
+	}
+
+	.raw-dof-summary:hover {
+		color: var(--ink);
+	}
+
+	.raw-dof-details[open] .raw-dof-summary {
+		margin-bottom: 10px;
 		color: var(--ink);
 	}
 

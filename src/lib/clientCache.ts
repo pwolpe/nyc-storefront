@@ -123,6 +123,10 @@ export const acrisClientCache = new ClientCache<{
 	lastSale: { date: string; amount: number } | null;
 	latestMortgage: { date: string; amount: number; label: string } | null;
 }>(1000 * 60 * 30, 120);
+export const residentialClientCache = new ClientCache<import('$lib/types').ResidentialProfile>(
+	1000 * 60 * 30,
+	120
+);
 export const fieldNoteClientCache = new ClientCache<CachedFieldNote>(1000 * 60 * 30, 120);
 export const visionAuditClientCache = new ClientCache<StreetViewAuditResult>(1000 * 60 * 30, 120);
 export const clusterBriefClientCache = new ClientCache<CachedClusterBrief>(1000 * 60 * 30, 80);
@@ -171,6 +175,48 @@ export function warmBuilding(bbl: string, aliases?: string[]): void {
 		});
 		if (!res.ok) return null;
 		return (await res.json()) as BuildingDossier;
+	});
+}
+
+export function warmAcris(bbl: string, aliases?: string[]): void {
+	const clean = (bbl || '').split('.')[0].trim();
+	if (!/^[1-5]\d{9}$/.test(clean) || acrisClientCache.get(clean)) return;
+	const cleanAliases = [
+		...new Set(
+			(aliases || [])
+				.map((s) => (s || '').split('.')[0].trim())
+				.filter((s) => /^[1-5]\d{9}$/.test(s) && s !== clean)
+		)
+	]
+		.sort()
+		.slice(0, 6);
+	const params = new URLSearchParams({ bbl: clean });
+	if (cleanAliases.length > 0) params.set('alias', cleanAliases.join(','));
+	void acrisClientCache.getOrFetch(clean, async () => {
+		const res = await fetch(`/api/acris?${params.toString()}`, {
+			priority: 'low' as RequestPriority
+		});
+		if (!res.ok) return null;
+		return await res.json();
+	});
+}
+
+export function warmResidential(
+	bbl: string,
+	hints?: { bldgClass?: string; unitsRes?: number; stories?: number | null }
+): void {
+	const clean = (bbl || '').split('.')[0].trim();
+	if (!/^[1-5]\d{9}$/.test(clean) || residentialClientCache.get(clean)) return;
+	const params = new URLSearchParams({ bbl: clean });
+	if (hints?.bldgClass) params.set('bldgClass', hints.bldgClass);
+	if (hints?.unitsRes && hints.unitsRes > 0) params.set('unitsRes', String(hints.unitsRes));
+	if (hints?.stories && hints.stories > 0) params.set('stories', String(Math.round(hints.stories)));
+	void residentialClientCache.getOrFetch(clean, async () => {
+		const res = await fetch(`/api/residential?${params.toString()}`, {
+			priority: 'low' as RequestPriority
+		});
+		if (!res.ok) return null;
+		return await res.json();
 	});
 }
 

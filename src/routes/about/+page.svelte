@@ -163,11 +163,21 @@
 						</p>
 					</div>
 					<div class="hood-card">
-						<strong>Live photos, asking rents &amp; verified tips</strong>
+						<strong>Condo &amp; Co-op Stacking Plans</strong>
 						<p>
-							Building pages fuse Street View vision checks, Google Places photos, commercial asking
-							rents, and 1940s tax-photo / ZoLa cross-links — plus a live-verified “Something
-							changed?” tip loop and daily citywide <a href="/pulse">Live Pulse</a> feed.
+							Residential buildings unlock interactive floor-by-line stacking plans built from the
+							NYC DOF 2027 Property Assessment Roll and unit-level sales — showing square footage,
+							common interest %, sponsor/LLC concentration, estimated monthly taxes, HPD open
+							violations, and unit deed history.
+						</p>
+					</div>
+					<div class="hood-card">
+						<strong>Unified Timeline, Live Photos &amp; Verified Tips</strong>
+						<p>
+							Every building weaves DOF occupancy shifts, named tenant eras, DOB permits, ACRIS
+							sales, and live 2026 openings into one chronological timeline — alongside live Google
+							Places photos, asking-rent detection, 1940s tax-photo / ZoLa links, and a verified
+							“Something changed?” tip loop.
 						</p>
 					</div>
 				</div>
@@ -195,6 +205,13 @@
 					<dd>
 						NYC Dept. of Finance ACRIS Real Property Master &amp; Legals (recorded sales,
 						refinancings, commercial leases, air-rights transfers, and zoning lot mergers)
+					</dd>
+
+					<dt>Condo, Co-op &amp; Unit Sales</dt>
+					<dd>
+						NYC DOF FY2027 Property Valuation &amp; Assessment Roll (unit square footage, common
+						interest %, tax class, owners), DOF Annualized &amp; Rolling Sales (through 2026),
+						DOF Co-op/Condo Comparable NOI valuations, and HPD Open Housing Maintenance Violations
 					</dd>
 
 					<dt>Ownership &amp; Shell LLCs</dt>

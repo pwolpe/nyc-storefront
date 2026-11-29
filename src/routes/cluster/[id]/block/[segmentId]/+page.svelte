@@ -6,8 +6,10 @@
 		blockTenantsClientCache,
 		getBlockLots,
 		getMergedLiveReconciliations,
+		warmAcris,
 		warmBlock,
-		warmBuilding
+		warmBuilding,
+		warmResidential
 	} from '$lib/clientCache';
 	import { downloadCsv } from '$lib/csvExport';
 	import { liveSignals } from '$lib/liveSignals.svelte';
@@ -271,14 +273,25 @@
 				}
 			}
 			const featuredLots = lots
-				.filter((l) => /^[1-5]\d{9}$/.test(l.bbl) && (l.vacantCount > 0 || l.storefronts.length > 0))
-				.sort((a, b) => b.vacantCount - a.vacantCount || b.storefronts.length - a.storefronts.length)
+				.filter((l) => /^[1-5]\d{9}$/.test(l.bbl))
+				.sort(
+					(a, b) =>
+						b.vacantCount - a.vacantCount ||
+						b.storefronts.length - a.storefronts.length ||
+						b.unitsRes - a.unitsRes
+				)
 				.slice(0, 4);
 			for (const l of featuredLots) {
-				warmBuilding(
-					l.bbl,
-					l.storefronts.map((sf) => sf.bbl).filter((b): b is string => Boolean(b))
-				);
+				const aliases = l.storefronts.map((sf) => sf.bbl).filter((b): b is string => Boolean(b));
+				warmBuilding(l.bbl, aliases);
+				warmAcris(l.bbl, aliases);
+				if (l.unitsRes > 0 || /^[RCDBAS]/i.test(l.bldgClass || '')) {
+					warmResidential(l.bbl, {
+						bldgClass: l.bldgClass,
+						unitsRes: l.unitsRes,
+						stories: l.floors
+					});
+				}
 			}
 		}, 550);
 		return () => clearTimeout(timer);
