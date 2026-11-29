@@ -121,9 +121,8 @@
 				</p>
 
 				<p>
-					I’m Paul Wolpe, a New Yorker who wants to see this city thrive, and co-founder of the
-					<strong>Wonderful West 15th Street Block Association</strong>. Everything here is open
-					source (MIT) on
+					Built by a New Yorker who wants to see this city thrive. Everything here is open source
+					(MIT) on
 					<a
 						href="https://github.com/pwolpe/nyc-storefront"
 						target="_blank"
@@ -141,8 +140,9 @@
 						<strong>Block-level architecture</strong>
 						<p>
 							Every street elevation is raycast live from NYC MapPLUTO parcel polygons, showing true
-							building widths, heights, corner wraps, historic districts, unused air rights (FAR),
-							and a playable 2019–{dofYear} Time Machine.
+							building widths, heights, corner wraps, chronic multi-year vacancies, rent-stabilized
+							lots, historic districts, unused air rights (FAR), and a playable 2019–{dofYear} Time
+							Machine.
 						</p>
 					</div>
 					<div class="hood-card">
@@ -150,8 +150,8 @@
 						<p>
 							Annual DOF tax filings are cleaned of duplicate Feb/June reports (~1,700/yr) and
 							scrambled 2023+ codes, then layered with live Google Places checks, DOB demolition &amp;
-							buildout permits, and liquor filings so reopened or demolished sites stand out across
-							every building, block, cluster, and the citywide Live Pulse map.
+							buildout permits, and liquor filings across every building, block, cluster, and the
+							dated citywide Live Pulse feed.
 						</p>
 					</div>
 					<div class="hood-card">
@@ -159,25 +159,25 @@
 						<p>
 							Unmasks shell LLCs via NYC HPD and the NY State Dept. of State LLC registry, pairs them
 							with NYC ACRIS deeds, mortgages &amp; commercial leases, and publishes shareable
-							Landlord &amp; City Council District scorecards plus 1-click CSV corridor exports.
+							Landlord &amp; City Council District scorecards.
 						</p>
 					</div>
 					<div class="hood-card">
-						<strong>Condo &amp; Co-op Stacking Plans</strong>
+						<strong>Condo, Co-op &amp; Building Health</strong>
 						<p>
-							Residential buildings unlock interactive floor-by-line stacking plans built from the
-							NYC DOF 2027 Property Assessment Roll and unit-level sales — showing square footage,
-							common interest %, sponsor/LLC concentration, estimated monthly taxes, HPD open
-							violations, and unit deed history.
+							Unlock interactive floor-by-line stacking plans built from the NYC DOF 2027 Property
+							Assessment Roll and unit-level sales — alongside rent-stabilization history, estimated
+							taxes, LL33 energy grades, HPD violations, LL11 façade safety, tax abatements, and
+							City Marshal evictions.
 						</p>
 					</div>
 					<div class="hood-card">
-						<strong>Unified Timeline, Live Photos &amp; Verified Tips</strong>
+						<strong>Unified Timeline, Tenant Eras &amp; Live Photos</strong>
 						<p>
-							Every building weaves DOF occupancy shifts, named tenant eras, DOB permits, ACRIS
-							sales, and live 2026 openings into one chronological timeline — alongside live Google
-							Places photos, asking-rent detection, 1940s tax-photo / ZoLa links, and a verified
-							“Something changed?” tip loop.
+							Every building weaves DOF occupancy shifts, former-to-active tenant eras, DOB permits,
+							ACRIS sales, and live 2026 openings into one chronological timeline — alongside Street
+							View, live Google Places photos, asking-rent detection, and 1940s tax-photo / ZoLa
+							links.
 						</p>
 					</div>
 				</div>
@@ -335,7 +335,6 @@
 		color: var(--ink-soft);
 	}
 
-	.prose strong,
 	.clusters-note p strong {
 		color: var(--ink);
 		font-weight: 600;

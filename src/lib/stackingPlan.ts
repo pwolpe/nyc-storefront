@@ -1,25 +1,68 @@
 import type { BuildingLivePlace, ResidentialUnit, StackingPlanFloor } from './types';
 
+const EXPLICIT_STOREFRONT_TYPE_RE =
+	/\b(restaurant|cafe|coffee|bakery|bar|pub|tavern|lounge|brewery|winery|bistro|diner|pizzeria|steakhouse|deli|bagel|donut|ice\s+cream|dessert|juice|tea|sandwich|burger|sushi|ramen|taco|noodle|food|store|shop|market|supermarket|grocery|convenience|boutique|pharmacy|drugstore|salon|barber|spa|nail|beauty|gym|fitness|yoga|pilates|bank|credit\s+union|dry\s+clean|laundr|florist|flower|bookstore|book\s+store|clothing|shoe|jewelry|optician|eyewear|hardware|pet\s+store|veterinar|dentist|dental|clinic|urgent\s+care|medical|doctor|chiropractor|gallery|art\s+gallery|museum|theater|cinema|hotel|inn|hostel|club|liquor|wine|thrift|vintage|tailor|shoe\s+repair|locksmith|print\s+shop|shipping|post\s+office|auto\s+repair|car\s+wash|gas\s+station)\b/i;
+
+const RETAIL_NAME_KW =
+	/\b(restaurant|cafe|café|coffee|espresso|bakery|bake|bagel|donut|bar|pub|tavern|lounge|bistro|diner|kitchen|grill|pizza|pizzeria|sushi|ramen|taco|burger|deli|bodega|market|supermarket|grocery|shop|store|boutique|salon|barber|spa|nails?|cleaners?|laundry|laundromat|pharmacy|drugs|dental|optician|eyewear|bank|gym|fitness|pilates|yoga|florist|flower|wine|liquor|thrift|vintage|tailor|hardware|pet|vet|clinic|urgent\s+care|gallery|books?|bookstore|comics|tea|boba|gelato|ice\s+cream|hotel|theater|cinema|steakhouse|noodle|sichuan|thai|indian|mexican|italian|seafood|chicken)\b/i;
+
+const NON_STOREFRONT_NAME_RE =
+	/\b(co\.?\s+ltd\.?|ltd\.?|l\.?l\.?c\.?|inc\.?|corp\.?|corporation|holdings|partners|associates|advisors|advisory|ventures|capital|investors|management|mgmt|realty|properties|equities|consulting|consultants?|productions?|entertainment|publishing|communications|media|records|record\s+label|music|audio\s*lab|audiolab|marketing|advertising|public\s+relations|software|technologies|solutions|systems|recruiting|staffing|careers|law\s+office|attorneys?|lawyers?|architects?|engineering|accountants?|accounting|cpa|foundation|council|institute)\b/i;
+
+const NON_STOREFRONT_PRIMARY_TYPE_RE =
+	/\b(public\s+bathroom|restroom|toilet|corporate\s+office|business\s+center|coworking|parking\s+lot|parking\s+garage|apartment\s+building|condominium|housing|transit\s+station|subway\s+station|bus\s+stop|atm|park|city\s+park|national\s+park|garden|botanical|playground|dog\s+park|tourist\s+attraction|historical\s+landmark|landmark|monument|memorial|scenic\s+spot|observation\s+deck|plaza|town\s+square|bridge|pier|marina|fountain|statue|sculpture|hiking|trail|sports\s+school|martial\s+arts|dance\s+school|music\s+school|language\s+school|tutoring|driving\s+school)\b/i;
+
 /**
- * Filter out non-storefront sidewalk infrastructure (Citi Bike docks, ATMs, drop boxes, transit stops)
- * and obvious zero-review non-NYC phantom/spam Google Places pins.
+ * Filter out non-storefront sidewalk infrastructure (Citi Bike docks, ATMs, restrooms, drop boxes, transit stops),
+ * upper-floor B2B/corporate/media office suites, and obvious zero-review non-NYC phantom/spam Google Places pins.
  */
 export function isRealGroundFloorPlace(p: BuildingLivePlace): boolean {
 	if (p.businessStatus !== 'OPERATIONAL' || !p.isGroundFloorRetail) return false;
 	const name = (p.name || '').trim();
 	if (!name) return false;
 	const lower = name.toLowerCase();
+	const primary = (p.primaryType || '').trim();
+
+	if (NON_STOREFRONT_PRIMARY_TYPE_RE.test(primary)) return false;
+
 	if (
-		/\b(citi\s*bike|citibike|atm|bitcoin\s*atm|amazon\s*locker|ups\s*drop|fedex\s*drop|usps\s*collection|mail\s*box|bus\s*stop|bus\s*station|subway\s*station|electric\s*vehicle\s*charging|ev\s*charging|parking\s*meter|shared\s+apt|apartment\s+rental|\d+br\s+in\s+)\b/i.test(
+		/\b(citi\s*bike|citibike|atm|bitcoin\s*atm|btc\s*atm|coinflip|coin\s*cloud|allpoint|moneypass|libertyx|ecoatm|moneygram|western\s+union|ria\s+money\s+transfer|coinstar|redbox|keyme|minute\s*key|amazon\s+locker|amazon\s+hub|ups\s+drop|ups\s+access\s+point|fedex\s+drop|fedex\s+onsite|dhl\s+service\s+point|usps\s+collection|mail\s*box|blue\s+rhino|amerigas|glacier\s+water|primo\s+water|bus\s*stop|bus\s*station|subway\s*station|electric\s*vehicle\s*charging|ev\s*charging|parking\s*meter|shared\s+apt|apartment\s+rental|studio\s+apartment|\d+br\s+in\s+|bathroom|bathrooms|restroom|restrooms|toilet|toilets|washroom|men'?s\s+room|women'?s\s+room|lobby|elevator|mailroom|mail\s+room|loading\s+dock|trash\s+room|boiler\s+room|bike\s+room|package\s+room|leasing\s+office|management\s+office|superintendent|seating\s+steps|high\s+line|playground|dog\s+run|dog\s+park|bike\s+path|greenway|esplanade|promenade|overlook|viewing\s+platform|footbridge|pedestrian\s+bridge|community\s+garden)\b/i.test(
 			lower
 		) ||
 		/^(?:\d+\s*(?:av|ave|st)|[ewns]\s*\d+\s*st)\s*\/\s*(?:\d+\s*(?:av|ave|st)|[ewns]\s*\d+\s*st)$/i.test(
 			name
 		) ||
+		/^apartment\s+\d+\b/i.test(lower) ||
 		/-\s*apartment$/i.test(lower)
 	) {
 		return false;
 	}
+
+	// Zero-review residential studios & short-term lodging pins (e.g. "Pryce Le Studio", Airbnb units)
+	if (
+		(p.reviewCount ?? 0) === 0 &&
+		(/\b(art\s+studio|photo\s+studio|design\s+studio|music\s+studio|recording\s+studio|lodging|vacation\s+rental|short[- ]term\s+rental|guest\s+house)\b/i.test(
+			primary
+		) ||
+			/\b(art\s+studio|le\s+studio|loft\s+studio|photo\s+studio)\b/i.test(lower))
+	) {
+		return false;
+	}
+
+	const hasExplicitStorefrontType = EXPLICIT_STOREFRONT_TYPE_RE.test(primary);
+	const hasRetailNameKw = RETAIL_NAME_KW.test(lower);
+
+	if (!hasExplicitStorefrontType) {
+		if (NON_STOREFRONT_NAME_RE.test(lower) && !hasRetailNameKw) {
+			return false;
+		}
+		const isGenericOrBlankType =
+			!primary || /^(?:services?|business|establishment|point\s+of\s+interest|office)$/i.test(primary);
+		if (isGenericOrBlankType && (p.reviewCount ?? 0) === 0 && !hasRetailNameKw) {
+			return false;
+		}
+	}
+
 	if (
 		(p.reviewCount ?? 0) === 0 &&
 		/\bof\s+(?:greater\s+)?(st\.?\s*louis|chicago|texas|florida|california|atlanta|dallas|houston|miami|seattle|boston|denver|phoenix)\b/i.test(

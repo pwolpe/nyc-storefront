@@ -25,7 +25,7 @@ export const STABLE_BRIEF_TTL_MS = 1000 * 60 * 60 * 72; // 72h for steady storef
 export const FAST_BRIEF_TTL_MS = 1000 * 60 * 60 * 24; // 24h for buildouts / planned openings
 
 export const buildingBriefCache = new PersistentCache<BuildingBriefResponse>(
-	'ai-building-brief-v11',
+	'ai-building-brief-v13',
 	STABLE_BRIEF_TTL_MS,
 	1200
 );

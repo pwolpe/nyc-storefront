@@ -5,7 +5,6 @@
 	import type { ClusterProps } from '$lib/types';
 	import type { DistrictScorecardResponse } from '../../api/district/[id]/+server';
 	import { numFmt, pct, ptsDiff } from '$lib/format';
-	import { downloadCsv } from '$lib/csvExport';
 	import { warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
@@ -44,22 +43,6 @@
 			cancelled = true;
 		};
 	});
-
-	function exportDistrictCsv() {
-		if (!scorecard) return;
-		downloadCsv(
-			`nyc-council-district-${scorecard.district}-storefronts.csv`,
-			['Status', 'Address', 'Owner', 'Detail', 'BBL', 'URL'],
-			scorecard.notableSites.map((s) => [
-				s.status,
-				s.address,
-				s.owner,
-				s.label,
-				s.bbl,
-				`https://nycstorefront.com${s.href}`
-			])
-		);
-	}
 </script>
 
 <svelte:head>
@@ -96,14 +79,6 @@
 						compact
 						summary="NYC Council District {districtNum} Storefront Scorecard: {scorecard ? `${pct(scorecard.vacancyRate, 1)} vacancy (${scorecard.vacantStorefronts}/${scorecard.totalStorefronts} empty)` : ''}"
 					/>
-					<button
-						type="button"
-						class="export-btn"
-						onclick={exportDistrictCsv}
-						disabled={!scorecard || scorecard.notableSites.length === 0}
-					>
-						Export CSV ↓
-					</button>
 				</div>
 			</div>
 
@@ -272,18 +247,6 @@
 		border: 1px solid var(--line);
 		border-radius: 5px;
 		background: #ffffff;
-	}
-
-	.export-btn {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 6px 11px;
-		border: 1px solid var(--ink);
-		border-radius: 5px;
-		background: var(--ink);
-		color: #ffffff;
-		cursor: pointer;
 	}
 
 	.kpis {

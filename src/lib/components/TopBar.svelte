@@ -83,8 +83,8 @@
 
 	const EXAMPLE_PROMPTS = [
 		'Where in Brooklyn is vacancy getting worse?',
-		'Grand Sichuan on 9th Ave',
-		'Baden Baden in K-Town'
+		'Where are the fullest retail streets in Queens?',
+		'Which Manhattan avenues have the highest vacancy right now?'
 	];
 
 	function pointInRing(lng: number, lat: number, ring: number[][]): boolean {

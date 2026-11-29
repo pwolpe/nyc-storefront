@@ -1,11 +1,10 @@
 <script lang="ts">
-	import { downloadCsv } from '$lib/csvExport';
 	import type { ResidentialProfile, ResidentialUnit, StackingPlanFloor } from '$lib/types';
 
 	let {
 		profile,
 		loading = false,
-		buildingAddress = ''
+		buildingAddress: _buildingAddress = ''
 	}: {
 		profile: ResidentialProfile | null;
 		loading?: boolean;
@@ -256,55 +255,6 @@
 		});
 		return list;
 	});
-
-	function exportUnitsCsv() {
-		if (!profile) return;
-		const slug = (buildingAddress || profile.bbl).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
-		if (profile.units.length > 0) {
-			const headers = [
-				'Unit',
-				'Floor',
-				'Line',
-				'Category',
-				'UnitBBL',
-				'SqFt',
-				'CommonInterestPct',
-				'LastSalePrice',
-				'LastSaleDate',
-				'LastSalePSF',
-				'DOFMarketValue',
-				'EstMonthlyTax',
-				'Owner'
-			];
-			const rows = profile.units.map((u) => [
-				u.unitNumber,
-				u.floorKey,
-				u.lineKey,
-				u.category,
-				u.unitBbl || profile.bbl,
-				u.sqft ?? '',
-				u.commonInterestPct ?? '',
-				u.lastSalePrice ?? '',
-				u.lastSaleDate ?? '',
-				u.lastSalePsf ?? '',
-				u.marketValue ?? '',
-				u.estMonthlyTax ?? '',
-				u.owner ?? ''
-			]);
-			downloadCsv(`${slug}-units.csv`, headers, rows);
-		} else if (profile.sales.length > 0) {
-			const headers = ['Date', 'Unit', 'Price', 'SqFt', 'PricePerSqFt', 'BuildingClass'];
-			const rows = profile.sales.map((s) => [
-				s.date,
-				s.unit || 'Building',
-				s.price,
-				s.sqft ?? '',
-				s.pricePerSqft ?? '',
-				s.bldgClass
-			]);
-			downloadCsv(`${slug}-sales.csv`, headers, rows);
-		}
-	}
 </script>
 
 {#if loading && !profile}
@@ -382,15 +332,13 @@
 							Energy Grade {eg.grade}{#if eg.score} · {eg.score}/100{/if}
 						</span>
 					{/if}
-					{#if profile.bedbugReport}
+					{#if profile.bedbugReport && profile.bedbugReport.infestedUnits > 0}
 						{@const bb = profile.bedbugReport}
 						<span
-							class="res-badge"
-							class:good={bb.infestedUnits === 0}
-							class:warn={bb.infestedUnits > 0}
-							title="NYC HPD Annual Bedbug Filing ({formatShortDate(bb.filingDate)}){bb.totalUnits ? ` · ${bb.totalUnits} dwelling units` : ''}{bb.infestedUnits > 0 && bb.eradicatedUnits > 0 ? ` · ${bb.eradicatedUnits} eradicated` : ''}"
+							class="res-badge warn"
+							title="NYC HPD Annual Bedbug Filing ({formatShortDate(bb.filingDate)}){bb.totalUnits ? ` · ${bb.totalUnits} dwelling units` : ''}{bb.eradicatedUnits > 0 ? ` · ${bb.eradicatedUnits} eradicated` : ''}"
 						>
-							Bedbugs: {bb.infestedUnits === 0 ? '0 reported' : `${bb.infestedUnits} ${bb.infestedUnits === 1 ? 'unit' : 'units'}`} · {bb.filingDate.slice(0, 4)}
+							Bedbugs: {bb.infestedUnits} {bb.infestedUnits === 1 ? 'unit' : 'units'} · {bb.filingDate.slice(0, 4)}
 						</span>
 					{/if}
 					{#if profile.taxAbatements && profile.taxAbatements.length > 0}
@@ -411,11 +359,10 @@
 							Tax Lien Sale · {formatShortDate(profile.taxLien.month)}
 						</span>
 					{/if}
-					{#if profile.facadeSafety}
+					{#if profile.facadeSafety && profile.facadeSafety.status !== 'SAFE'}
 						{@const fs = profile.facadeSafety}
 						<span
 							class="res-badge"
-							class:good={fs.status === 'SAFE'}
 							class:mild={fs.status === 'SWARMP' || fs.status === 'NO_REPORT'}
 							class:warn={fs.status === 'UNSAFE'}
 							title="NYC DOB Local Law 11 (FISP) Façade Safety Inspection{fs.cycle ? ` · Cycle ${fs.cycle}` : ''}{fs.filingDate ? ` · Filed ${formatShortDate(fs.filingDate)}` : ''}"
@@ -438,12 +385,6 @@
 					{/if}
 				</div>
 			</div>
-
-			{#if profile.units.length > 0 || profile.sales.length > 0}
-				<button type="button" class="csv-btn" onclick={exportUnitsCsv} title="Download unit & sales data as CSV">
-					Export CSV ↓
-				</button>
-			{/if}
 		</div>
 
 		<!-- KPI Summary Strip -->
@@ -503,18 +444,40 @@
 					{/if}
 				</div>
 			{/if}
-			{#if profile.energyGrade?.ghgTons && (profile.ownershipKind === 'civic' || profile.ownershipKind === 'other')}
-				<div class="kpi-cell">
-					<span class="kpi-label">Annual Emissions (LL84)</span>
-					<strong class="kpi-val">{profile.energyGrade.ghgTons.toLocaleString()} t</strong>
-					<span class="kpi-sub">CO2e/yr{profile.energyGrade.reportYear ? ` · ${profile.energyGrade.reportYear}` : ''}</span>
-				</div>
-			{/if}
-			{#if profile.energyGrade?.siteEui && (profile.ownershipKind === 'civic' || profile.ownershipKind === 'other')}
-				<div class="kpi-cell">
-					<span class="kpi-label">Energy Intensity</span>
-					<strong class="kpi-val">{profile.energyGrade.siteEui}</strong>
-					<span class="kpi-sub">kBtu / sq ft · LL84</span>
+			{#if profile.rentStabilization}
+				{@const rs = profile.rentStabilization}
+				{@const rsVals = rs.history.filter((h) => h.units !== null).map((h) => h.units as number)}
+				{@const rsChanged = rsVals.length >= 2 && new Set(rsVals).size > 1}
+				{@const rsPct = profile.residentialUnitCount > 0 ? Math.round((rs.latestUnits / profile.residentialUnitCount) * 100) : null}
+				{@const rsTooltip = `NYC DOF Rent Stabilization (${rs.earliestYear}–${rs.latestYear}): ` + rs.history.map((h) => `${h.year}: ${h.units ?? '—'}`).join(' · ')}
+				<div class="kpi-cell" title={rsTooltip}>
+					<span class="kpi-label">Rent-Stabilized ({rs.latestYear})</span>
+					<div class="kpi-val-row">
+						<strong class="kpi-val">
+							{rs.latestUnits}{profile.residentialUnitCount > 0 ? ` of ${profile.residentialUnitCount}` : ''}
+						</strong>
+						{#if rsChanged}
+							<span class="rs-spark" aria-hidden="true">
+								{#each rs.history as h (h.year)}
+									{@const ratio = h.units !== null && rs.peakUnits > 0 ? Math.max(0.14, h.units / rs.peakUnits) : 0}
+									<i
+										class="rs-spark-bar"
+										class:empty={h.units === null || h.units === 0}
+										style="height: {h.units !== null && h.units > 0 ? Math.round(ratio * 16) : 2}px"
+									></i>
+								{/each}
+							</span>
+						{/if}
+					</div>
+					<span class="kpi-sub">
+						{#if rs.earliestYear !== rs.latestYear && rs.netChange !== 0}
+							{rs.netChange > 0 ? `Up +${rs.netChange}` : `Down ${rs.netChange}`} since {rs.earliestYear}{#if rsPct !== null} · {rsPct}%{/if}
+						{:else if rsPct !== null}
+							{rsPct}% · unchanged since {rs.earliestYear}
+						{:else}
+							Unchanged since {rs.earliestYear}
+						{/if}
+					</span>
 				</div>
 			{/if}
 			{#if profile.stats.recentSales24m > 0}
@@ -562,44 +525,6 @@
 					{#if dc.netOperatingIncome} · NOI <strong>{compactMoney(dc.netOperatingIncome)}/yr</strong>{/if}
 					{#if dc.marketValuePerSqft} · DOF Benchmark <strong>${dc.marketValuePerSqft}/sf</strong>{/if}
 				</span>
-			</div>
-		{/if}
-
-		<!-- Neutral DOF Rent Stabilization Count History (2018–2024 tax bills) -->
-		{#if profile.rentStabilization}
-			{@const rs = profile.rentStabilization}
-			<div class="rs-box" aria-label="NYC DOF rent-stabilized unit history">
-				<div class="rs-top">
-					<span class="co-tag">DOF RENT STABILIZATION · {rs.earliestYear}–{rs.latestYear}</span>
-					<span class="rs-summary">
-						<strong>{rs.latestUnits}</strong>
-						{#if profile.residentialUnitCount > 0}
-							of {profile.residentialUnitCount}
-						{/if}
-						{rs.latestUnits === 1 ? 'unit' : 'units'} registered stabilized in {rs.latestYear}
-						{#if rs.earliestYear !== rs.latestYear}
-							<em class="rs-delta">
-								({rs.netChange === 0
-									? `unchanged since ${rs.earliestYear}`
-									: `${rs.netChange > 0 ? `+${rs.netChange}` : rs.netChange} vs ${rs.earliestYear}`})
-							</em>
-						{/if}
-					</span>
-				</div>
-				<div class="rs-years">
-					{#each rs.history as h (h.year)}
-						{@const ratio = h.units !== null && rs.peakUnits > 0 ? Math.max(0.08, h.units / rs.peakUnits) : 0}
-						<div class="rs-col" title="{h.year}: {h.units === null ? 'No filing' : `${h.units} stabilized units`}">
-							<span class="rs-num">{h.units ?? '—'}</span>
-							<div class="rs-bar-track">
-								{#if h.units !== null && h.units > 0}
-									<span class="rs-bar" style="height: {Math.round(ratio * 24)}px"></span>
-								{/if}
-							</div>
-							<span class="rs-yr">{h.year}</span>
-						</div>
-					{/each}
-				</div>
 			</div>
 		{/if}
 
@@ -1005,8 +930,8 @@
 			</div>
 		{/if}
 
-		<!-- Same-Block Comparable Buildings (from recorded NYC DOF sales on this tax block) -->
-		{#if profile.blockComps && profile.blockComps.length > 0}
+		<!-- Same-Block Comparable Buildings (residential buildings only) -->
+		{#if profile.blockComps && profile.blockComps.length > 0 && profile.ownershipKind !== 'other' && profile.ownershipKind !== 'civic'}
 			<div class="comps-section">
 				<p class="bsb-kicker">SAME-BLOCK RECORDED SALES COMPS</p>
 				<div class="comps-grid">
@@ -1119,23 +1044,6 @@
 		background: var(--red-bg);
 		border-color: rgba(217, 56, 30, 0.28);
 		color: var(--red);
-	}
-
-	.csv-btn {
-		font-family: var(--font-mono);
-		font-size: 0.72rem;
-		padding: 5px 10px;
-		border-radius: 7px;
-		border: 1px solid var(--rule);
-		background: var(--panel);
-		color: var(--ink-soft);
-		cursor: pointer;
-		transition: border-color 0.15s, color 0.15s;
-	}
-
-	.csv-btn:hover {
-		border-color: var(--ink);
-		color: var(--ink);
 	}
 
 	.kpi-strip {
@@ -1985,76 +1893,33 @@
 		cursor: pointer;
 	}
 
-	/* Neutral DOF Rent Stabilization Strip */
-	.rs-box {
-		padding: 10px 12px;
-		border-radius: 8px;
-		background: var(--quiet);
-		border: 1px solid var(--rule);
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.rs-top {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex-wrap: wrap;
-		font-size: 0.8rem;
-		color: var(--ink);
-	}
-
-	.rs-delta {
-		font-style: normal;
-		font-family: var(--font-mono);
-		font-size: 0.72rem;
-		color: var(--muted);
-		margin-left: 4px;
-	}
-
-	.rs-years {
-		display: grid;
-		grid-template-columns: repeat(7, minmax(0, 1fr));
-		gap: 6px;
-		padding-top: 2px;
-	}
-
-	.rs-col {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 3px;
-	}
-
-	.rs-num {
-		font-family: var(--font-mono);
-		font-size: 0.68rem;
-		font-weight: 600;
-		color: var(--ink-soft);
-	}
-
-	.rs-bar-track {
-		height: 24px;
-		width: 100%;
-		max-width: 28px;
+	/* Inline Rent Stabilization Micro-Sparkline (only shown when count changed 2018–2024) */
+	.kpi-val-row {
 		display: flex;
 		align-items: flex-end;
-		justify-content: center;
-		border-bottom: 1px solid var(--rule);
+		justify-content: space-between;
+		gap: 8px;
 	}
 
-	.rs-bar {
-		width: 100%;
-		border-radius: 2px 2px 0 0;
+	.rs-spark {
+		display: inline-flex;
+		align-items: flex-end;
+		gap: 2px;
+		height: 16px;
+		padding-bottom: 1px;
+		flex-shrink: 0;
+	}
+
+	.rs-spark-bar {
+		display: block;
+		width: 4px;
+		border-radius: 1px 1px 0 0;
 		background: var(--ink-soft);
 		opacity: 0.72;
 	}
 
-	.rs-yr {
-		font-family: var(--font-mono);
-		font-size: 0.62rem;
-		color: var(--muted);
+	.rs-spark-bar.empty {
+		opacity: 0.22;
 	}
 
 	/* Same-Block Comps Strip */

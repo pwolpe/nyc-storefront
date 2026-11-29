@@ -166,7 +166,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v13:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v17:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -367,14 +367,14 @@ async function fetchFreshDossier(
 	] = await Promise.all([
 		plutoPromise,
 		fetchJsonSafe<Record<string, string>>(dofUrl, isCondoBilling ? 6000 : 4500),
-		fetchJsonSafe<Record<string, string>>(oathUrl, 3200),
+		fetchJsonSafe<Record<string, string>>(oathUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(c311Url, 3200),
 		fetchJsonSafe<Record<string, string>>(dobNowUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(dobLegacyUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(dohmhUrl, 3500),
 		fetchJsonSafe<Record<string, string>>(dcwpUrl, 3500),
-		fetchJsonSafe<Record<string, string>>(openRestUrl, 2800),
-		fetchJsonSafe<Record<string, string>>(oathHistUrl, 3000),
+		fetchJsonSafe<Record<string, string>>(openRestUrl, 3200),
+		fetchJsonSafe<Record<string, string>>(oathHistUrl, 7500),
 		fetchObjectSafe<ParcelGeo>(parcelUrl, 3500),
 		earlySvPromise
 	]);
@@ -655,7 +655,7 @@ async function fetchFreshDossier(
 	const STOREFRONT_KW =
 		/\b(RESTAURANT|RESTAURANTS|CAFE|COFFEE|ESPRESSO|TEA|BAR|PUB|TAVERN|LOUNGE|GRILL|DELI|DELICATESSEN|PIZZA|PIZZERIA|BAKERY|BAKE|MARKET|SUPERMARKET|GROCERY|BODEGA|PHARMACY|DRUGS|CLEANERS|CLEANER|LAUNDRY|LAUNDROMAT|SALON|BARBER|NAIL|SPA|SHOP|STORE|CLOTHING|APPAREL|VINTAGE|BOUTIQUE|GALLERY|STUDIO|GYM|FITNESS|WINE|LIQUOR|SPIRITS|DINER|BISTRO|KITCHEN|NOODLE|SUSHI|RAMEN|TACO|BAGEL|BURGER|CHICKEN|SEAFOOD|STEAK|SICHUAN|THAI|INDIAN|MEXICAN|ITALIAN|PET|FLOWER|FLORIST|BOOKS|BOOKSTORE|OPTICAL|EYEWEAR|DENTAL|BANK|HARDWARE|TAILOR|JEWELRY|SHOES|RECORDS|MUSIC|TOYS|GIFT|SMOKE|VAPE)\b/i;
 	const NON_TENANT_KW =
-		/\b(OWNER|EQUITIES|EQUITES|REALTY|RLTY|MGMT|MANAGEMENT|PROPERTIES|PROPERTY|HOLDINGS|HOLDING|CONDO|CONDOMINIUM|CONDIMINIUM|BOARD OF MANAGERS|ESTATES|ASSOCIATES|PARTNERS|PARTNERSHIP|TRUST|DEVELOPMENT|DEVELOPERS|HOUSING|RESIDENCE|TOWER|LOFTS|LOFT|CONSOLIDATED EDISON|CON EDISON|CONED|VERIZON|NATIONAL GRID|SPECTRUM|TIME WARNER|EMPIRE CITY SUBWAY|HAULING|TRANSPORT|TRUCKING|ENGINEERING|CONSTRUCTION|CONTRACTING|CONTRACTORS|PLUMBING|ELECTRIC|ELECTRICAL|MECHANICAL|SCAFFOLD|ELEVATOR|FIRE SYSTEMS|TREAS FOR|COMMITTEE|ACTION CENTER|DEPT OF|CITY OF NEW YORK|MTA|NYCHA|C O |C\/O )\b/i;
+		/\b(OWNER|OWNERS|EQUITIES|EQUITES|REALTY|RLTY|REAL\s+ESTATE|MGMT|MANAGEMENT|PROPERTIES|PROPERTY|HOLDINGS|HOLDING|INVESTORS|INVESTMENT|INVESTMENTS|CAPITAL|VENTURES|FUND|ADVISORS|ADVISORY|LEASING|LANDLORD|SPONSOR|CONDO|CONDOMINIUM|CONDIMINIUM|BOARD OF MANAGERS|ESTATES|ASSOCIATES|PARTNERS|PARTNERSHIP|TRUST|DEVELOPMENT|DEVELOPERS|HOUSING|RESIDENCE|TOWER|LOFTS|LOFT|CONSOLIDATED EDISON|CON EDISON|CONED|VERIZON|NATIONAL GRID|SPECTRUM|TIME WARNER|EMPIRE CITY SUBWAY|HAULING|CARTING|DEMOLITION|EXCAVATION|WRECKING|SCRAP|WASTE|RECYCLING|DISPOSAL|ENVIRONMENTAL|ABATEMENT|ASBESTOS|TRANSPORT|TRUCKING|ENGINEERING|CONSTRUCTION|CONTRACTING|CONTRACTORS|PLUMBING|ELECTRIC|ELECTRICAL|MECHANICAL|SCAFFOLD|SCAFFOLDING|WATERPROOFING|ROOFING|MASONRY|IRONWORK|MILLWORK|INTERIORS|SOLUTIONS|ARCHITECTS?|ARCH\s+MW|ARCHMW|ELEVATOR|FIRE SYSTEMS|TREAS FOR|COMMITTEE|ACTION CENTER|DEPT OF|CITY OF NEW YORK|MTA|NYCHA|C O |C\/O )\b/i;
 
 	const ownerTokens = (pluto.ownername || '')
 		.toUpperCase()
@@ -678,41 +678,77 @@ async function fetchFreshDossier(
 		return 'Storefront Business';
 	};
 
-	// First collapse OATH spelling variants of the same business (e.g. "GRAND SICHUAN INTL" + "GRAND SICHUAN RESTAURANT")
+	// First collapse OATH spelling variants of the same business BEFORE applying repeat-citation thresholds
+	// (e.g. "BILLY MARK'S WEST" 2023 + "BILLY MARKS WEST" 2017 + "BILLYMARKS WEST INC" 2012-2016 -> 1 tenant 2012-2023)
+	const effectiveOathHistRows: Record<string, string>[] =
+		oathHistRows.length > 0
+			? oathHistRows
+			: oathRows
+					.filter((r) => Boolean(r.respondent_last_name))
+					.map((r) => ({
+						respondent_last_name: String(r.respondent_last_name || ''),
+						first_dt: String(r.violation_date || ''),
+						last_dt: String(r.violation_date || ''),
+						cnt: '1'
+					}));
+
 	const oathBizMap = new Map<
 		string,
-		{ name: string; category: string; firstDate: string; lastDate: string; cnt: number }
+		{
+			name: string;
+			category: string;
+			firstDate: string;
+			lastDate: string;
+			cnt: number;
+			hasStorefrontKw: boolean;
+			hasCorpSuffix: boolean;
+		}
 	>();
 
-	for (const row of oathHistRows) {
+	for (const row of effectiveOathHistRows) {
 		const raw = String(row.respondent_last_name || '').trim();
 		if (!raw || raw.length < 4) continue;
 		const upper = raw.toUpperCase();
 		if (NON_TENANT_KW.test(upper)) continue;
-		// Skip address-based landlord LLCs like "11 EAST 36TH LLC" or "229 9TH AVE"
-		if (plutoHouseNum && new RegExp(`^${plutoHouseNum}\\b`).test(upper)) continue;
+		const hasStorefrontKw = STOREFRONT_KW.test(upper);
+		const hasCorpSuffix = /\b(INC|INCORPORATED|LLC|CORP|CORPORATION|LTD|CO)\b/.test(upper);
+		// Skip address-based landlord LLCs like "11 EAST 36TH LLC", "229 9TH AVE", or "ELK 220 E 23"
+		if (plutoHouseNum && !hasStorefrontKw) {
+			if (new RegExp(`^${plutoHouseNum}\\b`).test(upper)) continue;
+			const hasHouseNum = new RegExp(`\\b${plutoHouseNum}\\b`).test(upper);
+			const hasStreetTok =
+				plutoStreetWords.some((w) => new RegExp(`\\b${w}(?:ST|ND|RD|TH)?\\b`).test(upper)) ||
+				new RegExp(`\\b${plutoHouseNum}\\s+(?:E|W|N|S|EAST|WEST|NORTH|SOUTH)\\b`).test(upper);
+			if (hasHouseNum && hasStreetTok) continue;
+		}
 		// Skip matches to building owner name
 		if (ownerTokens.length > 0 && ownerTokens.some((tok) => upper.includes(tok))) continue;
-		// Keep high-precision commercial tenants: either explicit storefront keyword OR repeat corporate entity (>=2 citations)
-		const rowCnt = parseInt(row.cnt || '1', 10) || 1;
-		const isRepeatCorp = rowCnt >= 2 && /\b(INC|INCORPORATED|LLC|CORP|CORPORATION|LTD|CO)\b/.test(upper);
-		if (!STOREFRONT_KW.test(upper) && !isRepeatCorp) continue;
 
 		const cleaned = cleanBusinessName(raw)
 			.replace(/\b(Intl|International)\s+\d+$/i, '')
 			.replace(/\b24$/i, '')
 			.trim();
 		if (!cleaned || cleaned.length < 4) continue;
+		// Skip opaque SPE/shell LLC names when no storefront keyword matched (e.g. "Wfny I", "Abc Xyz Ii")
+		if (!hasStorefrontKw && (/\b(?:I|II|III|IV|V)\s*$/i.test(cleaned) || !/[aeiouy]{1}/i.test(cleaned.split(/\s+/)[0] || ''))) {
+			continue;
+		}
 
-		// Collapse variants sharing the same first 2 distinctive words (including 1-char clerk typos like "Sichnan"/"Sichuan")
+		// Collapse variants ignoring spaces/apostrophes (e.g. "Billy Mark's West" == "Billymarks West")
+		// and also collapse first-2-word stems with 1-2 char clerk typos ("Sichnan"/"Sichuan")
+		const compactStem = cleaned.toLowerCase().replace(/[^a-z0-9]/g, '');
 		const words = cleaned
 			.toLowerCase()
 			.replace(/[^a-z0-9\s]/g, '')
 			.split(/\s+/)
 			.filter((w) => w.length >= 2 && !['the', 'lm', 'ny', 'nyc', 'inc', 'llc'].includes(w));
-		let stem = words.slice(0, 2).join(' ') || cleaned.toLowerCase();
+		let stem = compactStem.length >= 6 ? compactStem : words.slice(0, 2).join(' ') || cleaned.toLowerCase();
 		if (!oathBizMap.has(stem) && stem.length >= 7) {
 			for (const existingKey of oathBizMap.keys()) {
+				if (existingKey.startsWith(stem) || stem.startsWith(existingKey)) {
+					stem = existingKey;
+					break;
+				}
 				if (Math.abs(existingKey.length - stem.length) > 1) continue;
 				let i = 0,
 					j = 0,
@@ -745,19 +781,34 @@ async function fetchFreshDossier(
 
 		const prev = oathBizMap.get(stem);
 		if (!prev) {
-			oathBizMap.set(stem, { name: cleaned, category: cat, firstDate: firstDt, lastDate: lastDt, cnt });
+			oathBizMap.set(stem, {
+				name: cleaned,
+				category: cat,
+				firstDate: firstDt,
+				lastDate: lastDt,
+				cnt,
+				hasStorefrontKw,
+				hasCorpSuffix
+			});
 		} else {
 			prev.cnt += cnt;
+			prev.hasStorefrontKw = prev.hasStorefrontKw || hasStorefrontKw;
+			prev.hasCorpSuffix = prev.hasCorpSuffix || hasCorpSuffix;
+			if (cat !== 'Storefront Business' && prev.category === 'Storefront Business') {
+				prev.category = cat;
+			}
 			if (firstDt && (!prev.firstDate || firstDt < prev.firstDate)) prev.firstDate = firstDt;
 			if (lastDt && (!prev.lastDate || lastDt > prev.lastDate)) prev.lastDate = lastDt;
-			// Prefer the cleaner/more descriptive name (e.g. "Grand Sichuan Restaurant" over "Grand Sichuan Intl")
-			if (cnt > 1 && cleaned.length >= prev.name.length && !/internatinal/i.test(cleaned)) {
+			// Prefer the cleaner/more descriptive name (e.g. "Billymark's West" / "Grand Sichuan Restaurant")
+			if (cleaned.length >= prev.name.length && !/internatinal/i.test(cleaned)) {
 				prev.name = cleaned;
 			}
 		}
 	}
 
 	for (const biz of oathBizMap.values()) {
+		// Keep high-precision commercial tenants: explicit storefront keyword OR repeat corporate entity (>=2 combined citations)
+		if (!biz.hasStorefrontKw && !(biz.cnt >= 2 && biz.hasCorpSuffix)) continue;
 		const lastYr = parseInt((biz.lastDate || '').slice(0, 4), 10) || 0;
 		addTenant({
 			name: biz.name,

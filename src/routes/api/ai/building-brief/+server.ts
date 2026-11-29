@@ -274,7 +274,7 @@ function deriveLiveReconciliation(opts: {
 		);
 
 	const operationalPlaces = opts.livePlaces.filter(
-		(p) => p.businessStatus === 'OPERATIONAL' && (p.reviewCount ?? 0) >= 1 && p.isGroundFloorRetail
+		(p) => isRealGroundFloorPlace(p) && (p.reviewCount ?? 0) >= 1
 	);
 	const closedPlaces = opts.livePlaces.filter(
 		(p) => p.businessStatus === 'CLOSED_PERMANENTLY' && p.isGroundFloorRetail
@@ -330,13 +330,17 @@ function deriveLiveReconciliation(opts: {
 		}
 
 		const isAllVacantDof = latest.vacant >= latest.total;
-		const existingTenantNames = new Set(
-			(opts.tenants || []).map((t) => t.name.toLowerCase().replace(/[^a-z0-9]/g, ''))
-		);
+		const foldName = (s: string) =>
+			s
+				.normalize('NFD')
+				.replace(/[\u0300-\u036f]/g, '')
+				.toLowerCase()
+				.replace(/[^a-z0-9]/g, '');
+		const existingTenantNames = new Set((opts.tenants || []).map((t) => foldName(t.name)));
 
 		const topOp = operationalPlaces.find((p) => {
 			if (isAllVacantDof) return true;
-			const norm = p.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+			const norm = foldName(p.name);
 			return norm.length >= 3 && !existingTenantNames.has(norm);
 		});
 
@@ -581,9 +585,14 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
 	const runGeneration = async (emit?: StreamEmit): Promise<BuildingBriefResponse> => {
 		// 3. Fetch live Google Places ground truth at this address (skip for pure residential buildings)
-		const initialCandidateNames = isNamedBusinessCandidate(postDofFiling?.label)
-			? [postDofFiling!.label]
-			: [];
+		const activeTenantCandidates = (payload.tenants || [])
+			.filter((t) => t.status === 'active' && isNamedBusinessCandidate(t.name))
+			.slice(0, 2)
+			.map((t) => t.name);
+		const initialCandidateNames = [
+			...(isNamedBusinessCandidate(postDofFiling?.label) ? [postDofFiling!.label] : []),
+			...activeTenantCandidates
+		].slice(0, 2);
 		let livePlaces: LivePlaceSignal[] =
 			mapsKey && !isResidentialOnly
 				? await lookupBuildingPlaces({
@@ -642,7 +651,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 							rating: p.rating,
 							reviews: p.reviewCount,
 							type: p.primaryType,
-							groundFloorRetail: p.isGroundFloorRetail
+							floorHint: p.isGroundFloorRetail ? 'address-pin (verify street-level vs upper/basement floor)' : 'upper-floor/non-retail'
 						}))
 				: null,
 			postDofFiling: postDofFiling
@@ -698,7 +707,9 @@ TIMELINE: <construction year> | <architectural origin or historic district>
 Combine the provided NYC public records (DOF filings, tenant/restaurant history, DOB permits, OATH, 311, post-DOF filings, ACRIS sales/mortgages, historic district & unused air rights), live Google Places ground truth (when present), WITH live web search for this exact address to report both the history and what is happening right now as of ${temporal.todayLabel}.
 
 CRITICAL TEMPORAL & GROUND-TRUTH RULES:
-- Treat liveGooglePlaces entries where groundFloorRetail is true as strong live ground truth: an OPERATIONAL retail/food/gallery business with reviews is actively open right now; CLOSED_PERMANENTLY confirms a closing. Do NOT mistake upper-floor offices (groundFloorRetail: false, such as recruiting firms or corporate suites) for ground-floor storefronts!
+- NEVER contradict the building's NYC DOF vacancy history without explicitly explaining the discrepancy! Google Maps frequently omits floor numbers ("Basement", "2nd Floor", "Suite") on multi-story NYC buildings, so an active salon, gym, martial-arts school, or studio pinned at the address may operate upstairs or in the basement while the street-level storefront is empty.
+- When NYC DOF filed the storefront vacant (especially across multiple consecutive years, e.g. consecutiveVacantYears >= 2) while liveGooglePlaces lists active businesses at the address, check via web search whether they actually occupy the street-level storefront or an upper/basement floor. NEVER call them "ground-floor businesses" unless live web evidence confirms street-level retail; instead reconcile clearly (e.g., "NYC DOF has reported the ground-floor storefront vacant since 2019, though X operates in the basement/upstairs" OR "Although DOF 2025 listed the storefront vacant, X has since opened at street level"). Never use the verdict "Mixed ground floor" on a 1-storefront building.
+- Do NOT mistake upper-floor offices (floorHint: "upper-floor/non-retail") for ground-floor storefronts! CLOSED_PERMANENTLY on a confirmed street-level business confirms a closing.
 - Connect the past to the present: whenever a storefront previously housed a notable or longtime NYC business (either listed in tenants/OATH or found via web search — e.g., an iconic former bar, diner, or neighborhood institution), explicitly mention who used to be there alongside who is there now!
 - For vacant storefronts, also check commercial brokerage listings (LoopNet, Crexi, StreetEasy Commercial, Compass, Ripco, Winick, CBRE, Cushman) for an active asking rent ($/mo or $/sf) vs. no active listing.
 - Always compare EVERY article date, season, or opening window (including earlier months and seasons of ${temporal.year}!) against today (${temporal.todayLabel}, ${temporal.seasonLabel}).

@@ -5,7 +5,6 @@
 	import type { LivePulseResponse, PulsePointProps } from '$lib/server/pulseIndex';
 	import type { VerifiedChangeEvent } from '$lib/server/changeLog';
 	import { numFmt, pct } from '$lib/format';
-	import { downloadCsv } from '$lib/csvExport';
 	import { warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
 	import TopBar from '$lib/components/TopBar.svelte';
 
@@ -31,12 +30,31 @@
 	let loading = $state(true);
 
 	type KindFilter = 'all' | 'reopened' | 'redev' | 'opening' | 'buildout';
+	type DateFilter = 'all' | '30d' | '90d';
 	let kindFilter = $state<KindFilter>('all');
+	let dateFilter = $state<DateFilter>('all');
 	let boroFilter = $state<string>('All');
 	let search = $state('');
 	let showCount = $state(40);
 
 	const BOROUGHS = ['All', 'Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'Staten Island'];
+	const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+	function formatShortDate(iso?: string): string {
+		if (!iso) return '';
+		const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+		if (!m) return iso.slice(0, 10);
+		const mo = parseInt(m[2], 10) - 1;
+		const day = parseInt(m[3], 10);
+		return mo >= 0 && mo < 12 ? `${MONTHS[mo]} ${day}, ${m[1]}` : `${m[1]}-${m[2]}-${m[3]}`;
+	}
+
+	function parseIsoUtcMs(iso?: string): number {
+		if (!iso) return 0;
+		const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+		if (!m) return 0;
+		return Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+	}
 
 	onMount(async () => {
 		try {
@@ -67,17 +85,38 @@
 				const c = clusterById.get(p.cid);
 				return {
 					...p,
+					dateMs: parseIsoUtcMs(p.date),
 					borough: c?.borough || 'NYC',
 					clusterName: c?.name || p.cid
 				};
 			})
-			.sort((a, b) => prio[b.kind] - prio[a.kind] || a.address.localeCompare(b.address));
+			.sort(
+				(a, b) =>
+					b.dateMs - a.dateMs || prio[b.kind] - prio[a.kind] || a.address.localeCompare(b.address)
+			);
 	});
+
+	const anchorDateMs = $derived.by(() => {
+		const idxMs = parseIsoUtcMs(pulse?.indexUpdatedAt);
+		const maxSiteMs = allSites.length > 0 ? allSites[0].dateMs : 0;
+		return Math.max(idxMs, maxSiteMs);
+	});
+
+	const updatedLabel = $derived(
+		formatShortDate(pulse?.indexUpdatedAt || pulse?.generatedAt)
+	);
 
 	const filteredSites = $derived.by(() => {
 		const q = search.trim().toLowerCase();
+		const cutoffMs =
+			dateFilter === '30d' && anchorDateMs > 0
+				? anchorDateMs - 30 * 86400 * 1000
+				: dateFilter === '90d' && anchorDateMs > 0
+					? anchorDateMs - 90 * 86400 * 1000
+					: 0;
 		return allSites.filter((s) => {
 			if (kindFilter !== 'all' && s.kind !== kindFilter) return false;
+			if (cutoffMs > 0 && (!s.dateMs || s.dateMs < cutoffMs)) return false;
 			if (boroFilter !== 'All' && s.borough !== boroFilter) return false;
 			if (
 				q &&
@@ -101,24 +140,6 @@
 			.sort((a, b) => b.total - a.total || b.reopened - a.reopened)
 			.slice(0, 12);
 	});
-
-	function exportPulseCsv() {
-		const rows = filteredSites.map((s) => [
-			s.kind,
-			s.label,
-			s.address,
-			s.borough,
-			s.clusterName,
-			s.detail,
-			s.bbl,
-			`https://nycstorefront.com/cluster/${s.cid}/block/${s.sid}/building/${s.bbl}`
-		]);
-		downloadCsv(
-			`nyc-storefront-live-pulse-${new Date().toISOString().slice(0, 10)}.csv`,
-			['Type', 'Business / Signal', 'Address', 'Borough', 'Cluster', 'Detail', 'BBL', 'URL'],
-			rows
-		);
-	}
 </script>
 
 <svelte:head>
@@ -132,22 +153,14 @@
 		<header class="pulse-head surface">
 			<div class="ph-top">
 				<div>
-					<span class="kicker">NYC Live Pulse · Since DOF {dofYear}</span>
+					<span class="kicker">
+						NYC Live Pulse · Since DOF {dofYear}{updatedLabel ? ` · Updated ${updatedLabel}` : ''}
+					</span>
 					<h1>What’s opening, reopening &amp; redeveloping right now</h1>
 					<p class="ph-sub">
 						Every DOF-vacant storefront showing post-{dofYear} life — verified reopenings, active
 						liquor/restaurant openings, commercial buildouts, and demolition/redevelopment sites.
 					</p>
-				</div>
-				<div class="ph-actions">
-					<button
-						type="button"
-						class="export-btn"
-						onclick={exportPulseCsv}
-						disabled={filteredSites.length === 0}
-					>
-						Export CSV ({numFmt(filteredSites.length)}) ↓
-					</button>
 				</div>
 			</div>
 
@@ -224,6 +237,15 @@
 						{/each}
 					</div>
 					<div class="filter-right">
+						<select
+							bind:value={dateFilter}
+							aria-label="Filter by timeframe"
+							onchange={() => (showCount = 40)}
+						>
+							<option value="all">All {dofYear + 1}</option>
+							<option value="30d">Last 30 days</option>
+							<option value="90d">Last 90 days</option>
+						</select>
 						<select bind:value={boroFilter} aria-label="Filter by borough">
 							{#each BOROUGHS as b}
 								<option value={b}>{b === 'All' ? 'All boroughs' : b}</option>
@@ -272,18 +294,25 @@
 										<span class="sr-detail">{s.detail}</span>
 									{/if}
 								</div>
-								<div class="sr-links">
-									<a
-										href="/cluster/{s.cid}/block/{s.sid}/building/{s.bbl}"
-										class="sr-btn"
-										onmouseenter={() => {
-											warmBuilding(s.bbl);
-											warmResidential(s.bbl);
-										}}
-									>
-										Building →
-									</a>
-									<a href="/cluster/{s.cid}/block/{s.sid}" class="sr-btn subtle">Block</a>
+								<div class="sr-right">
+									{#if s.date}
+										<span class="sr-date" title="Filing or verification date: {s.date}">
+											{formatShortDate(s.date)}
+										</span>
+									{/if}
+									<div class="sr-links">
+										<a
+											href="/cluster/{s.cid}/block/{s.sid}/building/{s.bbl}"
+											class="sr-btn"
+											onmouseenter={() => {
+												warmBuilding(s.bbl);
+												warmResidential(s.bbl);
+											}}
+										>
+											Building →
+										</a>
+										<a href="/cluster/{s.cid}/block/{s.sid}" class="sr-btn subtle">Block</a>
+									</div>
 								</div>
 							</div>
 						{/each}
@@ -373,23 +402,6 @@
 		color: var(--muted);
 		max-width: 680px;
 		line-height: 1.5;
-	}
-
-	.export-btn {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 7px 12px;
-		border: 1px solid var(--ink);
-		border-radius: 6px;
-		background: var(--ink);
-		color: #ffffff;
-		cursor: pointer;
-	}
-
-	.export-btn:disabled {
-		opacity: 0.45;
-		cursor: default;
 	}
 
 	.kpi-strip {
@@ -652,6 +664,22 @@
 	.sr-detail {
 		font-size: 11.5px;
 		color: var(--ink-soft);
+	}
+
+	.sr-right {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 6px;
+		flex: none;
+	}
+
+	.sr-date {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
 	}
 
 	.sr-links {

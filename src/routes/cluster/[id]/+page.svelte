@@ -2,7 +2,6 @@
 	import type { PageData } from './$types';
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
-	import { downloadCsv } from '$lib/csvExport';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ClusterGridSvg from '$lib/components/ClusterGridSvg.svelte';
@@ -367,38 +366,6 @@
 					: hardestHitBlocks
 	);
 
-	function exportClusterCsv() {
-		const rows: Array<Array<string | number | boolean>> = [];
-		for (const seg of data.shard.segments) {
-			const det = data.shard.segmentDetails[seg.id];
-			if (!det) continue;
-			for (const sf of det.storefronts || []) {
-				const b = (sf.bbl || '').split('.')[0].trim();
-				const rec = b ? liveByBbl[b] : undefined;
-				const sig = b ? openingsByBbl[b] : undefined;
-				const postDof = rec
-					? `${rec.status}: ${rec.businessName}`
-					: sig
-						? `${sig.kind}: ${sig.label} (${sig.sources.join('+')})`
-						: '';
-				rows.push([
-					seg.streetName,
-					seg.between,
-					sf.address,
-					b,
-					sf.vacant ? 'Vacant' : 'Open',
-					postDof,
-					b ? `https://nycstorefront.com/cluster/${cluster.id}/block/${seg.id}/building/${b}` : ''
-				]);
-			}
-		}
-		downloadCsv(
-			`${cluster.id}-${cluster.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}.csv`,
-			['Street', 'Between', 'Address', 'BBL', `DOF ${dofYear} Status`, `Post-${dofYear} Update`, 'URL'],
-			rows
-		);
-	}
-
 	function segColor(r: number): string {
 		if (r >= 0.25) return '#8f1422';
 		if (r >= 0.16) return '#d9381e';
@@ -450,14 +417,6 @@
 				<div class="ch-top">
 					<span class="kicker">{cluster.borough} · Cluster · DOF {dofYear}</span>
 					<div class="ch-actions">
-						<button
-							type="button"
-							class="csv-btn"
-							onclick={exportClusterCsv}
-							title="Export all storefronts and post-{dofYear} updates in this cluster as CSV"
-						>
-							CSV ↓
-						</button>
 						<ShareButton
 							compact
 							summary="{cluster.name} ({cluster.borough}): {pct(cluster.vacancy_rate, 1)} storefront vacancy ({cluster.vacant_storefronts}/{cluster.total_storefronts} empty)"
@@ -1177,23 +1136,6 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-	}
-
-	.csv-btn {
-		font-family: var(--font-mono);
-		font-size: 10.5px;
-		font-weight: 600;
-		padding: 3px 8px;
-		border: 1px solid var(--rule);
-		border-radius: 5px;
-		background: var(--page);
-		color: var(--ink-soft);
-		cursor: pointer;
-	}
-
-	.csv-btn:hover {
-		border-color: var(--ink);
-		color: var(--ink);
 	}
 
 	.net-sub {

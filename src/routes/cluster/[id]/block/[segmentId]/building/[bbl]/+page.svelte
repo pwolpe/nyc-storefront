@@ -13,8 +13,7 @@
 		BuildingStoryBeat,
 		LandlordXrayResponse,
 		LiveReconciliation,
-		ResidentialProfile,
-		StreetViewAuditResult
+		ResidentialProfile
 	} from '$lib/types';
 	import {
 		buildTenantEras,
@@ -41,7 +40,6 @@
 		getMergedLiveReconciliations,
 		recordClientReconciliation,
 		residentialClientCache,
-		visionAuditClientCache,
 		warmAcris,
 		warmBuilding,
 		warmResidential,
@@ -50,7 +48,6 @@
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
-	import BuildingQuickAsk from '$lib/components/BuildingQuickAsk.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 
@@ -106,86 +103,6 @@
 	let aiFieldVerifying = $state(false);
 	let earlyPlaces = $state<{ bbl: string; places: BuildingLivePlace[]; rec: LiveReconciliation | null } | null>(null);
 	let aiConfigured = $state(true);
-
-	// Verified Local Tip ("Something changed here?")
-	let tipOpen = $state(false);
-	let tipClaim = $state<'reopened' | 'closed' | 'demolished' | 'redevelopment' | 'for_lease'>('reopened');
-	let tipBizName = $state('');
-	let tipNote = $state('');
-	let tipSubmitting = $state(false);
-	let tipResult = $state<{ verified: boolean; message: string } | null>(null);
-
-	async function submitLocalTip(e: Event) {
-		e.preventDefault();
-		if (!dossier || tipSubmitting) return;
-		tipSubmitting = true;
-		tipResult = null;
-		try {
-			const res = await fetch('/api/report-change', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					bbl: dossier.bbl,
-					aliases: data.initialAliases || [],
-					address: dossier.address,
-					borough: dossier.borough,
-					zipcode: dossier.zipcode,
-					lat: dossier.lat,
-					lng: dossier.lng,
-					href: `/cluster/${cluster.id}/block/${seg.id}/building/${dossier.bbl}`,
-					dofYear: latestDofYear,
-					claimType: tipClaim,
-					businessName: tipBizName.trim(),
-					note: tipNote.trim()
-				})
-			});
-			const parsed = (await res.json()) as {
-				ok?: boolean;
-				verified?: boolean;
-				message?: string;
-				liveReconciliation?: LiveReconciliation | null;
-			};
-			tipResult = {
-				verified: Boolean(parsed.verified),
-				message: parsed.message || 'Checked live records.'
-			};
-			if (parsed.verified) {
-				if (parsed.liveReconciliation) {
-					recordClientReconciliation(parsed.liveReconciliation);
-					for (const a of data.initialAliases || []) {
-						recordClientReconciliation({ ...parsed.liveReconciliation, bbl: a });
-					}
-				} else {
-					clearClientReconciliation(dossier.bbl);
-				}
-				fieldNoteClientCache.set(dossier.bbl, {
-					bbl: dossier.bbl,
-					verdictTag:
-						tipClaim === 'reopened'
-							? 'Now open'
-							: tipClaim === 'demolished'
-								? 'Demolished'
-								: tipClaim === 'redevelopment'
-									? 'Redevelopment'
-									: tipClaim === 'for_lease'
-										? 'Active listing'
-										: 'Closed',
-					summary: parsed.message || aiFieldNote?.summary || '',
-					citations: aiFieldNote?.citations || [],
-					webGrounded: true,
-					liveReconciliation: parsed.liveReconciliation ?? null,
-					livePlaces: activeLivePlaces
-				});
-				aiFieldNote = fieldNoteClientCache.get(dossier.bbl);
-				tipBizName = '';
-				tipNote = '';
-			}
-		} catch {
-			tipResult = { verified: false, message: 'Could not reach verification service right now.' };
-		} finally {
-			tipSubmitting = false;
-		}
-	}
 
 	// 🔍 Landlord X-Ray (unmasks shell LLCs via NYC HPD + NYS DOS + finds other empty storefronts in portfolio)
 	let xray = $state<LandlordXrayResponse | null>(null);
@@ -357,10 +274,6 @@
 		}
 	});
 
-	// 👁️ Street View Vision Audit (multimodal facade inspection + Reality Gap detection)
-	let visionAudit = $state<StreetViewAuditResult | null>(null);
-	let visionLoading = $state(false);
-
 	$effect(() => {
 		const d = dossier;
 		if (!d) {
@@ -390,85 +303,6 @@
 				}
 			})
 			.catch(() => {});
-
-		return () => controller.abort();
-	});
-
-	$effect(() => {
-		const d = dossier;
-		if (!d || !d.streetViewAvailable) {
-			visionAudit = null;
-			visionLoading = false;
-			return;
-		}
-		const hasStorefrontSignal =
-			d.dofHistory.length > 0 || d.tenants.length > 0 || (d.retailAreaSqft ?? 0) > 0;
-		const latestRec = d.dofHistory[0];
-		const needsVisionAudit = Boolean(
-			hasStorefrontSignal && ((latestRec && latestRec.vacant > 0) || d.droppedSignal)
-		);
-		if (!needsVisionAudit) {
-			visionAudit = null;
-			visionLoading = false;
-			return;
-		}
-		if (visionAudit?.bbl === d.bbl) return;
-
-		const cachedV = visionAuditClientCache.get(d.bbl);
-		if (cachedV) {
-			visionAudit = cachedV;
-			visionLoading = false;
-			return;
-		}
-
-		const controller = new AbortController();
-		visionAudit = null;
-		visionLoading = true;
-
-		const latest = d.dofHistory[0];
-		const statusForRec = (rec: BuildingDofYear | undefined): 'vacant' | 'open' | 'mixed' | 'none' =>
-			!rec
-				? 'none'
-				: rec.vacant > 0 && rec.occupied === 0
-					? 'vacant'
-					: rec.vacant > 0
-						? 'mixed'
-						: 'open';
-		const dofStatus = statusForRec(latest);
-		const svYear = d.streetViewDate ? parseInt(d.streetViewDate.slice(0, 4), 10) || null : null;
-		const captureYearRec = svYear ? d.dofHistory.find((y) => y.year === svYear) : undefined;
-		const captureYearDofStatus = statusForRec(captureYearRec);
-
-		fetch('/api/ai/streetview-audit', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({
-				bbl: d.bbl,
-				address: d.address,
-				borough: d.borough,
-				lat: d.lat,
-				lng: d.lng,
-				captureDate: d.streetViewDate,
-				dofYear: latest?.year ?? 2025,
-				dofStatus,
-				captureYearDofStatus,
-				dofVacant: latest?.vacant ?? 0,
-				dofTotal: latest?.total ?? 0,
-				knownTenants: d.tenants.slice(0, 4).map((t) => t.name)
-			}),
-			signal: controller.signal
-		})
-			.then((r) => (r.ok ? r.json() : null))
-			.then((res: StreetViewAuditResult | null) => {
-				if (!controller.signal.aborted && res?.configured && res.summary) {
-					visionAuditClientCache.set(d.bbl, res);
-					visionAudit = res;
-				}
-			})
-			.catch(() => {})
-			.finally(() => {
-				if (!controller.signal.aborted) visionLoading = false;
-			});
 
 		return () => controller.abort();
 	});
@@ -1280,34 +1114,66 @@
 	const liveReconciliation = $derived.by<LiveReconciliation | null>(() => {
 		const cleanBbl = (dossier?.bbl || '').split('.')[0].trim();
 		if (!cleanBbl) return null;
-		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.liveReconciliation) {
-			return aiFieldNote.liveReconciliation;
-		}
-		if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl && earlyPlaces.rec) {
-			return earlyPlaces.rec;
-		}
-		const merged = getMergedLiveReconciliations(liveSignals.liveReconciliations);
-		if (merged[cleanBbl]) return merged[cleanBbl];
-		for (const a of data.initialAliases || []) {
-			if (merged[a]) return merged[a];
-		}
+
+		const pickCandidate = (): LiveReconciliation | null => {
+			if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.liveReconciliation) {
+				return aiFieldNote.liveReconciliation;
+			}
+			if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl && earlyPlaces.rec) {
+				return earlyPlaces.rec;
+			}
+			const merged = getMergedLiveReconciliations(liveSignals.liveReconciliations);
+			if (merged[cleanBbl]) return merged[cleanBbl];
+			for (const a of data.initialAliases || []) {
+				if (merged[a]) return merged[a];
+			}
+			if (
+				openingSignal?.kind === 'reopened' ||
+				openingSignal?.kind === 'demolished' ||
+				openingSignal?.kind === 'redevelopment'
+			) {
+				return {
+					bbl: cleanBbl,
+					status: openingSignal.kind,
+					businessName: openingSignal.label,
+					rating: openingSignal.rating ?? null,
+					reviewCount: openingSignal.reviewCount ?? null,
+					source: openingSignal.kind === 'reopened' ? 'google_places' : 'dob_permit',
+					verifiedAt: openingSignal.placesCheckedAt || openingSignal.date || '',
+					dofYear: latestDofYear
+				};
+			}
+			return null;
+		};
+
+		const rec = pickCandidate();
+		if (!rec) return null;
+
+		// Guardrail: on mixed buildings (where >=1 storefront was already open in DOF),
+		// an already-existing tenant (e.g. Tía Pol / Tia Pol) is not a "reopening" of the vacant unit.
+		const latest = dossier?.dofHistory[0];
 		if (
-			openingSignal?.kind === 'reopened' ||
-			openingSignal?.kind === 'demolished' ||
-			openingSignal?.kind === 'redevelopment'
+			rec.status === 'reopened' &&
+			rec.source === 'google_places' &&
+			latest &&
+			latest.occupied > 0 &&
+			latest.vacant > 0 &&
+			rec.businessName
 		) {
-			return {
-				bbl: cleanBbl,
-				status: openingSignal.kind,
-				businessName: openingSignal.label,
-				rating: openingSignal.rating ?? null,
-				reviewCount: openingSignal.reviewCount ?? null,
-				source: openingSignal.kind === 'reopened' ? 'google_places' : 'dob_permit',
-				verifiedAt: openingSignal.placesCheckedAt || openingSignal.date || '',
-				dofYear: latestDofYear
-			};
+			const fold = (s: string) =>
+				s
+					.normalize('NFD')
+					.replace(/[\u0300-\u036f]/g, '')
+					.toLowerCase()
+					.replace(/[^a-z0-9]/g, '');
+			const recKey = fold(rec.businessName);
+			const alreadyKnown = (dossier?.tenants || []).some((t) => {
+				const tk = fold(t.name);
+				return tk.length >= 3 && (tk === recKey || tk.includes(recKey) || recKey.includes(tk));
+			});
+			if (alreadyKnown) return null;
 		}
-		return null;
+		return rec;
 	});
 
 	const liveOperationalRetail = $derived.by(() =>
@@ -1473,12 +1339,20 @@
 		Math.max(1, ...timelineYears.map((t) => t.rec?.total ?? 0))
 	);
 
-	// Active year for the interactive strip underneath the occupancy bar chart
+	// Active year for the interactive strip underneath the occupancy bar chart.
+	// If 2026 Live only repeats the live Places already shown as chips above (and isn't a post-DOF event),
+	// default to the latest DOF year so the user sees the rich unit breakdown without duplicate text.
 	const inspectedYearCell = $derived.by(() => {
-		const targetYr =
-			hoveredYear ??
-			pinnedYear ??
-			(hasLive2026Column ? 2026 : dossier?.dofHistory[0]?.year ?? latestDofYear);
+		const liveCol = timelineYears.find((c) => c.isLive);
+		const liveRepeatsChips = Boolean(
+			liveCol?.liveDetail?.startsWith('Live ground-floor businesses') &&
+				tenantEras.some((e) => e.status === 'live' || e.status === 'active')
+		);
+		const defaultYr =
+			hasLive2026Column && !liveRepeatsChips
+				? 2026
+				: dossier?.dofHistory[0]?.year ?? latestDofYear;
+		const targetYr = hoveredYear ?? pinnedYear ?? defaultYr;
 		return timelineYears.find((c) => c.year === targetYr) ?? timelineYears[timelineYears.length - 1];
 	});
 
@@ -2005,19 +1879,24 @@
 								{aiFieldNote.summary}{#if aiFieldStreaming}<span class="stream-caret" aria-hidden="true"></span>{/if}
 							</p>
 							{#if aiFieldNote.citations.length > 0}
-								<div class="web-cites">
-									{#each aiFieldNote.citations as c}
-										<a
-											href={c.url}
-											target="_blank"
-											rel="noopener noreferrer"
-											class="cite-pill"
-											title={c.url}
-										>
-											{c.title} ↗
-										</a>
-									{/each}
-								</div>
+								<details class="cite-disclosure">
+									<summary class="cite-summary">
+										{aiFieldNote.citations.length} {aiFieldNote.citations.length === 1 ? 'source' : 'sources'} ▾
+									</summary>
+									<div class="web-cites">
+										{#each aiFieldNote.citations as c}
+											<a
+												href={c.url}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="cite-pill"
+												title={c.url}
+											>
+												{c.title} ↗
+											</a>
+										{/each}
+									</div>
+								</details>
 							{/if}
 						{:else if aiFieldLoading && aiConfigured}
 							<div class="fn-head">
@@ -2035,16 +1914,6 @@
 							{#each storyLines as line}
 								<p>{line}</p>
 							{/each}
-						{/if}
-
-						{#if aiConfigured}
-							<BuildingQuickAsk
-								{dossier}
-								residential={residentialProfile}
-								acris={activeAcrisItems}
-								livePlaces={activeLivePlaces}
-								{liveReconciliation}
-							/>
 						{/if}
 					</div>
 
@@ -2183,66 +2052,12 @@
 								Council Dist. {dossier.councilDistrict} →
 							</a>
 						{/if}
-						<button
-							type="button"
-							class="tip-trigger"
-							onclick={() => {
-								tipOpen = !tipOpen;
-								tipResult = null;
-							}}
-						>
-							{tipOpen ? 'Close update' : 'Something changed?'}
-						</button>
-						<span class="ext-bbl" title="NYC Borough-Block-Lot tax parcel ID">BBL {dossier.bbl}</span>
 					</div>
-
-					{#if tipOpen}
-						<form class="tip-box" onsubmit={submitLocalTip}>
-							<div class="tip-head">
-								<span class="tip-kicker">Verified Street Update</span>
-								<span class="tip-sub">We cross-check every tip live against Google Places &amp; public web records before updating.</span>
-							</div>
-							<div class="tip-controls">
-								<select bind:value={tipClaim} aria-label="What changed">
-									<option value="reopened">Now open as a business</option>
-									<option value="closed">Closed / now empty</option>
-									<option value="demolished">Demolished / new construction</option>
-									<option value="redevelopment">Slated for redevelopment</option>
-									<option value="for_lease">Actively for lease</option>
-								</select>
-								{#if tipClaim === 'reopened' || tipClaim === 'closed'}
-									<input
-										type="text"
-										bind:value={tipBizName}
-										placeholder="Business name (e.g. Bar Lento)"
-										maxlength="80"
-									/>
-								{:else}
-									<input
-										type="text"
-										bind:value={tipNote}
-										placeholder="Optional detail (e.g. asking rent, demolition status)"
-										maxlength="180"
-									/>
-								{/if}
-								<button type="submit" class="tip-submit" disabled={tipSubmitting}>
-									{tipSubmitting ? 'Verifying…' : 'Verify & update'}
-								</button>
-							</div>
-							{#if tipResult}
-								<p class="tip-feedback" class:ok={tipResult.verified}>
-									{tipResult.verified ? '✓ ' : ''}{tipResult.message}
-								</p>
-							{/if}
-						</form>
-					{/if}
 				</div>
 
 				<div class="hero-media">
 					<BuildingHeroVisual
 						{dossier}
-						{visionAudit}
-						{visionLoading}
 						{liveReconciliation}
 						livePlaces={activeLivePlaces}
 					/>
@@ -2421,20 +2236,37 @@
 					{/each}
 				</div>
 
-				<!-- Named Tenant Era Strips aligned directly beneath the 2019–2026 year grid -->
+				<!-- Named Tenant Era Chips (Former → Active / Live) -->
 				{#if tenantEras.length > 0}
-					<div class="era-section" aria-label="Known storefront tenants by year">
-						<span class="era-kicker">KNOWN TENANTS BY ERA</span>
-						<div
-							class="era-grid"
-							style="grid-template-columns: repeat({timelineYears.length}, minmax(0, 1fr))"
-						>
-							{#each tenantEras as era (era.id)}
+					{@const formerEras = tenantEras.filter((e) => e.status === 'former' || e.status === 'recent')}
+					{@const currentEras = tenantEras.filter((e) => e.status === 'live' || e.status === 'active')}
+					<div class="era-section" aria-label="Known storefront tenants by era">
+						<div class="era-head">
+							<span class="era-kicker">KNOWN TENANTS BY ERA</span>
+							{#if formerEras.length > 0 && currentEras.length > 0}
+								<span class="era-legend">Former → Active</span>
+							{/if}
+						</div>
+						<div class="era-flow">
+							{#each formerEras as era (era.id)}
 								<div
-									class="era-bar status-{era.status}"
-									style="grid-column: {era.startCol} / {era.endCol}"
+									class="era-chip status-{era.status}"
 									title="{era.name} ({era.category}) · {era.rangeLabel}"
 								>
+									<span class="era-dot"></span>
+									<strong class="era-name">{era.name}</strong>
+									<span class="era-span">{era.rangeLabel}</span>
+								</div>
+							{/each}
+							{#if formerEras.length > 0 && currentEras.length > 0}
+								<span class="era-arrow" aria-hidden="true">→</span>
+							{/if}
+							{#each currentEras as era (era.id)}
+								<div
+									class="era-chip status-{era.status}"
+									title="{era.name} ({era.category}) · {era.rangeLabel}"
+								>
+									<span class="era-dot"></span>
 									<strong class="era-name">{era.name}</strong>
 									<span class="era-span">{era.rangeLabel}</span>
 								</div>
@@ -3298,108 +3130,6 @@
 		color: var(--accent);
 	}
 
-	.tip-trigger {
-		border: 0;
-		background: transparent;
-		padding: 0;
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--ink-soft);
-		cursor: pointer;
-		text-decoration: underline;
-		text-decoration-color: var(--line);
-		text-underline-offset: 2px;
-	}
-
-	.tip-trigger:hover {
-		color: var(--accent);
-		text-decoration-color: var(--accent);
-	}
-
-	.tip-box {
-		margin-top: 10px;
-		padding: 10px 12px;
-		border: 1px solid var(--rule);
-		border-left: 3px solid var(--ink);
-		border-radius: 6px;
-		background: var(--page);
-		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-
-	.tip-head {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 8px;
-	}
-
-	.tip-kicker {
-		font-family: var(--font-mono);
-		font-size: 10px;
-		font-weight: 700;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--ink);
-	}
-
-	.tip-sub {
-		font-size: 11px;
-		color: var(--muted);
-	}
-
-	.tip-controls {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-
-	.tip-controls select,
-	.tip-controls input {
-		font-family: var(--font-body);
-		font-size: 12px;
-		padding: 5px 8px;
-		border: 1px solid var(--line);
-		border-radius: 5px;
-		background: #ffffff;
-		color: var(--ink);
-	}
-
-	.tip-controls input {
-		flex: 1;
-		min-width: 170px;
-	}
-
-	.tip-submit {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 5px 11px;
-		border: 1px solid var(--ink);
-		border-radius: 5px;
-		background: var(--ink);
-		color: #ffffff;
-		cursor: pointer;
-	}
-
-	.tip-submit:disabled {
-		opacity: 0.55;
-		cursor: wait;
-	}
-
-	.tip-feedback {
-		margin: 0;
-		font-size: 11.5px;
-		color: var(--muted);
-	}
-
-	.tip-feedback.ok {
-		color: #0e7c4f;
-		font-weight: 500;
-	}
-
 	/* 1. Editorial 2-Column Hero */
 	.hero-split {
 		display: grid;
@@ -3877,11 +3607,36 @@
 		50% { opacity: 1; }
 	}
 
+	.cite-disclosure {
+		margin-top: 4px;
+	}
+
+	.cite-summary {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
+		cursor: pointer;
+		list-style: none;
+		user-select: none;
+		transition: color 0.12s ease;
+	}
+
+	.cite-summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.cite-summary:hover {
+		color: var(--ink);
+	}
+
 	.web-cites {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 5px;
-		margin-top: 4px;
+		margin-top: 6px;
 	}
 
 	.cite-pill {
@@ -4135,13 +3890,6 @@
 
 	.ext-links a:hover {
 		color: var(--accent);
-	}
-
-	.ext-bbl {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--muted-light);
-		margin-left: auto;
 	}
 
 	/* 2. Visual Storefront Occupancy & Trajectory Chart */
@@ -5090,12 +4838,19 @@
 	.tick-dot.tone-accent { background: var(--accent); }
 
 	.era-section {
-		margin-top: 10px;
-		padding-top: 10px;
+		margin-top: 12px;
+		padding-top: 12px;
 		border-top: 1px solid var(--rule);
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		gap: 8px;
+	}
+
+	.era-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
 	}
 
 	.era-kicker {
@@ -5105,48 +4860,81 @@
 		color: var(--muted);
 	}
 
-	.era-grid {
-		display: grid;
-		gap: 5px 6px;
+	.era-legend {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		color: var(--muted-light);
+		letter-spacing: 0.03em;
 	}
 
-	.era-bar {
+	.era-flow {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-		padding: 4px 9px;
-		border-radius: 5px;
-		font-size: 11.5px;
+		gap: 6px 8px;
+	}
+
+	.era-arrow {
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--muted-light);
+		padding: 0 2px;
+		user-select: none;
+	}
+
+	.era-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		padding: 5px 10px;
+		border-radius: 6px;
+		font-size: 12px;
+		line-height: 1.25;
 		background: var(--quiet);
 		border: 1px solid var(--rule);
-		min-width: 0;
+		color: var(--ink-soft);
+		max-width: 100%;
 	}
 
-	.era-bar.status-live,
-	.era-bar.status-active {
+	.era-chip.status-live,
+	.era-chip.status-active {
 		background: var(--green-bg);
 		border-color: rgba(22, 121, 75, 0.28);
 		color: var(--green);
 	}
 
-	.era-bar.status-former {
+	.era-chip.status-former,
+	.era-chip.status-recent {
 		background: var(--quiet);
 		border-color: var(--rule);
 		color: var(--ink-soft);
 	}
 
+	.era-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		flex-shrink: 0;
+		background: var(--muted-light);
+	}
+
+	.era-chip.status-live .era-dot,
+	.era-chip.status-active .era-dot {
+		background: var(--green);
+	}
+
 	.era-name {
 		font-weight: 600;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		letter-spacing: -0.005em;
 	}
 
 	.era-span {
 		font-family: var(--font-mono);
-		font-size: 10px;
-		opacity: 0.78;
+		font-size: 10.5px;
+		opacity: 0.72;
+		padding-left: 6px;
+		border-left: 1px solid currentColor;
+		border-left-color: color-mix(in srgb, currentColor 22%, transparent);
 		flex-shrink: 0;
 	}
 

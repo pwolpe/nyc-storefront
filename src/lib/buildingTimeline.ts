@@ -71,8 +71,17 @@ function formatEventDate(iso: string, isYearOnly = false): string {
 	return formatMonthYear(iso) || iso.slice(0, 4);
 }
 
+function normTenantKey(name: string): string {
+	return (name || '')
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]/g, '');
+}
+
 /**
- * Build Named Tenant Era horizontal bars aligned strictly to the occupancy chart years (e.g. 2019..2026).
+ * Build Named Tenant Era items (former → active/live) for the occupancy timeline card.
+ * Keeps recent former tenants (up to 4 years prior to the DOF chart window) alongside active/live storefronts.
  */
 export function buildTenantEras(
 	dossier: BuildingDossier,
@@ -83,7 +92,8 @@ export function buildTenantEras(
 	if (chartYears.length === 0) return [];
 	const minYr = chartYears[0];
 	const maxYr = chartYears[chartYears.length - 1];
-	const seen = new Set<string>();
+	const historicalFloor = minYr - 4; // include notable former tenants right before the 2019 DOF window (e.g. 2015–2018)
+	const seen: string[] = [];
 	const bars: TenantEraBar[] = [];
 
 	const addBar = (
@@ -94,48 +104,62 @@ export function buildTenantEras(
 		rawEnd: number,
 		rangeLabel: string
 	) => {
-		const norm = name.toLowerCase().replace(/[^a-z0-9]/g, '');
-		if (!norm || seen.has(norm)) return;
+		const norm = normTenantKey(name);
+		if (!norm) return;
+		const isDup = seen.some(
+			(existing) =>
+				existing === norm ||
+				(norm.length >= 4 && existing.length >= 4 && (existing.includes(norm) || norm.includes(existing)))
+		);
+		if (isDup) return;
+		if (rawEnd < historicalFloor) return; // too far in the past
 		const clampedStart = Math.max(minYr, Math.min(maxYr, rawStart));
 		const clampedEnd = Math.max(clampedStart, Math.min(maxYr, rawEnd));
-		if (rawEnd < minYr) return; // entirely before chart window
-		seen.add(norm);
-		const startCol = chartYears.indexOf(clampedStart) + 1;
-		const endCol = chartYears.indexOf(clampedEnd) + 2;
-		if (startCol < 1 || endCol <= startCol) return;
+		seen.push(norm);
+		const startCol = Math.max(1, chartYears.indexOf(clampedStart) + 1);
+		const endCol = Math.max(startCol + 1, chartYears.indexOf(clampedEnd) + 2);
 		bars.push({
-			id: `${norm}:${clampedStart}-${clampedEnd}`,
+			id: `${norm}:${rawStart}-${rawEnd}`,
 			name,
 			category,
 			status,
-			startYear: clampedStart,
-			endYear: clampedEnd,
+			startYear: rawStart,
+			endYear: rawEnd,
 			startCol,
 			endCol,
 			rangeLabel
 		});
 	};
 
+	const findDossierTenantMatch = (bizName: string) => {
+		const pNorm = normTenantKey(bizName);
+		if (!pNorm) return undefined;
+		return dossier.tenants.find((t) => {
+			const tNorm = normTenantKey(t.name);
+			return tNorm === pNorm || tNorm.includes(pNorm) || pNorm.includes(tNorm);
+		});
+	};
+
 	// 1. Live verified reopening or operational ground-floor Google Places first
 	const liveOpPlaces = livePlaces.filter(isRealGroundFloorPlace);
 	if (liveReconciliation?.status === 'reopened' && liveReconciliation.businessName) {
-		const recYr = parseYearFromDate(liveReconciliation.verifiedAt) || maxYr;
+		const match = findDossierTenantMatch(liveReconciliation.businessName);
+		const recYr =
+			(match ? parseYearFromDate(match.firstDate || match.lastDate) : null) ||
+			parseYearFromDate(liveReconciliation.verifiedAt) ||
+			maxYr;
 		addBar(
 			liveReconciliation.businessName,
 			'Verified live opening',
 			'live',
-			Math.max(minYr, recYr),
+			recYr,
 			maxYr,
-			`Open ${maxYr}`
+			recYr < maxYr ? `${recYr}–present` : `Open ${maxYr}`
 		);
 	}
-	for (const p of liveOpPlaces.slice(0, 3)) {
+	for (const p of liveOpPlaces.slice(0, 4)) {
 		// Check if this place also exists in dossier.tenants so we get its full start year!
-		const pNorm = p.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-		const match = dossier.tenants.find((t) => {
-			const tNorm = t.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-			return tNorm === pNorm || tNorm.includes(pNorm) || pNorm.includes(tNorm);
-		});
+		const match = findDossierTenantMatch(p.name);
 		const startYr = match ? parseYearFromDate(match.firstDate || match.lastDate) || maxYr : maxYr;
 		addBar(
 			p.name,
@@ -143,7 +167,7 @@ export function buildTenantEras(
 			'live',
 			startYr,
 			maxYr,
-			startYr < maxYr ? `${startYr}–${maxYr} (Live)` : `Live ${maxYr}`
+			startYr < maxYr ? `${startYr}–present` : `Live ${maxYr}`
 		);
 	}
 
@@ -152,24 +176,29 @@ export function buildTenantEras(
 		const y1 = parseYearFromDate(t.firstDate) || parseYearFromDate(t.lastDate);
 		const y2 = parseYearFromDate(t.lastDate) || y1;
 		if (!y1 || !y2) continue;
+		const start = Math.min(y1, y2);
+		const end = t.status === 'active' ? Math.max(y2, maxYr) : Math.max(y1, y2);
 		const rangeLabel =
-			y1 === y2
-				? `${y1}`
-				: `${y1}–${t.status === 'active' ? `${Math.max(y2, maxYr)}` : y2}`;
-		addBar(
-			t.name,
-			t.category,
-			t.status,
-			Math.min(y1, y2),
-			t.status === 'active' ? Math.max(y2, maxYr) : Math.max(y1, y2),
-			rangeLabel
-		);
-		if (bars.length >= 5) break;
+			t.status === 'active'
+				? start < maxYr
+					? `${start}–present`
+					: `Active ${maxYr}`
+				: start === end
+					? `${start}`
+					: `${start}–${end}`;
+		addBar(t.name, t.category, t.status, start, end, rangeLabel);
+		if (bars.length >= 6) break;
 	}
 
-	// Sort chronologically by start year, then live/active first
-	bars.sort((a, b) => a.startYear - b.startYear || b.endYear - a.endYear);
-	return bars.slice(0, 5);
+	// Sort former/recent chronologically first, then active/live chronologically
+	const isCurrent = (s: TenantEraBar['status']) => s === 'live' || s === 'active';
+	bars.sort((a, b) => {
+		const ca = isCurrent(a.status) ? 1 : 0;
+		const cb = isCurrent(b.status) ? 1 : 0;
+		if (ca !== cb) return ca - cb;
+		return a.startYear - b.startYear || a.endYear - b.endYear;
+	});
+	return bars.slice(0, 6);
 }
 
 /**

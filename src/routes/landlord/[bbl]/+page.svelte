@@ -5,7 +5,6 @@
 	import type { LandlordXrayResponse } from '$lib/types';
 	import { numFmt, pct } from '$lib/format';
 	import { xrayClientCache, warmBuilding, warmResidential } from '$lib/clientCache';
-	import { downloadCsv } from '$lib/csvExport';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 
@@ -48,39 +47,6 @@
 	const vacRate = $derived(
 		xray && xray.totalStorefronts > 0 ? xray.vacantStorefronts / xray.totalStorefronts : 0
 	);
-
-	function exportLandlordCsv() {
-		if (!xray) return;
-		if (visibleBuildings.length > 0) {
-			downloadCsv(
-				`landlord-portfolio-${bbl}.csv`,
-				['Entity', 'Address', 'Borough', 'BBL', 'Vacant Storefronts', 'Total Storefronts', 'Consecutive Vacant Yrs', 'URL'],
-				visibleBuildings.map((b) => [
-					xray!.entityName,
-					b.address,
-					b.borough,
-					b.bbl,
-					b.vacant,
-					b.total,
-					b.vacantYears,
-					b.href ? `https://nycstorefront.com${b.href}` : ''
-				])
-			);
-		} else if (otherBuildings.length > 0) {
-			downloadCsv(
-				`landlord-portfolio-${bbl}.csv`,
-				['Entity', 'Address', 'Borough', 'BBL', 'Type', 'URL'],
-				otherBuildings.map((b) => [
-					xray!.entityName,
-					b.address,
-					b.borough,
-					b.bbl,
-					'Residential / Non-DOF Retail',
-					b.href ? `https://nycstorefront.com${b.href}` : ''
-				])
-			);
-		}
-	}
 </script>
 
 <svelte:head>
@@ -116,9 +82,6 @@
 							compact
 							summary="{xray.entityName}: {xray.vacantStorefronts}/{xray.totalStorefronts} empty NYC storefronts across {xray.totalBuildings} buildings"
 						/>
-						<button type="button" class="export-btn" onclick={exportLandlordCsv}>
-							Export CSV ↓
-						</button>
 					</div>
 				</div>
 
@@ -298,18 +261,6 @@
 		display: flex;
 		gap: 8px;
 		align-items: center;
-	}
-
-	.export-btn {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 6px 11px;
-		border: 1px solid var(--ink);
-		border-radius: 5px;
-		background: var(--ink);
-		color: #ffffff;
-		cursor: pointer;
 	}
 
 	.kpis {

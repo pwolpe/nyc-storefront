@@ -15,7 +15,7 @@ export interface LivePlaceSignal {
 }
 
 const placesCache = new PersistentCache<LivePlaceSignal[]>(
-	'google-places-live-v4',
+	'google-places-live-v6',
 	1000 * 60 * 60 * 48, // 48h fresh
 	2000
 );
@@ -24,7 +24,7 @@ const FIELD_MASK =
 	'places.displayName,places.formattedAddress,places.businessStatus,places.rating,places.userRatingCount,places.primaryTypeDisplayName,places.types,places.location,places.googleMapsUri,places.currentOpeningHours.openNow,places.photos.name';
 
 const NON_STOREFRONT_TYPE_RE =
-	/\b(corporate|office|employment|recruiting|staffing|consultant|consulting|lawyer|attorney|law\s+firm|legal|accounting|accountant|financial|investment|venture|real\s+estate\s+agency|marketing|advertising|public\s+relations|software|technology|media\s+company|holding|non-?profit|foundation|association|coworking|architect|engineering|insurance\s+agency|executive\s+search|talent\s+agency)\b/i;
+	/\b(corporate|office|employment|recruiting|staffing|consultant|consulting|lawyer|attorney|law\s+firm|legal|accounting|accountant|financial|investment|venture|real\s+estate\s+agency|marketing|advertising|public\s+relations|software|technology|media\s+company|holding|non-?profit|foundation|association|coworking|architect|engineering|insurance\s+agency|executive\s+search|talent\s+agency|public\s+bathroom|restroom|toilet|public_bath|tourist\s+attraction|tourist_attraction|park|playground|dog_park|historical_landmark|landmark|monument|scenic_spot|observation_deck|plaza|sports\s+school|martial\s+arts|dance\s+school|music\s+school|language\s+school)\b/i;
 
 const UPPER_FLOOR_ADDR_RE =
 	/(?:\b(?:suite|ste|floor|fl|room|rm|apt|unit)\s*\.?\s*[2-9]\d*[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*[2-9]\d{1,3}[a-z]?\b)/i;
@@ -39,10 +39,14 @@ function isLikelyGroundFloorRetail(p: RawPlace): boolean {
 	const combinedType = `${primary} ${types}`;
 
 	if (NON_STOREFRONT_TYPE_RE.test(primary)) return false;
-	if (/\b(?:employment_agency|corporate_office|consultant|lawyer|accounting|insurance_agency)\b/i.test(types)) {
+	if (/\b(?:employment_agency|corporate_office|consultant|lawyer|accounting|insurance_agency|public_bath|restroom|tourist_attraction|park|playground|dog_park|historical_landmark|monument|plaza)\b/i.test(types)) {
 		return false;
 	}
-	if (/\b(?:careers|recruiting|staffing|partners\s+llc|capital|advisors|holdings|ventures|consulting)\b/i.test(name)) {
+	if (/\b(?:bathroom|restroom|toilet|washroom|moneygram|western\s+union|coinstar|keyme|minute\s*key|amazon\s+hub|ups\s+access\s+point|fedex\s+onsite|studio\s+apartment|careers|recruiting|staffing|partners\s+llc|capital|advisors|holdings|ventures|consulting)\b/i.test(name)) {
+		return false;
+	}
+	if (/^apartment\s+\d+\b/i.test(name)) return false;
+	if ((p.userRatingCount ?? 0) === 0 && /\b(?:art\s+studio|lodging|vacation\s+rental)\b/i.test(primary)) {
 		return false;
 	}
 	if (!primary && !types && !/\b(?:bar|cafe|coffee|bakery|grill|kitchen|market|deli|pizza|bistro|restaurant|shop|store|salon|spa|gallery|wine|pub|tavern)\b/i.test(name)) {
@@ -188,15 +192,25 @@ async function queryPlacesNearby(opts: {
 	}
 }
 
+function foldMatchKey(s: string): string {
+	return (s || '')
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]/g, '');
+}
+
 function mapAndFilterPlaces(
 	raw: RawPlace[],
 	address: string,
 	lat?: number | null,
 	lng?: number | null,
-	strictRadiusM = 35
+	strictRadiusM = 35,
+	candidateNames: string[] = []
 ): LivePlaceSignal[] {
 	const targetNum = extractHouseNum(address);
 	const targetStreet = normalizeStreetToken(address);
+	const candidateKeys = candidateNames.map(foldMatchKey).filter((k) => k.length >= 4);
 	const out: LivePlaceSignal[] = [];
 	const seen = new Set<string>();
 
@@ -228,9 +242,17 @@ function mapAndFilterPlaces(
 		const placeNum = extractHouseNum(fmtAddr);
 		const numMatches = Boolean(targetNum && placeNum && placeNum === targetNum);
 		const streetMatches = Boolean(targetStreet && fmtAddr.toLowerCase().includes(targetStreet));
+		const nameKey = foldMatchKey(name);
+		// Corner lots often have two valid frontages (e.g. PLUTO "493 West 22 St" vs Empire Diner "210 10th Ave").
+		// Allow a known BBL tenant (DOHMH/DCWP/opening) within 60m even if its Google address is the cross-street frontage!
+		const matchesKnownTenantNearby =
+			candidateKeys.length > 0 &&
+			(dist === null || dist <= 60) &&
+			candidateKeys.some((ck) => nameKey === ck || nameKey.includes(ck) || ck.includes(nameKey));
 
-		// Keep only businesses at this exact building (matching house number + street, or within tight radius without conflicting house number)
+		// Keep only businesses at this exact building (matching house number + street, known corner tenant, or within tight radius without conflicting house number)
 		const isExactBuilding =
+			matchesKnownTenantNearby ||
 			(numMatches && (streetMatches || dist === null || dist <= 95)) ||
 			(dist !== null && dist <= strictRadiusM && (!targetNum || !placeNum || placeNum === targetNum));
 
@@ -332,7 +354,7 @@ export async function lookupBuildingPlaces(opts: {
 	}
 
 	const rawLists = await Promise.all(tasks);
-	const merged = mapAndFilterPlaces(rawLists.flat(), address, opts.lat, opts.lng);
+	const merged = mapAndFilterPlaces(rawLists.flat(), address, opts.lat, opts.lng, 35, cleanNames);
 	placesCache.set(cacheKey, merged);
 	return merged;
 }

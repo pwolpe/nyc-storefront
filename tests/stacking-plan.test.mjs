@@ -95,20 +95,38 @@ test('buildStackingPlan keeps penthouse flexible while aligning standard floor l
 	assert.equal(classifyUnitCategory('RK', 'RET', 'C'), 'retail');
 });
 
-test('isRealGroundFloorPlace filters Citi Bike, ATMs, and non-NYC zero-review spam', () => {
-	const mk = (name, reviewCount = 0) => ({
+test('isRealGroundFloorPlace filters Citi Bike, ATMs, restrooms, upper-floor offices, and non-NYC spam', () => {
+	const mk = (name, reviewCount = 0, primaryType = 'bar') => ({
 		name,
 		businessStatus: 'OPERATIONAL',
 		rating: reviewCount > 0 ? 4.5 : null,
 		reviewCount,
-		primaryType: 'bar',
+		primaryType,
 		isGroundFloorRetail: true,
 		mapsUrl: null
 	});
-	assert.equal(isRealGroundFloorPlace(mk('The Celly', 34)), true);
-	assert.equal(isRealGroundFloorPlace(mk('Citi Bike: W 29 St & 9 Ave', 5)), false);
-	assert.equal(isRealGroundFloorPlace(mk('SealmaxxPlus of Greater St. Louis', 0)), false);
-	assert.equal(isRealGroundFloorPlace(mk('Bitcoin ATM', 2)), false);
+	// Real ground-floor retail kept
+	assert.equal(isRealGroundFloorPlace(mk('The Celly', 34, 'Bar')), true);
+	assert.equal(isRealGroundFloorPlace(mk('Bar Lento New York', 45, 'Bar')), true);
+	assert.equal(isRealGroundFloorPlace(mk('Rough Trade Records', 500, 'Record Store')), true);
+	assert.equal(isRealGroundFloorPlace(mk('Capital One Café', 120, 'Cafe')), true);
+	// Infrastructure, restrooms, in-store kiosks, and non-NYC spam rejected
+	assert.equal(isRealGroundFloorPlace(mk('Citi Bike: W 29 St & 9 Ave', 5, 'Services')), false);
+	assert.equal(isRealGroundFloorPlace(mk('SealmaxxPlus of Greater St. Louis', 0, null)), false);
+	assert.equal(isRealGroundFloorPlace(mk('Bitcoin ATM', 2, 'ATM')), false);
+	assert.equal(isRealGroundFloorPlace(mk('MoneyGram', 2, 'Banking and Finance')), false);
+	assert.equal(isRealGroundFloorPlace(mk('Western Union', 4, 'Banking and Finance')), false);
+	assert.equal(isRealGroundFloorPlace(mk('Coinstar', 3, 'Services')), false);
+	assert.equal(isRealGroundFloorPlace(mk('23rd Street Lawn and Seating Steps', 0, 'Tourist Attraction')), false);
+	assert.equal(isRealGroundFloorPlace(mk('Pryce Le Studio', 0, 'Art Studio')), false);
+	assert.equal(isRealGroundFloorPlace(mk('Apartment 1287: Chelsea - Studio Apartment', 0, 'Lodging')), false);
+	assert.equal(isRealGroundFloorPlace(mk('Bathroom', 1, 'Public Bathroom')), false);
+	assert.equal(isRealGroundFloorPlace(mk('Bathroom', 0, null)), false);
+	// Upper-floor corporate / media / music offices rejected when not explicit retail
+	assert.equal(isRealGroundFloorPlace(mk('Tommy Boy Music', 7, 'Services')), false);
+	assert.equal(isRealGroundFloorPlace(mk('Disinformation Co Ltd', 1, null)), false);
+	assert.equal(isRealGroundFloorPlace(mk('Proove Accountable Media', 0, 'Services')), false);
+	assert.equal(isRealGroundFloorPlace(mk('audiolab', 0, 'Services')), false);
 });
 
 test('static/data/nyc-rentstab.json ships 45k+ NYC buildings with 2018-2024 counts', async () => {

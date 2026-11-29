@@ -4,24 +4,20 @@
 	import type {
 		BuildingDossier,
 		BuildingLivePlace,
-		LiveReconciliation,
-		StreetViewAuditResult
+		LiveReconciliation
 	} from '$lib/types';
+	import { isRealGroundFloorPlace } from '$lib/stackingPlan';
 	import { streetViewUrl } from '$lib/format';
 	import { BASEMAP_STYLE } from '$lib/mapStyle';
 
 	interface Props {
 		dossier: BuildingDossier;
-		visionAudit?: StreetViewAuditResult | null;
-		visionLoading?: boolean;
 		liveReconciliation?: LiveReconciliation | null;
 		livePlaces?: BuildingLivePlace[];
 	}
 
 	let {
 		dossier,
-		visionAudit = null,
-		visionLoading = false,
 		liveReconciliation = null,
 		livePlaces = []
 	}: Props = $props();
@@ -46,7 +42,7 @@
 	});
 
 	const primaryLivePlace = $derived.by(() => {
-		const retail = livePlaces.filter((p) => p.isGroundFloorRetail && p.businessStatus === 'OPERATIONAL');
+		const retail = livePlaces.filter(isRealGroundFloorPlace);
 		if (liveReconciliation?.businessName) {
 			const target = liveReconciliation.businessName.toLowerCase();
 			const exact = retail.find((p) => p.name.toLowerCase() === target);
@@ -75,46 +71,12 @@
 	});
 
 	const shortCaptureDate = $derived.by(() => {
-		const raw = visionAudit?.captureDate || dossier.streetViewDate;
+		const raw = dossier.streetViewDate;
 		if (!raw) return null;
 		const [yr, mo] = raw.split('-');
 		const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 		const mIdx = parseInt(mo || '', 10) - 1;
 		return mIdx >= 0 && mIdx < 12 ? `${months[mIdx]} ${yr}` : yr;
-	});
-
-	const latestDof = $derived(dossier.dofHistory[0] ?? null);
-
-	const auditMetaBadge = $derived.by(() => {
-		if (!visionAudit) return null;
-		const dofYr = latestDof?.year ?? 2025;
-		if (visionAudit.discrepancy?.flagged) {
-			return shortCaptureDate
-				? `${shortCaptureDate} photo vs. ${dofYr} filing`
-				: `Photo vs. ${dofYr} filing`;
-		}
-		if (latestDof) {
-			const dofVacantAll = latestDof.vacant > 0 && latestDof.occupied === 0;
-			const dofOpenAll = latestDof.vacant === 0 && latestDof.occupied > 0;
-			if (
-				(dofVacantAll && visionAudit.visualStatus === 'vacant') ||
-				(dofOpenAll && visionAudit.visualStatus === 'open')
-			) {
-				return `Matches ${dofYr} filing`;
-			}
-		}
-		return shortCaptureDate ? `${shortCaptureDate} photo` : null;
-	});
-
-	const cameraStatusLabel = $derived.by(() => {
-		if (!visionAudit) return '';
-		const map: Record<StreetViewAuditResult['visualStatus'], string> = {
-			open: 'Open',
-			vacant: 'Vacant',
-			construction: 'Construction',
-			unclear: 'Check'
-		};
-		return map[visionAudit.visualStatus] || 'Check';
 	});
 
 	const timelineDelta = $derived.by(() => {
@@ -132,10 +94,7 @@
 						: '';
 			return {
 				tone: 'reopened' as const,
-				kicker:
-					visionAudit?.visualStatus === 'open'
-						? 'Confirmed live'
-						: `${photoPrefix} → Reopened`,
+				kicker: `${photoPrefix} → Reopened`,
 				detail: `${liveReconciliation.businessName}${ratingBit}${openBit}`
 			};
 		}
@@ -153,22 +112,17 @@
 				detail: 'Slated for redevelopment / new building'
 			};
 		}
-		if (liveReconciliation.status === 'closed' && visionAudit?.visualStatus === 'open') {
+		if (liveReconciliation.status === 'closed') {
 			return {
 				tone: 'closed' as const,
 				kicker: `${photoPrefix} → Closed`,
-				detail: `${liveReconciliation.businessName} marked permanently closed`
+				detail: `${liveReconciliation.businessName || 'Storefront'} marked permanently closed`
 			};
 		}
 		return null;
 	});
 
-	const showAuditStrip = $derived(
-		Boolean(
-			(dossier.streetViewAvailable && !imgFailed && (visionLoading || visionAudit?.summary)) ||
-				timelineDelta
-		)
-	);
+	const showAuditStrip = $derived(Boolean(timelineDelta));
 
 	const svImageSrc = $derived.by(() => {
 		const params = new URLSearchParams();
@@ -435,80 +389,23 @@
 		{/if}
 	</div>
 
-	<!-- Integrated Street View + Live Places Audit Footer (docked below photo, never covering the storefront) -->
-	{#if showAuditStrip}
-		{#if timelineDelta}
-			<div class="va-delta tone-{timelineDelta.tone}">
-				<div class="va-delta-main">
-					<span class="va-delta-kicker">{timelineDelta.kicker}</span>
-					<span class="va-delta-detail">{timelineDelta.detail}</span>
-				</div>
-				{#if placePhotoSrc && mode !== 'live'}
-					<button type="button" class="va-delta-btn" onclick={() => (mode = 'live')}>
-						Live photo →
-					</button>
-				{:else if mode === 'live' && dossier.streetViewAvailable && !imgFailed}
-					<button type="button" class="va-delta-btn" onclick={() => (mode = 'street')}>
-						{shortCaptureDate || 'Old'} Street View →
-					</button>
-				{/if}
+	<!-- Verified Post-Photo Status Strip (shown only when a live reconciliation updates what Street View shows) -->
+	{#if timelineDelta}
+		<div class="va-delta tone-{timelineDelta.tone}">
+			<div class="va-delta-main">
+				<span class="va-delta-kicker">{timelineDelta.kicker}</span>
+				<span class="va-delta-detail">{timelineDelta.detail}</span>
 			</div>
-		{/if}
-		{#if timelineDelta?.tone === 'reopened'}
-			<!-- Verified live via Google Places: skip noisy AI camera guess which can misread neighboring awnings -->
-		{:else if visionLoading && !visionAudit}
-			<div class="hv-audit loading" aria-live="polite">
-				<div class="va-head">
-					<span class="va-kicker muted">
-						<span class="va-dot pulse" aria-hidden="true"></span>
-						Street View check · Inspecting ground floor…
-					</span>
-				</div>
-				<div class="va-shimmer" aria-hidden="true">
-					<span class="va-sh w1"></span>
-					<span class="va-sh w2"></span>
-				</div>
-			</div>
-		{:else if visionAudit && visionAudit.summary}
-			<div
-				class="hv-audit"
-				class:is-gap={Boolean(visionAudit.discrepancy?.flagged) && !timelineDelta}
-				role="region"
-				aria-label="Street View Camera Check"
-			>
-				<div class="va-head">
-					<div class="va-title-group">
-						{#if visionAudit.discrepancy?.flagged && !timelineDelta}
-							<span class="va-kicker gap">Reality Gap</span>
-							<span class="va-headline">{visionAudit.discrepancy.headline}</span>
-						{:else}
-							<span class="va-dot status-{visionAudit.visualStatus}" aria-hidden="true"></span>
-							<span class="va-kicker">
-								{shortCaptureDate ? `${shortCaptureDate} photo` : 'Street View'} · {cameraStatusLabel}
-							</span>
-							{#if visionAudit.signageText}
-								<span class="va-signage" title={visionAudit.signageText}>“{visionAudit.signageText}”</span>
-							{/if}
-						{/if}
-					</div>
-					{#if auditMetaBadge && !timelineDelta}
-						<span class="va-meta" class:gap={Boolean(visionAudit.discrepancy?.flagged)}>
-							{auditMetaBadge}
-						</span>
-					{/if}
-				</div>
-
-				<p class="va-summary">{visionAudit.summary}</p>
-
-				{#if visionAudit.signals.length > 0}
-					<div class="va-tags">
-						{#each visionAudit.signals as sig}
-							<span class="va-tag">{sig}</span>
-						{/each}
-					</div>
-				{/if}
-			</div>
-		{/if}
+			{#if placePhotoSrc && mode !== 'live'}
+				<button type="button" class="va-delta-btn" onclick={() => (mode = 'live')}>
+					Live photo →
+				</button>
+			{:else if mode === 'live' && dossier.streetViewAvailable && !imgFailed}
+				<button type="button" class="va-delta-btn" onclick={() => (mode = 'street')}>
+					{shortCaptureDate || 'Old'} Street View →
+				</button>
+			{/if}
+		</div>
 	{/if}
 </div>
 
@@ -732,182 +629,5 @@
 		justify-content: center;
 		font-size: 12px;
 		color: var(--muted);
-	}
-
-	/* Docked Swiss Editorial Street View Audit Strip */
-	.hv-audit {
-		padding: 10px 13px 11px;
-		border-top: 1px solid var(--rule);
-		background: var(--panel);
-		display: flex;
-		flex-direction: column;
-		gap: 5px;
-	}
-
-	.hv-audit.is-gap {
-		background: #fdf6f5;
-		box-shadow: inset 3px 0 0 var(--red);
-		padding-left: 14px;
-	}
-
-	.va-head {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 8px;
-		flex-wrap: wrap;
-	}
-
-	.va-title-group {
-		display: inline-flex;
-		align-items: baseline;
-		flex-wrap: wrap;
-		gap: 6px;
-		min-width: 0;
-	}
-
-	.va-kicker {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		font-family: var(--font-mono);
-		font-size: 10px;
-		font-weight: 600;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-		color: var(--ink-soft);
-	}
-
-	.va-kicker.muted {
-		color: var(--muted);
-	}
-
-	.va-kicker.gap {
-		color: var(--red);
-		font-weight: 700;
-	}
-
-	.va-headline {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--ink);
-		line-height: 1.3;
-	}
-
-	.va-signage {
-		font-size: 11.5px;
-		font-weight: 500;
-		color: var(--ink);
-		max-width: 190px;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	.va-meta {
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		font-weight: 500;
-		color: var(--muted);
-		padding: 1px 6px;
-		border-radius: 4px;
-		background: var(--page);
-		border: 1px solid var(--rule);
-		flex: none;
-	}
-
-	.va-meta.gap {
-		background: var(--red-bg);
-		border-color: #f4c6be;
-		color: var(--red);
-	}
-
-	.va-dot {
-		width: 6px;
-		height: 6px;
-		border-radius: 99px;
-		background: var(--muted-light);
-		flex: none;
-		align-self: center;
-	}
-
-	.va-dot.status-open {
-		background: var(--green);
-	}
-
-	.va-dot.status-vacant {
-		background: var(--red);
-	}
-
-	.va-dot.status-construction {
-		background: var(--amber);
-	}
-
-	.va-dot.pulse {
-		background: var(--accent);
-		animation: vaPulse 0.9s infinite ease-in-out;
-	}
-
-	@keyframes vaPulse {
-		0%, 100% { opacity: 0.35; }
-		50% { opacity: 1; }
-	}
-
-	.va-summary {
-		margin: 0;
-		font-size: 12.2px;
-		line-height: 1.44;
-		color: var(--ink-soft);
-	}
-
-	.hv-audit.is-gap .va-summary {
-		color: var(--ink);
-	}
-
-	.va-tags {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 4px;
-		margin-top: 1px;
-	}
-
-	.va-tag {
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		padding: 1px 6px;
-		border-radius: 4px;
-		background: var(--page);
-		border: 1px solid var(--rule);
-		color: var(--muted);
-	}
-
-	.hv-audit.is-gap .va-tag {
-		background: rgba(255, 255, 255, 0.72);
-		border-color: #edd5d1;
-		color: var(--ink-soft);
-	}
-
-	.va-shimmer {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		padding: 3px 0 2px;
-	}
-
-	.va-sh {
-		display: block;
-		height: 10px;
-		border-radius: 4px;
-		background: linear-gradient(90deg, #efefe9 25%, #e4e4dc 50%, #efefe9 75%);
-		background-size: 200% 100%;
-		animation: vaShimmer 1.35s infinite ease-in-out;
-	}
-
-	.va-sh.w1 { width: 92%; }
-	.va-sh.w2 { width: 64%; }
-
-	@keyframes vaShimmer {
-		0% { background-position: 200% 0; }
-		100% { background-position: -200% 0; }
 	}
 </style>

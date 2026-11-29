@@ -31,10 +31,12 @@ export interface PulsePointProps {
 	label: string;
 	kind: 'reopened' | 'redev' | 'opening' | 'buildout';
 	detail: string;
+	date?: string;
 }
 
 export interface LivePulseResponse {
 	generatedAt: string;
+	indexUpdatedAt?: string;
 	totals: {
 		clusters: number;
 		totalBuildings: number;
@@ -186,7 +188,8 @@ export function findLocationByAddressOrCoord(
 
 export function buildLivePulsePayload(): LivePulseResponse {
 	const locMap = getBblLocationMap();
-	const openings = getOpeningsIndex()?.byBbl ?? {};
+	const openingsIdx = getOpeningsIndex();
+	const openings = openingsIdx?.byBbl ?? {};
 	const live = getAllLiveReconciliations();
 
 	const byCluster: Record<string, ClusterPulseSummary> = {};
@@ -224,7 +227,8 @@ export function buildLivePulsePayload(): LivePulseResponse {
 		loc: BblLocation,
 		kind: PulsePointProps['kind'],
 		label: string,
-		detail: string
+		detail: string,
+		rawDate?: string
 	) => {
 		const placeKey = `${loc.cid}:${Math.round(loc.lat * 20000)},${Math.round(loc.lng * 20000)}`;
 		if (seenPlace.has(placeKey)) return;
@@ -248,6 +252,9 @@ export function buildLivePulsePayload(): LivePulseResponse {
 			c.topKind = kind;
 		}
 
+		const isoDate =
+			rawDate && /^\d{4}-\d{2}-\d{2}/.test(rawDate.trim()) ? rawDate.trim().slice(0, 10) : undefined;
+
 		features.push({
 			type: 'Feature',
 			geometry: {
@@ -261,7 +268,8 @@ export function buildLivePulsePayload(): LivePulseResponse {
 				address: loc.address,
 				label,
 				kind,
-				detail
+				detail,
+				...(isoDate ? { date: isoDate } : {})
 			}
 		});
 	};
@@ -282,7 +290,8 @@ export function buildLivePulsePayload(): LivePulseResponse {
 				loc,
 				'reopened',
 				rec.businessName,
-				`Confirmed reopened since DOF ${rec.dofYear}${ratingBit}`
+				`Confirmed reopened since DOF ${rec.dofYear}${ratingBit}`,
+				rec.verifiedAt
 			);
 		} else if (rec.status === 'demolished' || rec.status === 'redevelopment') {
 			addSignal(
@@ -290,7 +299,8 @@ export function buildLivePulsePayload(): LivePulseResponse {
 				loc,
 				'redev',
 				rec.businessName || (rec.status === 'demolished' ? 'Demolished' : 'Redevelopment site'),
-				rec.status === 'demolished' ? 'Demolished for new construction' : 'Slated for redevelopment'
+				rec.status === 'demolished' ? 'Demolished for new construction' : 'Slated for redevelopment',
+				rec.verifiedAt
 			);
 		}
 	}
@@ -307,11 +317,19 @@ export function buildLivePulsePayload(): LivePulseResponse {
 					: sig.kind === 'opening' || sig.kind === 'license'
 						? 'opening'
 						: 'buildout';
-		addSignal(bbl, loc, kind, sig.label, sig.detail || sig.sources.join(' + '));
+		addSignal(
+			bbl,
+			loc,
+			kind,
+			sig.label,
+			sig.detail || sig.sources.join(' + '),
+			sig.date || sig.placesCheckedAt
+		);
 	}
 
 	return {
 		generatedAt: new Date().toISOString(),
+		indexUpdatedAt: openingsIdx?.generatedAt,
 		totals: {
 			clusters: Object.keys(byCluster).length,
 			totalBuildings: features.length,

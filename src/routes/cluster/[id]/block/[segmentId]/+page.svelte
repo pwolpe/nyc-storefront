@@ -11,7 +11,6 @@
 		warmBuilding,
 		warmResidential
 	} from '$lib/clientCache';
-	import { downloadCsv } from '$lib/csvExport';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BlockElevation from '$lib/components/BlockElevation.svelte';
@@ -446,42 +445,6 @@
 		}, 550);
 		return () => clearTimeout(timer);
 	});
-	function exportBlockCsv() {
-		const lots = [...activeSideA, ...activeSideB];
-		const rows = lots.map((l) => {
-			const bbls = [l.bbl, ...l.storefronts.map((sf) => sf.bbl || '')]
-				.map((b) => b.split('.')[0].trim())
-				.filter(Boolean);
-			const rec = bbls.map((b) => liveByBbl[b]).find(Boolean);
-			const sig = bbls.map((b) => openingsByBbl[b]).find(Boolean);
-			const postDof = rec
-				? `${rec.status}: ${rec.businessName}`
-				: sig
-					? `${sig.kind}: ${sig.label} (${sig.sources.join('+')})`
-					: '';
-			const tenantNames = bbls
-				.flatMap((b) => tenantsByBbl[b]?.tenants ?? [])
-				.map((t) => t.name)
-				.slice(0, 3)
-				.join('; ');
-			return [
-				l.sideLabel,
-				l.address,
-				l.bbl,
-				l.kind,
-				l.vacantCount,
-				l.vacantCount + l.occupiedCount,
-				tenantNames,
-				postDof,
-				l.bbl ? `https://nycstorefront.com/cluster/${cluster.id}/block/${seg.id}/building/${l.bbl}` : ''
-			];
-		});
-		downloadCsv(
-			`block-${seg.streetSlug}-${seg.id}.csv`,
-			['Side', 'Address', 'BBL', 'Building Type', 'Vacant Units', 'Total Units', 'Known Tenants', `Post-${dofYear} Update`, 'URL'],
-			rows
-		);
-	}
 </script>
 
 <svelte:head>
@@ -586,14 +549,6 @@
 			</div>
 			<div class="hero-actions">
 				<span class="kb-hint" title="Use arrow keys to walk blocks, Space to play Time Machine">←→↑↓ walk · Space play</span>
-				<button
-					type="button"
-					class="csv-btn"
-					onclick={exportBlockCsv}
-					title="Export every building on this block as CSV"
-				>
-					Export CSV ↓
-				</button>
 				<ShareButton
 					summary="{seg.streetName} ({seg.between}), {cluster.borough}: {pct(seg.rate, 1)} storefront vacancy ({seg.vacant}/{seg.total} empty)"
 				/>
@@ -717,23 +672,6 @@
 		font-family: var(--font-mono);
 		font-size: 10px;
 		color: var(--muted-light);
-	}
-
-	.csv-btn {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 5px 10px;
-		border: 1px solid var(--rule);
-		border-radius: 6px;
-		background: var(--panel);
-		color: var(--ink-soft);
-		cursor: pointer;
-	}
-
-	.csv-btn:hover {
-		border-color: var(--ink);
-		color: var(--ink);
 	}
 
 	.hero-title-row {
