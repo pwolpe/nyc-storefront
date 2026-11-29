@@ -301,19 +301,23 @@ async function fetchFreshDossier(
 			$limit: '60'
 		}).toString();
 
-	// 8. Surveyed MapPLUTO parcel polygon for the embedded 3D Parcel / NYC Aerial card
+	// 8. Surveyed MapPLUTO parcel polygon + redundant PLUTO attributes (0-extra-call fallback if Socrata 64uk-42ks ever times out!)
 	const parcelUrl =
 		'https://services5.arcgis.com/GfwWNkhOj9bNBqoJ/arcgis/rest/services/MAPPLUTO/FeatureServer/0/query?' +
 		new URLSearchParams({
 			where: `BBL=${rawBbl}`,
-			outFields: 'BBL',
+			outFields:
+				'BBL,Address,OwnerName,ZipCode,ZoneDist1,BldgClass,LandUse,YearBuilt,NumFloors,LotFront,LotDepth,BldgArea,RetailArea,ResArea,UnitsRes,UnitsTotal,AssessTot,AssessLand,Council,Latitude,Longitude,HistDist,Landmark,BuiltFAR,CommFAR,ResidFAR',
 			geometryPrecision: '6',
 			outSR: '4326',
 			f: 'geojson'
 		}).toString();
 
 	type ParcelGeo = {
-		features?: Array<{ geometry?: GeoJSON.Polygon | GeoJSON.MultiPolygon | null }>;
+		features?: Array<{
+			properties?: Record<string, string | number | null | undefined>;
+			geometry?: GeoJSON.Polygon | GeoJSON.MultiPolygon | null;
+		}>;
 	};
 
 	const normBbl = (v: string | undefined) => (v || '').split('.')[0].trim();
@@ -374,11 +378,22 @@ async function fetchFreshDossier(
 		fetchObjectSafe<ParcelGeo>(parcelUrl, 3500),
 		earlySvPromise
 	]);
+	// Normalize ArcGIS MapPLUTO fallback properties (lowercase keys) if Socrata PLUTO timed out
+	const arcPropsRaw = parcelGeo?.features?.[0]?.properties;
+	const arcPluto: Record<string, string> = {};
+	if (arcPropsRaw) {
+		for (const [k, v] of Object.entries(arcPropsRaw)) {
+			if (v !== null && v !== undefined && v !== '') {
+				arcPluto[k.toLowerCase()] = String(v);
+			}
+		}
+	}
+
 	const pluto =
 		plutoRows.find((r) => normBbl(r.bbl) === rawBbl) ||
 		plutoRows.find((r) => parseInt(normBbl(r.bbl).slice(6, 10), 10) === lotNum) ||
 		plutoRows[0] ||
-		{};
+		arcPluto;
 	const plutoAddr = cleanAddr(pluto.address || '');
 	const plutoHouseNum = extractHouseNum(pluto.address || '');
 	const plutoLat = parseFloat(pluto.latitude || '');

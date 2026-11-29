@@ -24,6 +24,7 @@
 	let question = $state('');
 	let askedQuestion = $state('');
 	let answer = $state('');
+	let citations = $state<Array<{ title: string; url: string }>>([]);
 	let loading = $state(false);
 	let activeController: AbortController | null = null;
 
@@ -36,6 +37,7 @@
 			question = '';
 			askedQuestion = '';
 			answer = '';
+			citations = [];
 			loading = false;
 		}
 	});
@@ -218,6 +220,7 @@
 		askedQuestion = clean;
 		question = '';
 		answer = '';
+		citations = [];
 		loading = true;
 
 		try {
@@ -255,11 +258,18 @@
 						buf = buf.slice(nl + 1);
 						if (!line) continue;
 						try {
-							const ev = JSON.parse(line) as { type?: string; delta?: string; answer?: string; message?: string };
+							const ev = JSON.parse(line) as {
+								type?: string;
+								delta?: string;
+								answer?: string;
+								citations?: Array<{ title: string; url: string }>;
+								message?: string;
+							};
 							if (ev.type === 'token' && ev.delta) {
 								answer += ev.delta;
-							} else if (ev.type === 'done' && ev.answer) {
-								answer = ev.answer;
+							} else if (ev.type === 'done') {
+								if (ev.answer) answer = ev.answer;
+								if (Array.isArray(ev.citations)) citations = ev.citations.slice(0, 4);
 							} else if (ev.type === 'error' && ev.message) {
 								answer = ev.message;
 							}
@@ -269,8 +279,12 @@
 					}
 				}
 			} else {
-				const data = (await resp.json()) as { answer?: string };
+				const data = (await resp.json()) as {
+					answer?: string;
+					citations?: Array<{ title: string; url: string }>;
+				};
 				answer = data.answer || '';
+				citations = Array.isArray(data.citations) ? data.citations.slice(0, 4) : [];
 			}
 		} catch {
 			if (!controller.signal.aborted) {
@@ -335,6 +349,15 @@
 					<span class="qa-thinking">Checking NYC records…</span>
 				{/if}
 			</p>
+			{#if citations.length > 0}
+				<div class="qa-cites">
+					{#each citations as c}
+						<a href={c.url} target="_blank" rel="noopener noreferrer" class="qa-cite" title={c.url}>
+							{c.title} ↗
+						</a>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	{/if}
 </div>
@@ -485,6 +508,33 @@
 		vertical-align: -1px;
 		background: var(--ink);
 		animation: qaBlink 0.8s steps(2, start) infinite;
+	}
+
+	.qa-cites {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+		margin-top: 2px;
+	}
+
+	.qa-cite {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		color: var(--muted);
+		background: #ffffff;
+		border: 1px solid var(--rule);
+		border-radius: 999px;
+		padding: 1.5px 7px;
+		text-decoration: none;
+		max-width: 190px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.qa-cite:hover {
+		border-color: var(--ink);
+		color: var(--ink);
 	}
 
 	@keyframes qaBlink {

@@ -146,6 +146,134 @@
 	let tenantsByBbl = $state<Record<string, BlockTenantInfo>>({});
 	let availableYears = $state<number[]>([]);
 
+	// Whisper-quiet streaming AI Block Note (client-cached for 0ms revisits)
+	const blockBriefClientCache = new Map<string, string>();
+	let blockNote = $state('');
+	let blockNoteStreaming = $state(false);
+
+	$effect(() => {
+		const cid = cluster.id;
+		const sid = seg.id;
+		const lots = [...activeSideA, ...activeSideB];
+		if (!plutoLoaded || lots.length === 0) {
+			blockNote = blockBriefClientCache.get(`${cid}:${sid}`) || '';
+			blockNoteStreaming = false;
+			return;
+		}
+		const cacheKey = `${cid}:${sid}`;
+		const hit = blockBriefClientCache.get(cacheKey);
+		if (hit) {
+			blockNote = hit;
+			blockNoteStreaming = false;
+			return;
+		}
+
+		const controller = new AbortController();
+		blockNote = '';
+		blockNoteStreaming = true;
+
+		const rentStabCount = lots.filter((l) => (l.rentStabUnits ?? 0) > 0).length;
+		const reopenedList: string[] = [];
+		const filingList: string[] = [];
+		const notableLots: string[] = [];
+		let chronicCount = 0;
+
+		for (const l of lots) {
+			const bbls = [l.bbl, ...l.storefronts.map((sf) => sf.bbl || '')]
+				.map((b) => b.split('.')[0].trim())
+				.filter(Boolean);
+			const tInfo = bbls.map((b) => tenantsByBbl[b]).find(Boolean);
+			if (l.vacantCount > 0 && (tInfo?.vacantYears ?? 0) >= 3) chronicCount++;
+			const rec = bbls.map((b) => liveByBbl[b]).find(Boolean);
+			const sig = bbls.map((b) => openingsByBbl[b]).find(Boolean);
+			if (rec?.status === 'reopened' && reopenedList.length < 4) {
+				reopenedList.push(`${l.address}: ${rec.businessName}`);
+			} else if (sig && l.vacantCount > 0 && filingList.length < 4) {
+				filingList.push(`${l.address}: ${sig.label}`);
+			}
+			if (notableLots.length < 8 && (l.storefronts.length > 0 || l.kind === 'civic' || l.floors >= 7 || (l.rentStabUnits ?? 0) >= 6)) {
+				notableLots.push(
+					`${l.address} (${l.floors}F ${l.landUseLabel}${l.rentStabUnits ? `, ${l.rentStabUnits} rent-stab` : ''})`
+				);
+			}
+		}
+
+		fetch('/api/ai/block-brief', {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Accept: 'application/x-ndjson, application/json'
+			},
+			body: JSON.stringify({
+				clusterId: cid,
+				segmentId: sid,
+				streetName: seg.streetName,
+				between: displayBetween,
+				borough: cluster.borough,
+				clusterName: cluster.name,
+				clusterRate: cluster.vacancy_rate,
+				rate: seg.rate,
+				vacant: seg.vacant,
+				total: seg.total,
+				vacantDelta: seg.vacantDelta ?? null,
+				lengthFt: Math.round(seg.lengthM * 3.28084),
+				lotCount: lots.length,
+				rentStabCount,
+				chronicCount,
+				reopenedList,
+				filingList,
+				notableLots
+			}),
+			signal: controller.signal
+		})
+			.then(async (resp) => {
+				if (!resp.ok || controller.signal.aborted) return;
+				const ct = resp.headers.get('content-type') || '';
+				if (ct.includes('ndjson') && resp.body) {
+					const reader = resp.body.getReader();
+					const decoder = new TextDecoder();
+					let buf = '';
+					let acc = '';
+					while (true) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						buf += decoder.decode(value, { stream: true });
+						let nl: number;
+						while ((nl = buf.indexOf('\n')) !== -1) {
+							const line = buf.slice(0, nl).trim();
+							buf = buf.slice(nl + 1);
+							if (!line) continue;
+							try {
+								const ev = JSON.parse(line) as { type?: string; delta?: string; summary?: string };
+								if (ev.type === 'token' && ev.delta) {
+									acc += ev.delta;
+									blockNote = acc;
+								} else if (ev.type === 'done' && ev.summary) {
+									acc = ev.summary;
+									blockNote = acc;
+								}
+							} catch {
+								// ignore
+							}
+						}
+					}
+					if (acc.trim()) blockBriefClientCache.set(cacheKey, acc.trim());
+				} else {
+					const parsed = (await resp.json()) as { summary?: string };
+					if (parsed?.summary) {
+						blockNote = parsed.summary;
+						blockBriefClientCache.set(cacheKey, parsed.summary);
+					}
+				}
+			})
+			.catch(() => {})
+			.finally(() => {
+				if (!controller.signal.aborted) blockNoteStreaming = false;
+			});
+
+		return () => controller.abort();
+	});
+
 	const fallbackSideA = $derived<BlockLot[]>(
 		seg.storefronts
 			.filter((sf) => sf.side === seg.sideLabels[0])
@@ -477,6 +605,15 @@
 			loading={loadingLots}
 			clusterId={cluster.id}
 		/>
+
+		{#if blockNote}
+			<aside class="block-note surface" aria-label="Block summary">
+				<span class="bn-kicker">✦ Block Note</span>
+				<p class="bn-text">
+					{blockNote}{#if blockNoteStreaming}<span class="bn-caret" aria-hidden="true"></span>{/if}
+				</p>
+			</aside>
+		{/if}
 	</main>
 </div>
 
@@ -501,6 +638,40 @@
 		display: flex;
 		flex-direction: column;
 		gap: 12px;
+	}
+
+	.block-note {
+		display: flex;
+		align-items: baseline;
+		gap: 12px;
+		padding: 10px 14px;
+		border-left: 3px solid var(--ink);
+	}
+
+	.bn-kicker {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--muted);
+	}
+
+	.bn-text {
+		margin: 0;
+		font-size: 12.5px;
+		line-height: 1.48;
+		color: var(--ink-soft);
+	}
+
+	.bn-caret {
+		display: inline-block;
+		width: 6px;
+		height: 11px;
+		margin-left: 2px;
+		vertical-align: -1px;
+		background: var(--ink);
 	}
 
 	.block-hero {

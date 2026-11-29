@@ -1,0 +1,166 @@
+import { json } from '@sveltejs/kit';
+import { getDefaultModel, getOpenRouterKey, streamOpenRouter } from '$lib/server/openrouter';
+import { PersistentCache } from '$lib/server/cache';
+import type { RequestHandler } from './$types';
+
+const blockBriefCache = new PersistentCache<{ summary: string; model: string }>(
+	'ai-block-brief-v2',
+	1000 * 60 * 60 * 24, // 24h fresh
+	2500,
+	1000 * 60 * 60 * 24 * 14 // 14d SWR
+);
+
+interface BlockBriefBody {
+	clusterId?: string;
+	segmentId?: string;
+	streetName?: string;
+	between?: string;
+	borough?: string;
+	clusterName?: string;
+	clusterRate?: number;
+	rate?: number;
+	vacant?: number;
+	total?: number;
+	vacantDelta?: number | null;
+	lengthFt?: number;
+	lotCount?: number;
+	rentStabCount?: number;
+	chronicCount?: number;
+	reopenedList?: string[];
+	filingList?: string[];
+	notableLots?: string[];
+}
+
+const SYSTEM_PROMPT = `You are a neutral NYC real estate and streetscape analyst writing a crisp 2-sentence "Block Note" for a single NYC block elevation.
+
+Rules:
+- Strictly factual and neutral — never editorialize, preach, or use hype adjectives ("vibrant", "bustling", "charming", "struggling").
+- Maximum 2 tight plain-text sentences (under 45 words total). No bullets, no markdown, no preamble.
+- Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, schools/civic sites, retail density, rent-stabilized count if notable).
+- Sentence 2: State the exact storefront VACANCY rate vs. 2024 or the surrounding area (CRITICAL: 0 of N vacant means 0% vacancy / 100% fully leased — NEVER say "0% occupancy"!). Name any confirmed 2026 reopenings, active filings, or 3+ yr chronic vacancies if provided (deduplicate repeated tenant names).`;
+
+export const POST: RequestHandler = async ({ request, platform }) => {
+	const apiKey = getOpenRouterKey(platform);
+	if (!apiKey) {
+		return json({ configured: false, summary: '' });
+	}
+
+	let body: BlockBriefBody;
+	try {
+		body = (await request.json()) as BlockBriefBody;
+	} catch {
+		return json({ error: 'Invalid JSON' }, { status: 400 });
+	}
+
+	const cid = (body.clusterId || '').trim().slice(0, 24);
+	const sid = (body.segmentId || '').trim().slice(0, 24);
+	const street = (body.streetName || '').trim().slice(0, 80);
+	const between = (body.between || '').trim().slice(0, 80);
+	if (!sid || !street) {
+		return json({ error: 'Missing block identifier' }, { status: 400 });
+	}
+
+	const cacheKey = `${cid}:${sid}:${body.reopenedList?.length ?? 0}:${body.chronicCount ?? 0}:${body.rentStabCount ?? 0}`;
+	const cached = blockBriefCache.get(cacheKey);
+	if (cached) {
+		return json({ configured: true, summary: cached.summary, cached: true });
+	}
+
+	const vacCount = body.vacant ?? 0;
+	const totCount = body.total ?? 0;
+	const vacPct = typeof body.rate === 'number' ? `${(body.rate * 100).toFixed(1)}%` : '0.0%';
+	const leasedNote = totCount > 0 && vacCount === 0 ? ' — 100% fully leased' : '';
+	const clusterPct = typeof body.clusterRate === 'number' ? `${(body.clusterRate * 100).toFixed(1)}%` : '';
+	const deltaStr =
+		typeof body.vacantDelta === 'number'
+			? body.vacantDelta === 0
+				? 'unchanged vs 2024'
+				: body.vacantDelta > 0
+					? `+${body.vacantDelta} more empty vs 2024`
+					: `${Math.abs(body.vacantDelta)} fewer empty vs 2024`
+			: '';
+
+	const lines = [
+		`BLOCK: ${street} (${between}), ${body.borough || 'NYC'} — inside ${body.clusterName || cid}${clusterPct ? ` (${clusterPct} area vacancy)` : ''}.`,
+		`SCALE: ${body.lengthFt || '?'} ft long, ${body.lotCount || '?'} buildings, ${body.rentStabCount || 0} with registered rent-stabilized units.`,
+		`STOREFRONTS (DOF 2025): ${vacCount} of ${totCount} vacant (${vacPct} vacancy${leasedNote})${deltaStr ? `, ${deltaStr}` : ''}.`
+	];
+	if ((body.chronicCount ?? 0) > 0) {
+		lines.push(`LONG-TERM EMPTY (3+ YRS): ${body.chronicCount} storefronts.`);
+	}
+	if (body.reopenedList && body.reopenedList.length > 0) {
+		lines.push(`CONFIRMED REOPENED SINCE DOF 2025: ${body.reopenedList.slice(0, 4).join('; ')}.`);
+	}
+	if (body.filingList && body.filingList.length > 0) {
+		lines.push(`ACTIVE POST-2025 FILINGS: ${body.filingList.slice(0, 4).join('; ')}.`);
+	}
+	if (body.notableLots && body.notableLots.length > 0) {
+		lines.push(`SAMPLE BUILDINGS: ${body.notableLots.slice(0, 8).join('; ')}.`);
+	}
+
+	const model = getDefaultModel(platform, false);
+	const acceptsStream = (request.headers.get('accept') || '').includes('ndjson');
+
+	if (!acceptsStream) {
+		try {
+			const res = await streamOpenRouter({
+				apiKey,
+				model,
+				system: SYSTEM_PROMPT,
+				user: lines.join('\n'),
+				temperature: 0.15,
+				maxTokens: 140,
+				timeoutMs: 10000,
+				onToken: () => {}
+			});
+			const summary = res.text.trim();
+			if (summary) blockBriefCache.set(cacheKey, { summary, model: res.model });
+			return json({ configured: true, summary });
+		} catch {
+			return json({ configured: true, summary: '' });
+		}
+	}
+
+	const encoder = new TextEncoder();
+	const stream = new ReadableStream({
+		async start(controller) {
+			const emit = (obj: Record<string, unknown>) => {
+				try {
+					controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+				} catch {
+					// stream closed
+				}
+			};
+			try {
+				const res = await streamOpenRouter({
+					apiKey,
+					model,
+					system: SYSTEM_PROMPT,
+					user: lines.join('\n'),
+					temperature: 0.15,
+					maxTokens: 140,
+					timeoutMs: 10000,
+					onToken: (delta) => emit({ type: 'token', delta })
+				});
+				const summary = res.text.trim();
+				if (summary) blockBriefCache.set(cacheKey, { summary, model: res.model });
+				emit({ type: 'done', summary });
+			} catch {
+				emit({ type: 'done', summary: '' });
+			} finally {
+				try {
+					controller.close();
+				} catch {
+					// closed
+				}
+			}
+		}
+	});
+
+	return new Response(stream, {
+		headers: {
+			'Content-Type': 'application/x-ndjson; charset=utf-8',
+			'Cache-Control': 'no-store'
+		}
+	});
+};
