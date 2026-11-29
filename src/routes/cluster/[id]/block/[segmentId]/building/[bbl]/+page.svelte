@@ -50,6 +50,7 @@
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
+	import BuildingQuickAsk from '$lib/components/BuildingQuickAsk.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 
@@ -1997,6 +1998,16 @@
 							{#each storyLines as line}
 								<p>{line}</p>
 							{/each}
+						{/if}
+
+						{#if aiConfigured}
+							<BuildingQuickAsk
+								{dossier}
+								residential={residentialProfile}
+								acris={activeAcrisItems}
+								livePlaces={activeLivePlaces}
+								{liveReconciliation}
+							/>
 						{/if}
 					</div>
 

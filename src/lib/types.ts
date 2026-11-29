@@ -698,4 +698,8 @@ export interface ResidentialProfile {
 	blockComps: NearbyBuildingComp[];
 	energyGrade?: import('./buildingSignals').BuildingEnergyGrade | null;
 	bedbugReport?: import('./buildingSignals').BuildingBedbugReport | null;
+	taxAbatements?: import('./buildingSignals').BuildingTaxAbatement[];
+	taxLien?: import('./buildingSignals').BuildingTaxLien | null;
+	facadeSafety?: import('./buildingSignals').BuildingFacadeSafety | null;
+	marshalEvictions?: import('./buildingSignals').BuildingEvictionsSummary | null;
 }

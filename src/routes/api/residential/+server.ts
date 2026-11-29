@@ -3,7 +3,14 @@ import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
-import { parseBedbugRow, parseEnergyRow } from '$lib/buildingSignals';
+import {
+	parseBedbugRow,
+	parseEnergyRow,
+	parseEvictionRows,
+	parseFacadeRow,
+	parseTaxAbatements,
+	parseTaxLienRow
+} from '$lib/buildingSignals';
 import {
 	buildStackingPlan,
 	classifyUnitCategory,
@@ -381,17 +388,83 @@ async function fetchFreshResidential(
 			$limit: '1'
 		}).toString();
 
-	const [assessRows, hpdRows, annualRows, rollingRows, energyRows, bedbugRows] = await Promise.all([
+	// NYC DOF Tax Exemptions & Abatements (421-a, J-51, ICAP, Co-op/Condo Abatement)
+	const abatementUrl =
+		'https://data.cityofnewyork.us/resource/muvi-b6kx.json?' +
+		new URLSearchParams({
+			$select: 'exmp_code,year,pyexmptot',
+			$where: `boro='${boroCode}' AND block='${blockNum}' AND lot='${lotNum}' AND year >= '2024'`,
+			$order: 'year DESC',
+			$limit: '20'
+		}).toString();
+
+	// NYC DOF Tax Lien Sale List (unpaid tax / water debt distress signal)
+	const taxLienUrl =
+		'https://data.cityofnewyork.us/resource/9rz4-mjek.json?' +
+		new URLSearchParams({
+			$select: 'month,cycle,water_debt_only',
+			$where: `borough='${boroCode}' AND block='${blockNum}' AND lot='${lotNum}'`,
+			$order: 'month DESC',
+			$limit: '1'
+		}).toString();
+
+	// NYC DOB Local Law 11 / FISP Façade Safety Status (6+ story buildings: SAFE / SWARMP / UNSAFE)
+	const boroTitleMap: Record<string, string> = {
+		'1': 'Manhattan',
+		'2': 'Bronx',
+		'3': 'Brooklyn',
+		'4': 'Queens',
+		'5': 'Staten Island'
+	};
+	const boroTitle = boroTitleMap[boroCode] || 'Manhattan';
+	const facadeUrl =
+		'https://data.cityofnewyork.us/resource/xubg-57si.json?' +
+		new URLSearchParams({
+			$select: 'cycle,current_status,filing_status,filing_date,submitted_on',
+			$where: `borough='${boroTitle}' AND block='${blockNum}' AND lot='${lotNum}'`,
+			$order: 'cycle DESC, submitted_on DESC',
+			$limit: '1'
+		}).toString();
+
+	// NYC Dept. of Investigation City Marshal Executed Evictions (2017–2026)
+	const evictionsUrl =
+		'https://data.cityofnewyork.us/resource/6z8x-wfk4.json?' +
+		new URLSearchParams({
+			$select: 'residential_commercial_ind,count(*) as cnt,max(executed_date) as last_dt',
+			$where: `bbl='${rawBbl}'`,
+			$group: 'residential_commercial_ind'
+		}).toString();
+
+	const [
+		assessRows,
+		hpdRows,
+		annualRows,
+		rollingRows,
+		energyRows,
+		bedbugRows,
+		abatementRows,
+		taxLienRows,
+		facadeRows,
+		evictionRows
+	] = await Promise.all([
 		fetchJsonSafe<Record<string, string>>(assessUrl, 6000, 1),
 		fetchJsonSafe<{ class?: string; cnt?: string }>(hpdUrl, 4000, 0),
 		fetchJsonSafe<Record<string, string>>(annualSalesUrl, 6500, 1),
 		fetchJsonSafe<Record<string, string>>(rollingSalesUrl, 6500, 1),
 		fetchJsonSafe<Record<string, string>>(energyUrl, 3500, 0),
-		fetchJsonSafe<Record<string, string>>(bedbugUrl, 3500, 0)
+		fetchJsonSafe<Record<string, string>>(bedbugUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(abatementUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(taxLienUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(facadeUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(evictionsUrl, 3500, 0)
 	]);
 
 	const energyGrade = parseEnergyRow(energyRows[0]);
 	const bedbugReport = parseBedbugRow(bedbugRows[0]);
+	const taxAbatements = parseTaxAbatements(abatementRows);
+	const taxLien = parseTaxLienRow(taxLienRows[0]);
+	const facadeSafety = parseFacadeRow(facadeRows[0]);
+	const marshalEvictions = parseEvictionRows(evictionRows);
 
 	const bldgRow = assessRows[0] || {};
 	const assessYear = (bldgRow.year || '2027').trim();
@@ -800,7 +873,11 @@ async function fetchFreshResidential(
 		rentStabilization,
 		blockComps,
 		energyGrade,
-		bedbugReport
+		bedbugReport,
+		taxAbatements,
+		taxLien,
+		facadeSafety,
+		marshalEvictions
 	};
 }
 
@@ -814,7 +891,7 @@ export const GET: RequestHandler = async ({ url }) => {
 	const hintUnitsRes = parseInt(url.searchParams.get('unitsRes') || '0', 10) || 0;
 	const hintStories = parseInt(url.searchParams.get('stories') || '0', 10) || null;
 
-	const cacheKey = `v8:${rawBbl}:${hintBldgClass || 'x'}`;
+	const cacheKey = `v11:${rawBbl}:${hintBldgClass || 'x'}`;
 	const cached = residentialCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {

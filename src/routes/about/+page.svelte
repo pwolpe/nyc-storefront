@@ -212,9 +212,12 @@
 						NYC DOF FY2027 Property Valuation &amp; Assessment Roll (unit square footage, common
 						interest %, tax class, owners), DOF Annualized &amp; Rolling Sales (through 2026) with
 						same-block comps, DOF Co-op/Condo Comparable NOI valuations, DOF Rent Stabilization
-						counts (2018–2024 via NYCDB / JustFix), NYC Local Law 84 / 33 Building Energy Grades &amp;
-						GHG emissions, NYC HPD Open Housing Violations &amp; Annual Bedbug Reports (through 2026),
-						and active DOB Sidewalk Shed permits
+						counts (2018–2024 via NYCDB / JustFix), DOF Property Tax Exemptions &amp; Abatements
+						(421-a, J-51, ICAP), DOF Tax Lien Sale Lists, NYC Local Law 84 / 33 Building Energy Grades
+						&amp; GHG emissions, DOB Local Law 11 (FISP) Façade Safety Inspections (Safe / SWARMP /
+						Unsafe), NYC Dept. of Investigation City Marshal Executed Evictions (2017–2026), NYC HPD
+						Open Housing Violations &amp; Annual Bedbug Reports (through 2026), and active DOB
+						Sidewalk Shed permits
 					</dd>
 
 					<dt>Ownership &amp; Shell LLCs</dt>

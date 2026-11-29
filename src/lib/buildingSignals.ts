@@ -29,6 +29,35 @@ export interface ActiveSidewalkShed {
 	monthsUp: number;
 }
 
+export interface BuildingTaxAbatement {
+	program: string;
+	code: string;
+	year: string | null;
+	exemptAmount: number | null;
+}
+
+export interface BuildingTaxLien {
+	month: string;
+	cycle: string;
+	waterDebtOnly: boolean;
+}
+
+export type FacadeSafetyStatus = 'SAFE' | 'SWARMP' | 'UNSAFE' | 'NO_REPORT';
+
+export interface BuildingFacadeSafety {
+	status: FacadeSafetyStatus;
+	label: string;
+	cycle: string | null;
+	filingDate: string | null;
+}
+
+export interface BuildingEvictionsSummary {
+	total: number;
+	commercial: number;
+	residential: number;
+	latestDate: string | null;
+}
+
 /**
  * Official NYC Local Law 33 / 95 Energy Efficiency Letter Grade thresholds:
  *   A: 85–100
@@ -194,4 +223,115 @@ export function sanitizePulseAddress(rawAddress: string | undefined, fallbackStr
 	}
 
 	return raw;
+}
+
+/**
+ * Official NYC DOF Exemption codes (`muvi-b6kx`) mapped to building-level real estate programs.
+ * Intentionally excludes personal homeowner credits (STAR/Senior/Veteran: 1010, 1015, 1019, 1021)
+ * so only structural building tax abatements/exemptions surface.
+ */
+const DOF_ABATEMENT_MAP: Record<string, string> = {
+	'5112': '421-a Tax Abatement',
+	'5113': '421-a Tax Abatement',
+	'5114': '421-a Tax Abatement',
+	'5116': '421-a Tax Abatement',
+	'5118': '421-a Tax Abatement',
+	'5121': '421-a Tax Abatement',
+	'5129': '421-a Tax Abatement',
+	'5130': '421-a Affordable NY',
+	'5101': '421-b Tax Abatement',
+	'1920': 'J-51 Tax Abatement',
+	'1986': 'ICAP Commercial Abatement',
+	'1985': 'ICIP Commercial Abatement',
+	'6800': 'Co-op / Condo Abatement',
+	'1501': 'Non-Profit Tax-Exempt',
+	'1505': 'Religious Tax-Exempt',
+	'1601': 'Educational Tax-Exempt',
+	'2201': 'NYC Public Property',
+	'2202': 'NYC Public Property',
+	'2231': 'NYC / Public Tax-Exempt',
+	'2280': 'NYCHA / Public Housing'
+};
+
+export function parseTaxAbatements(
+	rows: Array<Record<string, string | undefined>>
+): BuildingTaxAbatement[] {
+	const byProgram = new Map<string, BuildingTaxAbatement>();
+	for (const r of rows) {
+		const code = (r.exmp_code || '').trim();
+		const program = DOF_ABATEMENT_MAP[code];
+		if (!program) continue;
+		const yr = (r.year || '').trim() || null;
+		const amtRaw = parseFloat(String(r.curexmptot || r.tenexmptot || r.pyexmptot || '').replace(/,/g, ''));
+		const exemptAmount = Number.isFinite(amtRaw) && amtRaw > 0 ? Math.round(amtRaw) : null;
+		const prev = byProgram.get(program);
+		if (!prev || (exemptAmount ?? 0) > (prev.exemptAmount ?? 0)) {
+			byProgram.set(program, { program, code, year: yr, exemptAmount });
+		}
+	}
+	return [...byProgram.values()].slice(0, 3);
+}
+
+export function parseTaxLienRow(row: Record<string, string | undefined> | undefined): BuildingTaxLien | null {
+	if (!row) return null;
+	const month = (row.month || '').slice(0, 10);
+	if (!month) return null;
+	return {
+		month,
+		cycle: (row.cycle || 'Tax Lien Sale').trim(),
+		waterDebtOnly: (row.water_debt_only || '').trim().toUpperCase() === 'Y'
+	};
+}
+
+export function parseFacadeRow(
+	row: Record<string, string | undefined> | undefined
+): BuildingFacadeSafety | null {
+	if (!row) return null;
+	const raw = (row.current_status || row.filing_status || '').trim().toUpperCase();
+	if (!raw) return null;
+	let status: FacadeSafetyStatus;
+	let label: string;
+	if (raw === 'SAFE') {
+		status = 'SAFE';
+		label = 'Safe';
+	} else if (raw === 'SWARMP') {
+		status = 'SWARMP';
+		label = 'SWARMP (Repairs Needed)';
+	} else if (raw === 'UNSAFE') {
+		status = 'UNSAFE';
+		label = 'Unsafe';
+	} else if (raw.includes('NO REPORT')) {
+		status = 'NO_REPORT';
+		label = 'No Report Filed';
+	} else {
+		return null;
+	}
+	const cycle = (row.cycle || '').trim() || null;
+	const filingDate = toIsoDate(row.filing_date) || null;
+	return { status, label, cycle, filingDate };
+}
+
+export function parseEvictionRows(
+	rows: Array<Record<string, string | undefined>>
+): BuildingEvictionsSummary | null {
+	let commercial = 0;
+	let residential = 0;
+	let latestDate = '';
+	for (const r of rows) {
+		const cnt = parseInt(String(r.cnt || '0'), 10);
+		if (!Number.isFinite(cnt) || cnt <= 0) continue;
+		const ind = (r.residential_commercial_ind || '').trim().toLowerCase();
+		if (ind.startsWith('comm')) commercial += cnt;
+		else residential += cnt;
+		const dt = (r.last_dt || '').slice(0, 10);
+		if (dt && dt > latestDate) latestDate = dt;
+	}
+	const total = commercial + residential;
+	if (total <= 0) return null;
+	return {
+		total,
+		commercial,
+		residential,
+		latestDate: latestDate || null
+	};
 }

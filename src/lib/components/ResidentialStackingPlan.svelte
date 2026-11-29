@@ -385,6 +385,49 @@
 							Bedbugs: {bb.infestedUnits === 0 ? '0 reported' : `${bb.infestedUnits} ${bb.infestedUnits === 1 ? 'unit' : 'units'}`} · {bb.filingDate.slice(0, 4)}
 						</span>
 					{/if}
+					{#if profile.taxAbatements && profile.taxAbatements.length > 0}
+						{#each profile.taxAbatements as ab}
+							<span
+								class="res-badge subtle"
+								title="NYC DOF Tax Exemption Code {ab.code}{ab.year ? ` (${ab.year})` : ''}{ab.exemptAmount ? ` · ${fullMoney(ab.exemptAmount)} exempt value` : ''}"
+							>
+								{ab.program}
+							</span>
+						{/each}
+					{/if}
+					{#if profile.taxLien}
+						<span
+							class="res-badge warn"
+							title="Listed on NYC Dept. of Finance Tax Lien Sale ({profile.taxLien.cycle} · {formatShortDate(profile.taxLien.month)}){profile.taxLien.waterDebtOnly ? ' — water/sewer debt only' : ''}"
+						>
+							Tax Lien Sale · {formatShortDate(profile.taxLien.month)}
+						</span>
+					{/if}
+					{#if profile.facadeSafety}
+						{@const fs = profile.facadeSafety}
+						<span
+							class="res-badge"
+							class:good={fs.status === 'SAFE'}
+							class:mild={fs.status === 'SWARMP' || fs.status === 'NO_REPORT'}
+							class:warn={fs.status === 'UNSAFE'}
+							title="NYC DOB Local Law 11 (FISP) Façade Safety Inspection{fs.cycle ? ` · Cycle ${fs.cycle}` : ''}{fs.filingDate ? ` · Filed ${formatShortDate(fs.filingDate)}` : ''}"
+						>
+							Façade (LL11): {fs.label}
+						</span>
+					{/if}
+					{#if profile.marshalEvictions && profile.marshalEvictions.total > 0}
+						{@const ev = profile.marshalEvictions}
+						<span
+							class="res-badge subtle"
+							title="NYC Dept. of Investigation City Marshal executed evictions (2017–2026){ev.latestDate ? ` · Latest ${formatShortDate(ev.latestDate)}` : ''}"
+						>
+							Marshal Evictions: {ev.commercial > 0 && ev.residential > 0
+								? `${ev.commercial} comm · ${ev.residential} res`
+								: ev.commercial > 0
+									? `${ev.commercial} commercial`
+									: `${ev.residential} res`}
+						</span>
+					{/if}
 				</div>
 			</div>
 

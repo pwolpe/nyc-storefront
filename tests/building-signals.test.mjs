@@ -5,6 +5,10 @@ import {
 	detectActiveSidewalkShed,
 	parseBedbugRow,
 	parseEnergyRow,
+	parseEvictionRows,
+	parseFacadeRow,
+	parseTaxAbatements,
+	parseTaxLienRow,
 	sanitizePulseAddress
 } from '../src/lib/buildingSignals.ts';
 
@@ -117,4 +121,69 @@ test('sanitizePulseAddress repairs malformed raw DOF addresses using the block s
 	assert.equal(sanitizePulseAddress('1', 'Queens Blvd'), 'Queens Blvd');
 	assert.equal(sanitizePulseAddress('E 56', 'E 56th St'), 'E 56th St');
 	assert.equal(sanitizePulseAddress('158 8th Ave', '8th Ave'), '158 8th Ave');
+});
+
+test('parseTaxAbatements decodes structural NYC tax programs and ignores STAR/personal exemptions', () => {
+	const out = parseTaxAbatements([
+		{ exmp_code: '1015', year: '2026', pyexmptot: '15000' }, // STAR - ignored
+		{ exmp_code: '5114', year: '2026', pyexmptot: '4200000' }, // 421-a
+		{ exmp_code: '1920', year: '2026', pyexmptot: '850000' }, // J-51
+		{ exmp_code: '1986', year: '2026', pyexmptot: '1250000' } // ICAP
+	]);
+	assert.equal(out.length, 3);
+	assert.equal(out[0].program, '421-a Tax Abatement');
+	assert.equal(out[0].exemptAmount, 4200000);
+	assert.equal(out[1].program, 'J-51 Tax Abatement');
+	assert.equal(out[2].program, 'ICAP Commercial Abatement');
+});
+
+test('parseTaxLienRow parses DOF Tax Lien Sale entries', () => {
+	assert.deepEqual(
+		parseTaxLienRow({
+			month: '2025-06-01T00:00:00.000',
+			cycle: 'Final Sale',
+			water_debt_only: 'Y'
+		}),
+		{
+			month: '2025-06-01',
+			cycle: 'Final Sale',
+			waterDebtOnly: true
+		}
+	);
+	assert.equal(parseTaxLienRow(undefined), null);
+});
+
+test('parseFacadeRow maps DOB Local Law 11 (FISP) status values cleanly', () => {
+	assert.deepEqual(
+		parseFacadeRow({
+			cycle: '9',
+			current_status: 'SWARMP',
+			filing_date: '2024-05-12T00:00:00.000'
+		}),
+		{
+			status: 'SWARMP',
+			label: 'SWARMP (Repairs Needed)',
+			cycle: '9',
+			filingDate: '2024-05-12'
+		}
+	);
+	assert.equal(parseFacadeRow({ current_status: 'SAFE' })?.status, 'SAFE');
+	assert.equal(parseFacadeRow({ current_status: 'UNSAFE' })?.status, 'UNSAFE');
+	assert.equal(parseFacadeRow(undefined), null);
+});
+
+test('parseEvictionRows summarizes residential and commercial City Marshal evictions', () => {
+	assert.deepEqual(
+		parseEvictionRows([
+			{ residential_commercial_ind: 'Commercial', cnt: '2', last_dt: '2025-11-10T00:00:00.000' },
+			{ residential_commercial_ind: 'Residential', cnt: '1', last_dt: '2026-08-03T00:00:00.000' }
+		]),
+		{
+			total: 3,
+			commercial: 2,
+			residential: 1,
+			latestDate: '2026-08-03'
+		}
+	);
+	assert.equal(parseEvictionRows([]), null);
 });
