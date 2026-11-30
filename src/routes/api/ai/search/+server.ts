@@ -1,10 +1,11 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import type { ClustersFile, ClusterProps, ClusterShard, SegmentSummary } from '$lib/types';
+import { dedupeInFlight, isBotRequest } from '$lib/server/aiGuard';
 import {
 	callOpenRouter,
 	extractJsonObject,
-	getDefaultModel,
+	getFastModel,
 	getOpenRouterKey
 } from '$lib/server/openrouter';
 import { isOffTopicSearchQuery, OFF_TOPIC_REPLY } from '$lib/searchGuard';
@@ -307,6 +308,10 @@ export const POST: RequestHandler = async ({ request, fetch, platform, getClient
 		return json(hit.data);
 	}
 
+	if (isBotRequest(request)) {
+		return json({ configured: true, answer: '', results: [] } satisfies AiSearchResponse);
+	}
+
 	const clientIp = (() => {
 		try {
 			return getClientAddress();
@@ -355,16 +360,19 @@ Rules:
 Catalog (id|borough|name|rate|vac/tot|yoy_pts|4yr_pts|top_streets):
 ${catalog}`;
 
-		const ai = await callOpenRouter({
-			apiKey,
-			model: getDefaultModel(platform, false),
-			system,
-			user: userMsg,
-			temperature: 0.1,
-			maxTokens: 450,
-			jsonMode: true,
-			timeoutMs: 14000
-		});
+		const ai = await dedupeInFlight(`ai-search:${cacheKey}`, () =>
+			callOpenRouter({
+				apiKey,
+				model: getFastModel(platform),
+				system,
+				user: userMsg,
+				temperature: 0.1,
+				maxTokens: 450,
+				jsonMode: true,
+				timeoutMs: 14000,
+				signal: request.signal
+			})
+		);
 
 		const parsed = extractJsonObject<{
 			answer?: string;

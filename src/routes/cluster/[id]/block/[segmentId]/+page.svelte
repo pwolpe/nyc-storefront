@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { PageData } from './$types';
 	import type { BlockLot, BlockLotsResponse, BlockTenantInfo, BlockTenantsResponse } from '$lib/types';
 	import { pct, rateTone, signedNum } from '$lib/format';
@@ -153,13 +154,14 @@
 	$effect(() => {
 		const cid = cluster.id;
 		const sid = seg.id;
-		const lots = [...activeSideA, ...activeSideB];
-		if (!plutoLoaded || lots.length === 0) {
-			blockNote = blockBriefClientCache.get(`${cid}:${sid}`) || '';
+		const loaded = plutoLoaded;
+		const cacheKey = `${cid}:${sid}`;
+		const lots = untrack(() => [...activeSideA, ...activeSideB]);
+		if (!loaded || lots.length === 0) {
+			blockNote = blockBriefClientCache.get(cacheKey) || '';
 			blockNoteStreaming = false;
 			return;
 		}
-		const cacheKey = `${cid}:${sid}`;
 		const hit = blockBriefClientCache.get(cacheKey);
 		if (hit) {
 			blockNote = hit;
@@ -171,48 +173,49 @@
 		blockNote = '';
 		blockNoteStreaming = true;
 
-		const rentStabCount = lots.filter((l) => (l.rentStabUnits ?? 0) > 0).length;
-		const reopenedList: string[] = [];
-		const filingList: string[] = [];
-		const chronicList: string[] = [];
-		const notableLots: string[] = [];
-		let chronicCount = 0;
+		const requestBody = untrack(() => {
+			const tenantsSnap = { ...(lotsData?.initialTenants ?? {}), ...tenantsByBbl };
+			const liveSnap = liveByBbl;
+			const openingsSnap = openingsByBbl;
+			const rentStabCount = lots.filter((l) => (l.rentStabUnits ?? 0) > 0).length;
+			const reopenedList: string[] = [];
+			const filingList: string[] = [];
+			const chronicList: string[] = [];
+			const notableLots: string[] = [];
+			let chronicCount = 0;
 
-		for (const l of lots) {
-			const bbls = [l.bbl, ...l.storefronts.map((sf) => sf.bbl || '')]
-				.map((b) => b.split('.')[0].trim())
-				.filter(Boolean);
-			const tInfo = bbls.map((b) => tenantsByBbl[b]).find(Boolean);
-			if (l.vacantCount > 0 && (tInfo?.vacantYears ?? 0) >= 3) {
-				chronicCount++;
-				if (chronicList.length < 3) {
-					const tenantName = tInfo?.tenants?.[0]?.name;
-					chronicList.push(
-						`${l.address}${tenantName ? ` (${tenantName})` : ''} empty ${tInfo!.vacantYears} yrs`
+			for (const l of lots) {
+				const bbls = [l.bbl, ...l.storefronts.map((sf) => sf.bbl || '')]
+					.map((b) => b.split('.')[0].trim())
+					.filter(Boolean);
+				const tInfo = bbls.map((b) => tenantsSnap[b]).find(Boolean);
+				if (l.vacantCount > 0 && (tInfo?.vacantYears ?? 0) >= 3) {
+					chronicCount++;
+					if (chronicList.length < 3) {
+						const tenantName = tInfo?.tenants?.[0]?.name;
+						chronicList.push(
+							`${l.address}${tenantName ? ` (${tenantName})` : ''} empty ${tInfo!.vacantYears} yrs`
+						);
+					}
+				}
+				const rec = bbls.map((b) => liveSnap[b]).find(Boolean);
+				const sig = bbls.map((b) => openingsSnap[b]).find(Boolean);
+				if (rec?.status === 'reopened' && reopenedList.length < 4) {
+					reopenedList.push(`${l.address}: ${rec.businessName}`);
+				} else if (sig && l.vacantCount > 0 && filingList.length < 4) {
+					filingList.push(`${l.address}: ${sig.label}`);
+				}
+				if (
+					notableLots.length < 8 &&
+					(l.storefronts.length > 0 || l.kind === 'civic' || l.floors >= 7 || (l.rentStabUnits ?? 0) >= 6)
+				) {
+					notableLots.push(
+						`${l.address} (${l.floors}F ${l.landUseLabel}${l.rentStabUnits ? `, ${l.rentStabUnits} rent-stab` : ''})`
 					);
 				}
 			}
-			const rec = bbls.map((b) => liveByBbl[b]).find(Boolean);
-			const sig = bbls.map((b) => openingsByBbl[b]).find(Boolean);
-			if (rec?.status === 'reopened' && reopenedList.length < 4) {
-				reopenedList.push(`${l.address}: ${rec.businessName}`);
-			} else if (sig && l.vacantCount > 0 && filingList.length < 4) {
-				filingList.push(`${l.address}: ${sig.label}`);
-			}
-			if (notableLots.length < 8 && (l.storefronts.length > 0 || l.kind === 'civic' || l.floors >= 7 || (l.rentStabUnits ?? 0) >= 6)) {
-				notableLots.push(
-					`${l.address} (${l.floors}F ${l.landUseLabel}${l.rentStabUnits ? `, ${l.rentStabUnits} rent-stab` : ''})`
-				);
-			}
-		}
 
-		fetch('/api/ai/block-brief', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Accept: 'application/x-ndjson, application/json'
-			},
-			body: JSON.stringify({
+			return {
 				clusterId: cid,
 				segmentId: sid,
 				streetName: seg.streetName,
@@ -232,7 +235,16 @@
 				reopenedList,
 				filingList,
 				notableLots
-			}),
+			};
+		});
+
+		fetch('/api/ai/block-brief', {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Accept: 'application/x-ndjson, application/json'
+			},
+			body: JSON.stringify(requestBody),
 			signal: controller.signal
 		})
 			.then(async (resp) => {

@@ -1,5 +1,12 @@
 import { json } from '@sveltejs/kit';
-import { getDefaultModel, getOpenRouterKey, streamOpenRouter } from '$lib/server/openrouter';
+import {
+	checkAiRateLimit,
+	getClientIpSafe,
+	getInFlight,
+	isBotRequest,
+	registerInFlight
+} from '$lib/server/aiGuard';
+import { getFastModel, getOpenRouterKey, streamOpenRouter } from '$lib/server/openrouter';
 import { PersistentCache } from '$lib/server/cache';
 import type { RequestHandler } from './$types';
 
@@ -40,7 +47,7 @@ Rules:
 - Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, schools/civic sites, retail density, rent-stabilized count if notable).
 - Sentence 2: State the exact storefront VACANCY rate vs. 2024 or the surrounding area (CRITICAL: 0 of N vacant means 0% vacancy / 100% fully leased — NEVER say "0% occupancy"!). Name any confirmed 2026 reopenings, active filings, or 3+ yr chronic vacancies if provided (deduplicate repeated tenant names).`;
 
-export const POST: RequestHandler = async ({ request, platform }) => {
+export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const apiKey = getOpenRouterKey(platform);
 	if (!apiKey) {
 		return json({ configured: false, summary: '' });
@@ -65,6 +72,22 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 	const cached = blockBriefCache.get(cacheKey);
 	if (cached) {
 		return json({ configured: true, summary: cached.summary, cached: true });
+	}
+
+	if (isBotRequest(request)) {
+		return json({ configured: true, summary: '' });
+	}
+
+	const inFlightKey = `block-brief:${cid}:${sid}`;
+	const existing = getInFlight<string>(inFlightKey);
+	if (existing) {
+		const summary = await existing.catch(() => '');
+		return json({ configured: true, summary, cached: true });
+	}
+
+	const clientIp = getClientIpSafe(getClientAddress);
+	if (checkAiRateLimit('block-brief', clientIp, 40, 1000 * 60 * 10)) {
+		return json({ configured: true, summary: '' }, { status: 429 });
 	}
 
 	const vacCount = body.vacant ?? 0;
@@ -100,23 +123,29 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		lines.push(`SAMPLE BUILDINGS: ${body.notableLots.slice(0, 8).join('; ')}.`);
 	}
 
-	const model = getDefaultModel(platform, false);
+	const model = getFastModel(platform);
 	const acceptsStream = (request.headers.get('accept') || '').includes('ndjson');
 
 	if (!acceptsStream) {
 		try {
-			const res = await streamOpenRouter({
-				apiKey,
-				model,
-				system: SYSTEM_PROMPT,
-				user: lines.join('\n'),
-				temperature: 0.15,
-				maxTokens: 140,
-				timeoutMs: 10000,
-				onToken: () => {}
-			});
-			const summary = res.text.trim();
-			if (summary) blockBriefCache.set(cacheKey, { summary, model: res.model });
+			const summary = await registerInFlight(
+				inFlightKey,
+				streamOpenRouter({
+					apiKey,
+					model,
+					system: SYSTEM_PROMPT,
+					user: lines.join('\n'),
+					temperature: 0.15,
+					maxTokens: 140,
+					timeoutMs: 10000,
+					signal: request.signal,
+					onToken: () => {}
+				}).then((res) => {
+					const s = res.text.trim();
+					if (s) blockBriefCache.set(cacheKey, { summary: s, model: res.model });
+					return s;
+				})
+			);
 			return json({ configured: true, summary });
 		} catch {
 			return json({ configured: true, summary: '' });
@@ -124,6 +153,12 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 	}
 
 	const encoder = new TextEncoder();
+	let resolveShared!: (v: string) => void;
+	const sharedPromise = new Promise<string>((res) => {
+		resolveShared = res;
+	});
+	registerInFlight(inFlightKey, sharedPromise);
+
 	const stream = new ReadableStream({
 		async start(controller) {
 			const emit = (obj: Record<string, unknown>) => {
@@ -142,12 +177,15 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 					temperature: 0.15,
 					maxTokens: 140,
 					timeoutMs: 10000,
+					signal: request.signal,
 					onToken: (delta) => emit({ type: 'token', delta })
 				});
 				const summary = res.text.trim();
 				if (summary) blockBriefCache.set(cacheKey, { summary, model: res.model });
+				resolveShared(summary);
 				emit({ type: 'done', summary });
 			} catch {
+				resolveShared('');
 				emit({ type: 'done', summary: '' });
 			} finally {
 				try {

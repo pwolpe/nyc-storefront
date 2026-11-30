@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import type { PageData } from './$types';
 	import { _extractDoorNeighbors, type DoorNeighbor } from './+page';
@@ -70,7 +70,8 @@
 	);
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
 
-	let dossier = $state<BuildingDossier | null>(null);
+	let dossier = $state.raw<BuildingDossier | null>(null);
+	const dossierBbl = $derived(dossier?.bbl ?? null);
 	let loading = $state(false);
 	let loadError = $state('');
 
@@ -117,24 +118,28 @@
 	} | null>(null);
 
 	$effect(() => {
-		const d = dossier;
-		if (!d) {
+		const targetBbl = dossierBbl;
+		if (!targetBbl) {
 			acrisData = null;
 			return;
 		}
-		if (acrisData?.bbl === d.bbl) return;
+		if (untrack(() => acrisData?.bbl === targetBbl)) return;
 
-		const cachedA = acrisClientCache.get(d.bbl);
+		const cachedA = acrisClientCache.get(targetBbl);
 		if (cachedA) {
 			acrisData = cachedA;
 			return;
 		}
 
+		const d = untrack(() => dossier);
+		if (!d || d.bbl !== targetBbl) return;
+		const aliases = untrack(() => data.initialAliases || []);
+
 		let cancelled = false;
 		acrisData = null;
-		const params = new URLSearchParams({ bbl: d.bbl });
-		if (data.initialAliases && data.initialAliases.length > 0) {
-			params.set('alias', data.initialAliases.join(','));
+		const params = new URLSearchParams({ bbl: targetBbl });
+		if (aliases.length > 0) {
+			params.set('alias', aliases.join(','));
 		}
 		if (d.address && !d.address.startsWith('BBL ')) params.set('address', d.address);
 		if (d.lat != null && d.lng != null) {
@@ -142,12 +147,12 @@
 			params.set('lng', String(d.lng));
 		}
 		acrisClientCache
-			.getOrFetch(d.bbl, async () => {
+			.getOrFetch(targetBbl, async () => {
 				const r = await fetch(`/api/acris?${params.toString()}`);
 				return r.ok ? await r.json() : null;
 			})
 			.then((res) => {
-				if (!cancelled && res?.bbl === d.bbl) {
+				if (!cancelled && res?.bbl === targetBbl) {
 					acrisData = res;
 				}
 			})
@@ -214,36 +219,39 @@
 	);
 
 	$effect(() => {
-		const d = dossier;
-		if (!d) {
+		const targetBbl = dossierBbl;
+		if (!targetBbl) {
 			residentialProfile = null;
 			residentialLoading = false;
 			return;
 		}
-		if (residentialProfile?.bbl === d.bbl) return;
+		if (untrack(() => residentialProfile?.bbl === targetBbl)) return;
 
-		const cachedR = residentialClientCache.get(d.bbl);
+		const cachedR = residentialClientCache.get(targetBbl);
 		if (cachedR) {
 			residentialProfile = cachedR;
 			residentialLoading = false;
 			return;
 		}
 
+		const d = untrack(() => dossier);
+		if (!d || d.bbl !== targetBbl) return;
+
 		let cancelled = false;
 		residentialProfile = null;
-		residentialLoading = hasResidentialComponent;
-		const params = new URLSearchParams({ bbl: d.bbl });
+		residentialLoading = untrack(() => hasResidentialComponent);
+		const params = new URLSearchParams({ bbl: targetBbl });
 		if (d.bldgClass) params.set('bldgClass', d.bldgClass);
 		if (d.unitsRes > 0) params.set('unitsRes', String(d.unitsRes));
 		if (d.floors && d.floors > 0) params.set('stories', String(Math.round(d.floors)));
 
 		residentialClientCache
-			.getOrFetch(d.bbl, async () => {
+			.getOrFetch(targetBbl, async () => {
 				const r = await fetch(`/api/residential?${params.toString()}`);
 				return r.ok ? ((await r.json()) as ResidentialProfile) : null;
 			})
 			.then((res) => {
-				if (!cancelled && res?.bbl === d.bbl) {
+				if (!cancelled && res?.bbl === targetBbl) {
 					residentialProfile = res;
 				}
 			})
@@ -275,30 +283,33 @@
 	});
 
 	$effect(() => {
-		const d = dossier;
-		if (!d) {
+		const targetBbl = dossierBbl;
+		if (!targetBbl) {
 			xray = null;
 			xrayOpen = false;
 			return;
 		}
-		if (xray?.bbl === d.bbl) return;
+		if (untrack(() => xray?.bbl === targetBbl)) return;
 
-		const cachedX = xrayClientCache.get(d.bbl);
+		const cachedX = xrayClientCache.get(targetBbl);
 		if (cachedX) {
 			xray = cachedX;
 			xrayOpen = false;
 			return;
 		}
 
+		const d = untrack(() => dossier);
+		if (!d || d.bbl !== targetBbl) return;
+
 		const controller = new AbortController();
 		xray = null;
 		xrayOpen = false;
-		const params = new URLSearchParams({ bbl: d.bbl, owner: d.ownerName || '' });
+		const params = new URLSearchParams({ bbl: targetBbl, owner: d.ownerName || '' });
 		fetch(`/api/landlord-xray?${params.toString()}`, { signal: controller.signal })
 			.then((r) => (r.ok ? r.json() : null))
 			.then((res: LandlordXrayResponse | null) => {
-				if (!controller.signal.aborted && res?.bbl === d.bbl) {
-					xrayClientCache.set(d.bbl, res);
+				if (!controller.signal.aborted && res?.bbl === targetBbl) {
+					xrayClientCache.set(targetBbl, res);
 					xray = res;
 				}
 			})
@@ -414,11 +425,12 @@
 		};
 	}
 
-	// Auto-run unified web-grounded Field Note / Building Note with 2-phase NDJSON streaming
-	// (works for both commercial storefronts AND historic/residential NYC buildings!)
+	// Auto-run unified web-grounded Field Note / Building Note with 2-phase NDJSON streaming.
+	// IMPORTANT: Depend ONLY on `dossier?.bbl` (untracking all state reads) so streaming updates
+	// to `aiFieldNote` / `aiFieldStreaming` NEVER abort and re-trigger the effect in a loop.
 	$effect(() => {
-		const d = dossier;
-		if (!d) {
+		const targetBbl = dossierBbl;
+		if (!targetBbl) {
 			aiFieldNote = null;
 			aiFieldLoading = false;
 			aiFieldStreaming = false;
@@ -426,19 +438,23 @@
 			earlyPlaces = null;
 			return;
 		}
-		if (aiFieldNote?.bbl === d.bbl && !aiFieldStreaming) return;
 
-		const cachedFn = fieldNoteClientCache.get(d.bbl);
+		const cachedFn = fieldNoteClientCache.get(targetBbl);
 		if (cachedFn) {
 			aiFieldNote = cachedFn;
 			aiFieldLoading = false;
 			aiFieldStreaming = false;
 			aiFieldVerifying = false;
 			earlyPlaces = cachedFn.livePlaces?.length
-				? { bbl: d.bbl, places: cachedFn.livePlaces, rec: cachedFn.liveReconciliation ?? null }
+				? { bbl: targetBbl, places: cachedFn.livePlaces, rec: cachedFn.liveReconciliation ?? null }
 				: null;
 			return;
 		}
+
+		const d = untrack(() => dossier);
+		if (!d || d.bbl !== targetBbl) return;
+		const briefPayload = untrack(() => buildBriefPayload(d));
+		const initialAliases = untrack(() => data.initialAliases || []);
 
 		const controller = new AbortController();
 		aiFieldNote = null;
@@ -453,20 +469,20 @@
 			if (type === 'places') {
 				const places = Array.isArray(evt.livePlaces) ? (evt.livePlaces as BuildingLivePlace[]) : [];
 				const rec = (evt.preliminaryReconciliation as LiveReconciliation | null | undefined) ?? null;
-				earlyPlaces = { bbl: d.bbl, places, rec };
+				earlyPlaces = { bbl: targetBbl, places, rec };
 			} else if (type === 'draft') {
 				const summary = typeof evt.summary === 'string' ? evt.summary : '';
 				const verdictTag = typeof evt.verdictTag === 'string' ? evt.verdictTag : undefined;
 				if (summary || verdictTag) {
 					aiFieldStreaming = true;
 					aiFieldNote = {
-						bbl: d.bbl,
-						verdictTag: verdictTag || aiFieldNote?.verdictTag,
+						bbl: targetBbl,
+						verdictTag: verdictTag || untrack(() => aiFieldNote?.verdictTag),
 						summary,
 						citations: [],
 						webGrounded: true,
-						liveReconciliation: earlyPlaces?.bbl === d.bbl ? earlyPlaces.rec : null,
-						livePlaces: earlyPlaces?.bbl === d.bbl ? earlyPlaces.places : undefined
+						liveReconciliation: untrack(() => (earlyPlaces?.bbl === targetBbl ? earlyPlaces.rec : null)),
+						livePlaces: untrack(() => (earlyPlaces?.bbl === targetBbl ? earlyPlaces.places : undefined))
 					};
 				}
 			} else if (type === 'verifying') {
@@ -491,14 +507,14 @@
 				}
 				if (res.livePlaces?.length) {
 					earlyPlaces = {
-						bbl: d.bbl,
+						bbl: targetBbl,
 						places: res.livePlaces,
 						rec: res.liveReconciliation ?? null
 					};
 				}
 				if (res.summary) {
 					const note: AiBriefState = {
-						bbl: d.bbl,
+						bbl: targetBbl,
 						verdictTag: res.verdictTag,
 						summary: res.summary,
 						storyBeats: res.storyBeats,
@@ -508,15 +524,15 @@
 						livePlaces: res.livePlaces,
 						listing: res.listing ?? null
 					};
-					fieldNoteClientCache.set(d.bbl, note);
+					fieldNoteClientCache.set(targetBbl, note);
 					if (res.liveReconciliation) {
 						recordClientReconciliation(res.liveReconciliation);
-						for (const a of data.initialAliases || []) {
+						for (const a of initialAliases) {
 							recordClientReconciliation({ ...res.liveReconciliation, bbl: a });
 						}
 					} else {
-						clearClientReconciliation(d.bbl);
-						for (const a of data.initialAliases || []) {
+						clearClientReconciliation(targetBbl);
+						for (const a of initialAliases) {
 							clearClientReconciliation(a);
 						}
 					}
@@ -533,7 +549,7 @@
 						'Content-Type': 'application/json',
 						Accept: 'application/x-ndjson, application/json'
 					},
-					body: JSON.stringify(buildBriefPayload(d)),
+					body: JSON.stringify(briefPayload),
 					signal: controller.signal
 				});
 				if (!resp.ok) return;
@@ -651,13 +667,13 @@
 			buildingCache.get(targetBbl);
 		if (cached) {
 			buildingCache.set(targetBbl, cached);
-			applyDossier(cached);
+			if (untrack(() => dossier !== cached)) applyDossier(cached);
 			loading = false;
 			return;
 		}
 
 		// Clear previous building's dossier immediately so a cold navigation shows the loading state
-		if (dossier && dossier.bbl !== targetBbl) dossier = null;
+		if (untrack(() => dossier && dossier.bbl !== targetBbl)) dossier = null;
 		loading = true;
 		const aliases = data.initialAliases || [];
 		const apiUrl =

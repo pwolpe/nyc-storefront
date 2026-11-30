@@ -42,7 +42,7 @@ if (!process.env.OPENROUTER_API_KEY || !process.env.GOOGLE_MAPS_API_KEY) {
 }
 
 const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || '').trim();
-const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash').trim();
+const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-lite').trim();
 const GOOGLE_MAPS_API_KEY = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
 
 const BORO_UPPER = {
@@ -375,6 +375,7 @@ Return ONLY valid JSON of shape:
 		],
 		temperature: 0.1,
 		max_tokens: 2400,
+		reasoning: { enabled: false },
 		response_format: { type: 'json_object' }
 	};
 

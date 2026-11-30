@@ -1,9 +1,16 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import {
+	checkAiRateLimit,
+	dedupeInFlight,
+	getClientIpSafe,
+	isBotRequest
+} from '$lib/server/aiGuard';
 import { PersistentCache } from '$lib/server/cache';
 import {
 	callOpenRouter,
 	getDefaultModel,
+	getFastModel,
 	getOpenRouterKey,
 	type OpenRouterCitation
 } from '$lib/server/openrouter';
@@ -43,7 +50,7 @@ function cleanProse(raw: string): string {
 		.trim();
 }
 
-export const POST: RequestHandler = async ({ request, platform }) => {
+export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const apiKey = getOpenRouterKey(platform);
 	if (!apiKey) {
 		return json({ configured: false, summary: '' } satisfies ClusterBriefResponse);
@@ -109,6 +116,18 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		}
 	}
 
+	if (isBotRequest(request)) {
+		return json({ configured: true, summary: '' } satisfies ClusterBriefResponse);
+	}
+
+	const clientIp = getClientIpSafe(getClientAddress);
+	if (checkAiRateLimit('cluster-brief', clientIp, 30, 1000 * 60 * 10)) {
+		return json(
+			{ configured: true, summary: '', error: 'Rate limit reached' } satisfies ClusterBriefResponse,
+			{ status: 429 }
+		);
+	}
+
 	// Use live web grounding (:online) when a cluster has a sharp move OR heavy concentration in 1-2 anchor buildings
 	// so we can actually name the landmark/redevelopment/closings driving the numbers!
 	const topBldgShare = payload.topVacantBuildings?.[0]?.shareOfClusterPct ?? 0;
@@ -124,55 +143,62 @@ CRITICAL: Explain *why* the vacancy rate looks the way it does — don't just re
 - Never describe any past year, month, or season before ${temporal.todayLabel} in future tense. Never invent closings or facts; if using web search, only cite verified NYC retail/building facts. Plain text only — no bullets, no markdown links, no bolding.`;
 
 	try {
-		let data: ClusterBriefResponse;
-		try {
-			const ai = await callOpenRouter({
-				apiKey,
-				model: getDefaultModel(platform, useOnline),
-				system,
-				user: JSON.stringify(payload),
-				temperature: 0.2,
-				maxTokens: 210,
-				timeoutMs: useOnline ? 18000 : 12000
-			});
-			data = {
-				configured: true,
-				summary: cleanProse(ai.text),
-				citations: ai.citations.slice(0, 3)
-			};
-		} catch {
-			const ai = await callOpenRouter({
-				apiKey,
-				model: getDefaultModel(platform, false),
-				system,
-				user: JSON.stringify(payload),
-				temperature: 0.2,
-				maxTokens: 180,
-				timeoutMs: 11000
-			});
-			data = {
-				configured: true,
-				summary: cleanProse(ai.text),
-				citations: []
-			};
-		}
-
-		if (data.summary) {
-			clusterCache.set(id, data);
-			if (edgeCache) {
-				const edgeRes = new Response(JSON.stringify(data), {
-					headers: {
-						'Content-Type': 'application/json',
-						'Cache-Control': `public, max-age=${EDGE_TTL_SEC}`
-					}
+		const data = await dedupeInFlight(`cluster-brief:${id}`, async (): Promise<ClusterBriefResponse> => {
+			let result: ClusterBriefResponse;
+			try {
+				const ai = await callOpenRouter({
+					apiKey,
+					model: useOnline ? getDefaultModel(platform, true) : getFastModel(platform),
+					system,
+					user: JSON.stringify(payload),
+					temperature: 0.2,
+					maxTokens: 210,
+					timeoutMs: useOnline ? 18000 : 12000,
+					signal: request.signal
 				});
-				const waitUntil = (platform as unknown as { ctx?: { waitUntil?: (p: Promise<unknown>) => void } })
-					?.ctx?.waitUntil;
-				const putPromise = edgeCache.put(edgeKey, edgeRes).catch(() => {});
-				if (waitUntil) waitUntil(putPromise);
-				else await putPromise;
+				result = {
+					configured: true,
+					summary: cleanProse(ai.text),
+					citations: ai.citations.slice(0, 3)
+				};
+			} catch {
+				const ai = await callOpenRouter({
+					apiKey,
+					model: getFastModel(platform),
+					system,
+					user: JSON.stringify(payload),
+					temperature: 0.2,
+					maxTokens: 180,
+					timeoutMs: 11000,
+					signal: request.signal
+				});
+				result = {
+					configured: true,
+					summary: cleanProse(ai.text),
+					citations: []
+				};
 			}
-		}
+
+			if (result.summary) {
+				clusterCache.set(id, result);
+				if (edgeCache) {
+					const edgeRes = new Response(JSON.stringify(result), {
+						headers: {
+							'Content-Type': 'application/json',
+							'Cache-Control': `public, max-age=${EDGE_TTL_SEC}`
+						}
+					});
+					const waitUntil = (
+						platform as unknown as { ctx?: { waitUntil?: (p: Promise<unknown>) => void } }
+					)?.ctx?.waitUntil;
+					const putPromise = edgeCache.put(edgeKey, edgeRes).catch(() => {});
+					if (waitUntil) waitUntil(putPromise);
+					else await putPromise;
+				}
+			}
+
+			return result;
+		});
 
 		return json(data);
 	} catch (e) {

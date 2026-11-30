@@ -69,8 +69,15 @@ export async function callOpenRouter(opts: {
 	jsonMode?: boolean;
 	timeoutMs?: number;
 	injectTemporalContext?: boolean;
+	enableReasoning?: boolean;
+	signal?: AbortSignal;
 }): Promise<OpenRouterResult> {
 	const controller = new AbortController();
+	const onCallerAbort = () => controller.abort();
+	if (opts.signal) {
+		if (opts.signal.aborted) controller.abort();
+		else opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+	}
 	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 16000);
 
 	try {
@@ -104,6 +111,9 @@ export async function callOpenRouter(opts: {
 			temperature: opts.temperature ?? 0.2,
 			max_tokens: opts.maxTokens ?? 550
 		};
+		if (!opts.enableReasoning && /^google\/gemini-2\.5-/i.test(models[0])) {
+			body.reasoning = { enabled: false };
+		}
 		if (opts.jsonMode) {
 			body.response_format = { type: 'json_object' };
 		}
@@ -121,6 +131,7 @@ export async function callOpenRouter(opts: {
 		});
 
 		clearTimeout(timer);
+		opts.signal?.removeEventListener('abort', onCallerAbort);
 
 		if (!res.ok) {
 			const errText = await res.text().catch(() => '');
@@ -167,6 +178,7 @@ export async function callOpenRouter(opts: {
 		};
 	} catch (e) {
 		clearTimeout(timer);
+		opts.signal?.removeEventListener('abort', onCallerAbort);
 		throw e;
 	}
 }
@@ -181,9 +193,16 @@ export async function streamOpenRouter(opts: {
 	maxTokens?: number;
 	timeoutMs?: number;
 	injectTemporalContext?: boolean;
+	enableReasoning?: boolean;
+	signal?: AbortSignal;
 	onToken: (delta: string, accumulated: string) => void;
 }): Promise<OpenRouterResult> {
 	const controller = new AbortController();
+	const onCallerAbort = () => controller.abort();
+	if (opts.signal) {
+		if (opts.signal.aborted) controller.abort();
+		else opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+	}
 	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 20000);
 
 	try {
@@ -211,6 +230,9 @@ export async function streamOpenRouter(opts: {
 			temperature: opts.temperature ?? 0.2,
 			max_tokens: opts.maxTokens ?? 550
 		};
+		if (!opts.enableReasoning && /^google\/gemini-2\.5-/i.test(models[0])) {
+			body.reasoning = { enabled: false };
+		}
 
 		const res = await globalThis.fetch('https://openrouter.ai/api/v1/chat/completions', {
 			method: 'POST',
@@ -226,6 +248,7 @@ export async function streamOpenRouter(opts: {
 
 		if (!res.ok || !res.body) {
 			clearTimeout(timer);
+			opts.signal?.removeEventListener('abort', onCallerAbort);
 			const errText = await res.text().catch(() => '');
 			throw new Error(`OpenRouter ${res.status}: ${errText.slice(0, 180)}`);
 		}
@@ -305,6 +328,7 @@ export async function streamOpenRouter(opts: {
 		}
 
 		clearTimeout(timer);
+		opts.signal?.removeEventListener('abort', onCallerAbort);
 		return {
 			text: accumulated.trim(),
 			citations: citations.slice(0, 5),
@@ -312,6 +336,7 @@ export async function streamOpenRouter(opts: {
 		};
 	} catch (e) {
 		clearTimeout(timer);
+		opts.signal?.removeEventListener('abort', onCallerAbort);
 		throw e;
 	}
 }

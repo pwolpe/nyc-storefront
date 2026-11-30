@@ -120,9 +120,10 @@ async function generateEditorsNote(summaryData) {
 				'X-Title': 'NYC Storefront Daily Digest'
 			},
 			body: JSON.stringify({
-				model: 'google/gemini-2.5-flash',
+				model: 'google/gemini-2.5-flash-lite',
 				temperature: 0.2,
 				max_tokens: 160,
+				reasoning: { enabled: false },
 				messages: [
 					{
 						role: 'system',

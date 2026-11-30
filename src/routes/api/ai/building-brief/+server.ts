@@ -13,6 +13,13 @@ import {
 	STABLE_BRIEF_TTL_MS as STABLE_TTL_MS,
 	type BuildingBriefResponse
 } from '$lib/server/briefCache';
+import {
+	checkAiRateLimit,
+	getClientIpSafe,
+	getInFlight,
+	isBotRequest,
+	registerInFlight
+} from '$lib/server/aiGuard';
 import { clearLiveReconciliation, recordLiveReconciliation } from '$lib/server/liveLedger';
 import { lookupOpeningSignal } from '$lib/server/openingsIndex';
 import {
@@ -411,7 +418,7 @@ function getEdgeCache(): Cache | null {
 	}
 }
 
-export const POST: RequestHandler = async ({ request, platform }) => {
+export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const apiKey = getOpenRouterKey(platform);
 	if (!apiKey) {
 		return json({
@@ -579,6 +586,61 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 		}
 	}
 
+	// 2.5 Cost guardrails on cache miss: block bots/crawlers, rate-limit per IP, and coalesce concurrent requests per BBL
+	if (isBotRequest(request)) {
+		const empty: BuildingBriefResponse = {
+			configured: true,
+			summary: '',
+			citations: [],
+			webGrounded: false
+		};
+		if (wantsStream) {
+			return new Response(JSON.stringify({ type: 'done', data: empty }) + '\n', {
+				headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' }
+			});
+		}
+		return json(empty);
+	}
+
+	const inFlightKey = `building-brief:${bbl}`;
+	const existingInFlight = getInFlight<BuildingBriefResponse>(inFlightKey);
+	if (existingInFlight) {
+		try {
+			const shared = await existingInFlight;
+			if (wantsStream) {
+				return new Response(JSON.stringify({ type: 'done', data: shared }) + '\n', {
+					headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' }
+				});
+			}
+			return json(shared);
+		} catch (e) {
+			const errResp: BuildingBriefResponse = {
+				configured: true,
+				summary: '',
+				citations: [],
+				webGrounded: false,
+				error: e instanceof Error ? e.message : 'Field note unavailable'
+			};
+			return wantsStream
+				? new Response(JSON.stringify({ type: 'done', data: errResp }) + '\n', {
+						headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' }
+					})
+				: json(errResp);
+		}
+	}
+
+	const clientIp = getClientIpSafe(getClientAddress);
+	if (checkAiRateLimit('building-brief', clientIp, 30, 1000 * 60 * 10)) {
+		const limited: BuildingBriefResponse = {
+			configured: true,
+			summary: '',
+			citations: [],
+			webGrounded: false,
+			error: 'Rate limit reached — please wait a few minutes.'
+		};
+		return json(limited, { status: 429 });
+	}
+
 	type StreamEmit = (evt: Record<string, unknown>) => void;
 
 	const isResidentialOnly = Boolean(payload.isResidentialOnly);
@@ -606,6 +668,16 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 						candidateNames: initialCandidateNames
 					})
 				: [];
+
+		// If caller already navigated away during the Google Places lookup, abort before spending any LLM tokens
+		if (request.signal.aborted) {
+			return {
+				configured: true,
+				summary: '',
+				citations: [],
+				webGrounded: false
+			};
+		}
 
 		// Emit ~250ms ground-truth Places signal immediately so the hero pill & photo tab appear before the LLM starts!
 		if (emit && !isResidentialOnly && livePlaces.length > 0) {
@@ -796,12 +868,12 @@ ${JSON.stringify(compactFacts)}`;
 			let citations = ai.citations;
 			let webGrounded = useOnlineSearch && (ai.citations.length > 0 || true);
 
-			// Detective 2nd-Hop: only for commercial storefronts with unconfirmed/stale openings
+			// Detective 2nd-Hop: only for commercial storefronts with an actual stale future-tense phrase or active post-DOF opening filing
 			const followUp = isResidentialOnly
 				? { needed: false, staleMatch: null }
 				: shouldRunDetectiveFollowUp(parsed.summary, parsed.verdictTag, hasConfirmedPlace);
 
-			if (followUp.needed && parsed.summary) {
+			if (followUp.needed && (followUp.staleMatch || hasPostDofSignal) && parsed.summary) {
 				if (emit) emit({ type: 'verifying' });
 				try {
 					const draftNames = extractCandidateNamesFromText(parsed.summary);
@@ -993,6 +1065,15 @@ ${parsed.summary}`;
 
 	if (wantsStream) {
 		const encoder = new TextEncoder();
+		let resolveShared!: (v: BuildingBriefResponse) => void;
+		let rejectShared!: (e: unknown) => void;
+		const sharedPromise = new Promise<BuildingBriefResponse>((res, rej) => {
+			resolveShared = res;
+			rejectShared = rej;
+		});
+		sharedPromise.catch(() => {});
+		registerInFlight(inFlightKey, sharedPromise);
+
 		const stream = new ReadableStream<Uint8Array>({
 			async start(controller) {
 				const emit: StreamEmit = (evt) => {
@@ -1004,8 +1085,10 @@ ${parsed.summary}`;
 				};
 				try {
 					const finalData = await runGeneration(emit);
+					resolveShared(finalData);
 					emit({ type: 'done', data: finalData });
 				} catch (e) {
+					rejectShared(e);
 					emit({
 						type: 'done',
 						data: {
@@ -1034,7 +1117,7 @@ ${parsed.summary}`;
 	}
 
 	try {
-		const data = await runGeneration();
+		const data = await registerInFlight(inFlightKey, runGeneration());
 		return json(data);
 	} catch (e) {
 		return json({

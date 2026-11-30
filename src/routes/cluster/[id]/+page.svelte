@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { PageData } from './$types';
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
@@ -79,13 +80,13 @@
 			return;
 		}
 		const controller = new AbortController();
-		if (aiTakeawayId !== cid) {
+		if (untrack(() => aiTakeawayId !== cid)) {
 			aiTakeaway = '';
 			aiTakeawayCites = [];
 		}
 		aiTakeawayLoading = true;
 
-		const payload = {
+		const payload = untrack(() => ({
 			id: cid,
 			name: cluster.name,
 			borough: cluster.borough,
@@ -122,7 +123,7 @@
 				name: n.name,
 				rate: Math.round(n.vacancy_rate * 1000) / 10
 			}))
-		};
+		}));
 
 		fetch('/api/ai/cluster-brief', {
 			method: 'POST',
