@@ -560,7 +560,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v11/${encodeURIComponent(bbl)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v12/${encodeURIComponent(bbl)}`
 	);
 	if (edgeCache) {
 		try {

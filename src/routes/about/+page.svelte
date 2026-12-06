@@ -128,8 +128,9 @@
 				</p>
 
 				<p>
-					Built by a New Yorker who wants to see this city thrive. Everything here is open source
-					(MIT) on
+					I’m Paul Wolpe, a New Yorker who wants to see this city thrive, and co-founder of the
+					<strong>Wonderful West 15th Street Block Association</strong>. Everything here is open
+					source (MIT) on
 					<a
 						href="https://github.com/pwolpe/nyc-storefront"
 						target="_blank"
