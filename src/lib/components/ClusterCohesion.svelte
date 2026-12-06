@@ -123,8 +123,15 @@
 				</span>
 				<span class="track-readout">{pct(activeNeighbor.vacancy_rate, 1)} ↗</span>
 			{:else}
-				<span class="tl-left">Inside <i class="swatch-fill"></i> vs. neighbors <i class="swatch-ring"></i></span>
-				<span class="track-readout">NYC avg {pct(cityRate, 1)}</span>
+				<span class="tl-left">
+					{#if tracts.length > 0}
+						Inside <i class="swatch-fill"></i>
+					{:else}
+						This cluster <i class="swatch-tick"></i>
+					{/if}
+					vs. neighbors <i class="swatch-ring"></i>
+				</span>
+				<span class="track-readout"><i class="swatch-nyc"></i>NYC avg {pct(cityRate, 1)}</span>
 			{/if}
 		</div>
 
@@ -343,6 +350,24 @@
 	.swatch-ring {
 		background: #ffffff;
 		border: 1.5px solid var(--ink);
+	}
+
+	/* Legend keys matching the track's cluster-mean tick and dashed NYC-average hairline */
+	.swatch-tick,
+	.swatch-nyc {
+		display: inline-block;
+		width: 0;
+		height: 9px;
+		vertical-align: -1px;
+		margin: 0 4px 0 1px;
+	}
+
+	.swatch-tick {
+		border-left: 1.5px solid var(--ink);
+	}
+
+	.swatch-nyc {
+		border-left: 1px dashed #b5b5ae;
 	}
 
 	.track-readout {

@@ -1837,6 +1837,7 @@
 		line-height: 1.1;
 		white-space: nowrap;
 		overflow: hidden;
+		text-overflow: ellipsis;
 		max-width: 100%;
 	}
 
@@ -2157,9 +2158,45 @@
 			padding: 7px 12px;
 			flex-wrap: wrap;
 		}
+		.rb-left {
+			flex: 1 1 auto;
+			min-width: 0;
+			flex-wrap: wrap;
+			row-gap: 4px;
+		}
 		.rb-mid {
 			order: 3;
 			flex-basis: 100%;
+			flex-wrap: wrap;
+			row-gap: 6px;
+		}
+		.rb-sfs {
+			flex: 0 1 auto;
+			min-width: 0;
+			flex-wrap: wrap;
+		}
+	}
+
+	/* Phone widths: the roadway (W cross street · name · length · E cross street) must fit the stage. */
+	@media (max-width: 600px) {
+		.roadway {
+			padding: 0 6px;
+		}
+		.roadway > * {
+			min-width: 0;
+		}
+		.cross-end {
+			padding: 0 3px;
+			gap: 3px;
+		}
+		.road-center {
+			padding: 0 4px;
+		}
+		.road-name {
+			letter-spacing: 0.04em;
+		}
+		.road-len {
+			display: none;
 		}
 	}
 </style>

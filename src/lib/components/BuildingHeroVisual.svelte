@@ -455,6 +455,9 @@
 	.hv-tabs {
 		pointer-events: auto;
 		display: inline-flex;
+		min-width: 0;
+		overflow-x: auto;
+		scrollbar-width: none;
 		padding: 2px;
 		border-radius: 6px;
 		background: rgba(255, 255, 255, 0.92);
@@ -464,6 +467,8 @@
 	}
 
 	.hv-tab {
+		flex: none;
+		white-space: nowrap;
 		border: 0;
 		background: transparent;
 		padding: 4px 10px;
@@ -474,6 +479,12 @@
 		color: var(--ink-soft);
 		cursor: pointer;
 		transition: background 0.12s ease, color 0.12s ease;
+	}
+
+	@media (max-width: 640px) {
+		.hv-tab {
+			padding: 4px 7px;
+		}
 	}
 
 	.hv-tab:hover {
@@ -585,6 +596,8 @@
 
 	.hv-ext {
 		pointer-events: auto;
+		flex: none;
+		white-space: nowrap;
 		font-family: var(--font-mono);
 		font-size: 10.5px;
 		font-weight: 500;

@@ -175,7 +175,9 @@ export function warmBuilding(bbl: string, aliases?: string[]): void {
 			priority: 'low' as RequestPriority
 		});
 		if (!res.ok) return null;
-		return (await res.json()) as BuildingDossier;
+		const json = (await res.json()) as BuildingDossier;
+		// Don't keep a dossier whose DOF lookup failed; the page will refetch it.
+		return json.dofUnavailable ? null : json;
 	});
 }
 

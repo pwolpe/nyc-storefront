@@ -767,14 +767,26 @@ function buildBlockLotsFromPolygons(
 			const matchingStreetSf = sfs.find(
 				(s) => normalizeStreetKey(parsePlutoAddress(s.address).streetPart) === targetStreetKey
 			);
-			const rawDisplayAddr = sameStreet
-				? matchingStreetSf?.address || parsed.display
-				: matchingStreetSf?.address || sfs[0]?.address || parsed.display;
+			// DOF filings often drop the Queens-style hyphenated suffix ("166 Jamaica Ave" for 166-13),
+			// which labels several adjacent lots identically. When PLUTO has the fuller number for the
+			// same street, prefer it.
+			const sfNumBare = cleanHouseNum(matchingStreetSf?.num || '', matchingStreetSf?.address || '');
+			const plutoIsFuller =
+				sameStreet &&
+				/^\d+[A-Z]?$/i.test(sfNumBare) &&
+				parsed.houseNum.toUpperCase().startsWith(`${sfNumBare.toUpperCase()}-`);
+			const rawDisplayAddr = plutoIsFuller
+				? parsed.display
+				: sameStreet
+					? matchingStreetSf?.address || parsed.display
+					: matchingStreetSf?.address || sfs[0]?.address || parsed.display;
 			const displayAddress = dedupeAddress(rawDisplayAddr);
 			const displayNum = cleanHouseNum(
-				sameStreet
-					? matchingStreetSf?.num || parsed.houseNum
-					: matchingStreetSf?.num || sfs[0]?.num || parsed.houseNum,
+				plutoIsFuller
+					? parsed.houseNum
+					: sameStreet
+						? matchingStreetSf?.num || parsed.houseNum
+						: matchingStreetSf?.num || sfs[0]?.num || parsed.houseNum,
 				displayAddress
 			);
 
@@ -938,7 +950,7 @@ function buildBlockLotsFromPolygons(
 }
 
 const plutoCache = new PersistentCache<BlockLotsResponse>(
-	'block-lots-v11',
+	'block-lots-v12',
 	1000 * 60 * 60 * 24 * 7, // fresh 7 days (NYC parcel boundaries rarely change!)
 	3500,
 	1000 * 60 * 60 * 24 * 60 // SWR up to 60 days

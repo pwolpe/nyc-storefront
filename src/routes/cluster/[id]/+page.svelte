@@ -1283,7 +1283,7 @@
 
 	@media (max-width: 960px) {
 		.split {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
 			grid-template-rows: 52dvh 1fr;
 		}
 		.grid-pane {

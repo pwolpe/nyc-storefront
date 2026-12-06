@@ -199,6 +199,7 @@
 	const isResidentialOnly = $derived(
 		Boolean(
 			dossier &&
+				!dossier.dofUnavailable &&
 				dossier.dofHistory.length === 0 &&
 				dossier.tenants.length === 0 &&
 				(dossier.retailAreaSqft ?? 0) === 0
@@ -421,7 +422,10 @@
 				.slice(0, 3)
 				.map((a) => ({ date: a.date, label: a.label, amount: a.amount })),
 			isResidentialOnly:
-				d.dofHistory.length === 0 && d.tenants.length === 0 && (d.retailAreaSqft ?? 0) === 0
+				!d.dofUnavailable &&
+				d.dofHistory.length === 0 &&
+				d.tenants.length === 0 &&
+				(d.retailAreaSqft ?? 0) === 0
 		};
 	}
 
@@ -453,6 +457,15 @@
 
 		const d = untrack(() => dossier);
 		if (!d || d.bbl !== targetBbl) return;
+		// The DOF lookup failed: a note written from this dossier would describe the storefronts
+		// wrongly (and be cached server-side), so skip it until a complete dossier loads.
+		if (d.dofUnavailable) {
+			aiFieldNote = null;
+			aiFieldLoading = false;
+			aiFieldStreaming = false;
+			aiFieldVerifying = false;
+			return;
+		}
 		const briefPayload = untrack(() => buildBriefPayload(d));
 		const initialAliases = untrack(() => data.initialAliases || []);
 
@@ -666,7 +679,7 @@
 			(data.initialDossier?.bbl === targetBbl ? data.initialDossier : null) ??
 			buildingCache.get(targetBbl);
 		if (cached) {
-			buildingCache.set(targetBbl, cached);
+			if (!cached.dofUnavailable) buildingCache.set(targetBbl, cached);
 			if (untrack(() => dossier !== cached)) applyDossier(cached);
 			loading = false;
 			return;
@@ -1271,7 +1284,7 @@
 		}> = years.map((yr) => {
 			const rec = map.get(yr) ?? null;
 			let state: 'open' | 'mixed' | 'vacant' | 'dropped' | 'none' = 'none';
-			let sub = 'No filing';
+			let sub = dossier?.dofUnavailable ? 'Unavailable' : 'No filing';
 			let ratio = '—';
 			if (rec) {
 				ratio = `${rec.vacant}/${rec.total}`;

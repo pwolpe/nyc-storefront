@@ -519,6 +519,8 @@ export interface BuildingAcrisItem {
 }
 
 export interface BuildingDossier {
+	/** True when the NYC DOF storefront lookup failed or timed out: dofHistory is unknown, not empty. */
+	dofUnavailable?: boolean;
 	bbl: string;
 	borough: string;
 	block: string;

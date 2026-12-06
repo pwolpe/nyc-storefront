@@ -590,6 +590,13 @@
 		});
 
 		map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+		// Start the compact attribution collapsed to its (i) button so the expanded credits never sit
+		// under the bottom-left legend bar. MapLibre only expands it once tile attributions arrive.
+		map.once('idle', () => {
+			const attrib = mapContainer.querySelector('.maplibregl-ctrl-attrib.maplibregl-compact-show');
+			attrib?.classList.remove('maplibregl-compact-show');
+			attrib?.removeAttribute('open');
+		});
 
 		map.on('load', () => {
 			if (!map) return;
@@ -1458,6 +1465,7 @@
 
 	.pulse-foot {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 8px;
@@ -1624,6 +1632,7 @@
 		position: absolute;
 		bottom: 16px;
 		left: 16px;
+		max-width: calc(100% - 72px);
 		z-index: 3;
 		display: flex;
 		flex-wrap: wrap;
@@ -1661,8 +1670,9 @@
 
 	.legend {
 		display: inline-flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 10px;
+		gap: 4px 10px;
 		padding: 7px 12px;
 		font-family: var(--font-mono);
 		font-size: 10.5px;
@@ -1670,6 +1680,7 @@
 	}
 
 	.lg-label {
+		white-space: nowrap;
 		letter-spacing: 0.08em;
 		font-weight: 600;
 		color: var(--ink);
@@ -1681,6 +1692,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
+		white-space: nowrap;
 	}
 
 	.lg-step i {

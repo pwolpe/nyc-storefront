@@ -1154,11 +1154,12 @@
 	/* Charts */
 	.charts-grid {
 		display: grid;
-		grid-template-columns: 1.25fr 1fr;
+		grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
 		gap: 16px;
 	}
 
 	.chart-card {
+		min-width: 0;
 		padding: 16px 18px 14px;
 		display: flex;
 		flex-direction: column;
@@ -1586,7 +1587,7 @@
 
 		.charts-grid,
 		.movers-cols {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
 		}
 	}
 

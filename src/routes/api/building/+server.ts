@@ -101,7 +101,9 @@ function extractHouseNum(raw: string): string {
 	return m ? m[1].toUpperCase() : '';
 }
 
-async function fetchJsonSafe<T>(url: string, timeoutMs = 8000): Promise<T[]> {
+// `onFail` lets callers tell "upstream returned no rows" apart from "upstream failed/timed out",
+// so a transient Socrata outage is never cached as a building with no filings.
+async function fetchJsonSafe<T>(url: string, timeoutMs = 8000, onFail?: () => void): Promise<T[]> {
 	try {
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -110,12 +112,26 @@ async function fetchJsonSafe<T>(url: string, timeoutMs = 8000): Promise<T[]> {
 			headers: { Accept: 'application/json' }
 		});
 		clearTimeout(timer);
-		if (!res.ok) return [];
+		if (!res.ok) {
+			onFail?.();
+			return [];
+		}
 		const data = await res.json();
-		return Array.isArray(data) ? data : [];
+		if (!Array.isArray(data)) {
+			onFail?.();
+			return [];
+		}
+		return data;
 	} catch {
+		onFail?.();
 		return [];
 	}
+}
+
+// Dossiers whose DOF storefront lookup failed are still returned (flagged `dofUnavailable`),
+// but never cached, so a reload retries instead of serving "No filing" for 24h.
+function isCacheable(d: BuildingDossier | null): d is BuildingDossier {
+	return !!d && !d.dofUnavailable && (d.dofHistory.length > 0 || d.yearBuilt !== null);
 }
 
 async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | null> {
@@ -166,11 +182,14 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v17:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v18:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
-			dossierCache.revalidate(cacheKey, () => fetchFreshDossier(rawBbl, aliasBbls, apiKey));
+			// Keep serving the stale-but-complete copy if the refresh comes back incomplete.
+			dossierCache.revalidate(cacheKey, () =>
+				fetchFreshDossier(rawBbl, aliasBbls, apiKey).then((d) => (isCacheable(d) ? d : null))
+			);
 		}
 		const payload =
 			cached.data.landUseLabel === 'Multi-Family Walk-Up'
@@ -187,7 +206,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	if (!inflight) {
 		inflight = fetchFreshDossier(rawBbl, aliasBbls, apiKey)
 			.then((d) => {
-				if (d && (d.dofHistory.length > 0 || d.yearBuilt !== null)) {
+				if (isCacheable(d)) {
 					dossierCache.set(cacheKey, d);
 				}
 				return d;
@@ -201,7 +220,10 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 
 	return json(dossier, {
 		headers: {
-			'Cache-Control': dev ? 'no-store' : 'public, max-age=3600, s-maxage=43200, stale-while-revalidate=86400'
+			'Cache-Control':
+				dev || !isCacheable(dossier)
+					? 'no-store'
+					: 'public, max-age=3600, s-maxage=43200, stale-while-revalidate=86400'
 		}
 	});
 };
@@ -351,6 +373,7 @@ async function fetchFreshDossier(
 			})
 		: Promise.resolve(null);
 
+	let dofFailed = false;
 	const [
 		plutoRows,
 		rawDofRows,
@@ -366,7 +389,10 @@ async function fetchFreshDossier(
 		earlySv
 	] = await Promise.all([
 		plutoPromise,
-		fetchJsonSafe<Record<string, string>>(dofUrl, isCondoBilling ? 6000 : 4500),
+		// DOF is the one source the page can't do without; Socrata often takes 5-9s on this dataset.
+		fetchJsonSafe<Record<string, string>>(dofUrl, 8000, () => {
+			dofFailed = true;
+		}),
 		fetchJsonSafe<Record<string, string>>(oathUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(c311Url, 3200),
 		fetchJsonSafe<Record<string, string>>(dobNowUrl, 4500),
@@ -454,7 +480,11 @@ async function fetchFreshDossier(
 	if (dofRows.length === 0 && isCondoBilling && baseMatchedBbls.size > 1) {
 		const exactIn = [...baseMatchedBbls].map((b) => `'${b}'`).join(',');
 		const exactDofUrl = `https://data.cityofnewyork.us/resource/92iy-9c3n.json?$where=${encodeURIComponent(`borough_block_lot in (${exactIn})`)}&$order=reporting_year%20DESC&$limit=120`;
-		dofRows = await fetchJsonSafe<Record<string, string>>(exactDofUrl, 3500);
+		let retryFailed = false;
+		dofRows = await fetchJsonSafe<Record<string, string>>(exactDofUrl, 3500, () => {
+			retryFailed = true;
+		});
+		dofFailed = retryFailed;
 	}
 	if (dofRows.length === 0 && isCondoBilling && rawDofRows.length > 0) {
 		dofRows = rawDofRows.filter((r) => {
@@ -1002,5 +1032,6 @@ async function fetchFreshDossier(
 		activeSidewalkShed
 	};
 
+	if (dofFailed) dossier.dofUnavailable = true;
 	return dossier;
 }

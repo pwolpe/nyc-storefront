@@ -225,7 +225,7 @@
 					<div class="pill-group" role="tablist" aria-label="Filter by signal type">
 						{#each [
 							['all', 'All'],
-							['reopened', 'Reopened'],
+							...((pulse?.totals.reopened ?? 0) > 0 ? [['reopened', 'Reopened']] : []),
 							...((pulse?.totals.redev ?? 0) > 0 ? [['redev', 'Demo / Redev']] : []),
 							['opening', 'Openings & Liquor'],
 							['buildout', 'Buildout Permits']
@@ -593,8 +593,9 @@
 	}
 
 	.site-row {
-		display: flex;
-		align-items: flex-start;
+		display: grid;
+		grid-template-columns: 92px minmax(0, 1fr) auto;
+		align-items: start;
 		gap: 12px;
 		padding: 10px 0;
 		border-bottom: 1px solid var(--rule);
@@ -606,6 +607,7 @@
 
 	.badge {
 		flex: none;
+		justify-self: start;
 		font-family: var(--font-mono);
 		font-size: 9.5px;
 		font-weight: 700;

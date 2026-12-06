@@ -87,6 +87,15 @@
 	const MARGIN_BOTTOM = 68;
 	const SVG_W = 1040;
 	const SVG_H = 740;
+
+	// On phones the blueprint is drawn larger than the stage (see the max-width: 600px rule) so its
+	// street labels stay legible; the stage scrolls. Reset to the top-left (where the street labels
+	// sit) whenever the cluster changes, since the component is reused across cluster navigations.
+	let stageEl = $state<HTMLDivElement | null>(null);
+	$effect(() => {
+		void shard.cluster.id;
+		stageEl?.scrollTo(0, 0);
+	});
 	const FRAME_L = MARGIN_LEFT - 4;
 	const FRAME_T = MARGIN_TOP - 4;
 	const FRAME_R = SVG_W - 10;
@@ -751,7 +760,7 @@
 	</div>
 
 	<!-- Straightened Architectural SVG Grid -->
-	<div class="svg-stage">
+	<div class="svg-stage" bind:this={stageEl}>
 		<svg
 			viewBox="0 0 {SVG_W} {SVG_H}"
 			class="grid-svg"
@@ -1427,6 +1436,19 @@
 		max-height: 100%;
 		display: block;
 		user-select: none;
+	}
+
+	@media (max-width: 600px) {
+		.svg-stage {
+			display: block;
+			overflow: auto;
+			-webkit-overflow-scrolling: touch;
+		}
+		.grid-svg {
+			width: 760px;
+			height: auto;
+			max-height: none;
+		}
 	}
 
 	.nb-poly-group,
