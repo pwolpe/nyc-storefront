@@ -139,9 +139,14 @@ export function explainPermitType(jobType: string | null | undefined, workType?:
 	return workType ? workType.charAt(0).toUpperCase() + workType.slice(1).toLowerCase() : 'Building renovation';
 }
 
-export function explainSourceTag(source: 'DOHMH' | 'DCWP' | 'OPEN_RESTAURANTS' | 'OATH'): string {
+export function explainSourceTag(
+	source: 'DOHMH' | 'DCWP' | 'OPEN_RESTAURANTS' | 'OATH' | 'DINING_OUT' | 'NYS_AG' | 'OCM'
+): string {
 	if (source === 'DOHMH') return 'Health Dept';
 	if (source === 'DCWP') return 'Biz License';
+	if (source === 'DINING_OUT') return 'Dining Out NYC';
+	if (source === 'NYS_AG') return 'NYS Retail Food';
+	if (source === 'OCM') return 'NYS Cannabis';
 	if (source === 'OPEN_RESTAURANTS') return 'Outdoor Dining';
 	return 'City Archive';
 }

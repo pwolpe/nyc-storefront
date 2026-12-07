@@ -356,9 +356,70 @@ export interface BlockLotsResponse {
 export interface TenantRecord {
 	name: string;
 	category: string;
-	source: 'DOHMH' | 'DCWP';
+	source: 'DOHMH' | 'DCWP' | 'DINING_OUT' | 'NYS_AG' | 'OCM';
 	status: 'active' | 'recent' | 'former';
 	lastDate: string | null;
+}
+
+export interface ClusterBidInfo {
+	name: string;
+	url: string | null;
+	yearFounded: number | null;
+	coveragePct: number;
+}
+
+export interface ClusterSubwayInfo {
+	station: string;
+	distanceM: number;
+	nearbyStations: number;
+	annualRiders: number;
+	riders2019: number | null;
+	recoveryPct: number | null;
+	yoyPct: number | null;
+}
+
+export interface ClusterCorridorContext {
+	bid?: ClusterBidInfo;
+	subway?: ClusterSubwayInfo;
+}
+
+export interface BidLeaderboardItem {
+	name: string;
+	borough: string;
+	url: string | null;
+	yearFounded: number | null;
+	total: number;
+	vacant: number;
+	rate: number;
+	clusterId: string;
+}
+
+export interface TransitRecoveryTier {
+	key: 'strong' | 'moderate' | 'lagging' | 'far';
+	label: string;
+	clusters: number;
+	total: number;
+	vacant: number;
+	rate: number;
+}
+
+export interface CorridorContextFile {
+	generatedAt: string;
+	mtaLatestMonth: string;
+	mtaWindowLabel: string;
+	bidSummary: {
+		bidCount: number;
+		clustersInBid: number;
+		insideTotal: number;
+		insideVacant: number;
+		insideRate: number;
+		outsideTotal: number;
+		outsideVacant: number;
+		outsideRate: number;
+		topBids: BidLeaderboardItem[];
+	};
+	transitRecoveryTiers: TransitRecoveryTier[];
+	byCluster: Record<string, ClusterCorridorContext>;
 }
 
 export interface BlockTenantInfo {
@@ -477,7 +538,7 @@ export interface BuildingPermitItem {
 export interface BuildingTenantItem {
 	name: string;
 	category: string;
-	source: 'DOHMH' | 'DCWP' | 'OPEN_RESTAURANTS' | 'OATH';
+	source: 'DOHMH' | 'DCWP' | 'OPEN_RESTAURANTS' | 'OATH' | 'DINING_OUT' | 'NYS_AG' | 'OCM';
 	status: 'active' | 'recent' | 'former';
 	firstDate: string | null;
 	lastDate: string | null;
@@ -562,6 +623,7 @@ export interface BuildingDossier {
 	complaints311: Building311Item[];
 	permits: BuildingPermitItem[];
 	activeSidewalkShed?: import('./buildingSignals').ActiveSidewalkShed | null;
+	diningOutCafe?: string | null;
 	acris?: BuildingAcrisItem[];
 	lastSale?: { date: string; amount: number } | null;
 	latestMortgage?: { date: string; amount: number; label: string } | null;

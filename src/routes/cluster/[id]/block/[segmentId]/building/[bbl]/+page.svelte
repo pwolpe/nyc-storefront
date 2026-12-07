@@ -1852,6 +1852,14 @@
 								</span>
 							{/if}
 						{/if}
+						{#if dossier.diningOutCafe}
+							<span
+								class="status-pill tone-open"
+								title="Active NYC DOT Dining Out NYC outdoor dining license ({dossier.diningOutCafe})"
+							>
+								Dining Out NYC · {dossier.diningOutCafe}
+							</span>
+						{/if}
 						{#if dossier.activeSidewalkShed}
 							{@const shed = dossier.activeSidewalkShed}
 							<span
@@ -2844,7 +2852,7 @@
 					{:else if activeTab === 'tenants'}
 						{#if dossier.tenants.length === 0}
 							<p class="empty-msg">
-								No food-service (DOHMH) or DCWP-licensed businesses registered under this BBL (general offices and non-licensed boutiques aren't listed in these registries).
+								No restaurants (DOHMH), retail food stores (NYS Ag &amp; Markets), licensed dispensaries (OCM), or DCWP-licensed businesses registered under this BBL (general offices and non-licensed boutiques aren't listed in these registries).
 							</p>
 						{:else}
 							<ul class="ev-list">

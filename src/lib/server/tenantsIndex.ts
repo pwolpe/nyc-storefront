@@ -2,7 +2,16 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BlockTenantInfo, TenantRecord } from '$lib/types';
 
-type CompactTenantTuple = [string, string, 'R' | 'L', 'a' | 'r' | 'f', string];
+type CompactTenantSource = 'R' | 'L' | 'D' | 'G' | 'C';
+type CompactTenantTuple = [string, string, CompactTenantSource, 'a' | 'r' | 'f', string];
+
+const SOURCE_CODE_MAP: Record<CompactTenantSource, TenantRecord['source']> = {
+	R: 'DOHMH',
+	L: 'DCWP',
+	D: 'DINING_OUT',
+	G: 'NYS_AG',
+	C: 'OCM'
+};
 
 let indexByBbl: Record<string, CompactTenantTuple[]> | null = null;
 let loadAttempted = false;
@@ -54,7 +63,7 @@ export function lookupPrebakedTenants(bbls: Iterable<string>): Record<string, Bl
 			tenants: rows.map(([name, category, src, st, dt]) => ({
 				name,
 				category,
-				source: src === 'R' ? 'DOHMH' : 'DCWP',
+				source: SOURCE_CODE_MAP[src] || 'DCWP',
 				status: statusMap[st] || 'active',
 				lastDate: dt || null
 			})),

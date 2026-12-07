@@ -6,6 +6,7 @@ import { detectActiveSidewalkShed } from '$lib/buildingSignals';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { lookupPrebakedTenants } from '$lib/server/tenantsIndex';
 import type { RequestHandler } from './$types';
 import type {
 	BuildingDossier,
@@ -204,7 +205,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v19:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v20:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -699,6 +700,32 @@ async function fetchFreshDossier(
 		});
 	}
 
+	// Pre-baked NYC/NYS registries (0ms): Dining Out NYC active cafes, NYS Retail Food Stores
+	// (bodegas/delis/supermarkets/pharmacies), and NYS OCM active adult-use cannabis dispensaries.
+	const prebakedByBbl = lookupPrebakedTenants(allMatchedBbls);
+	const diningOutTypes = new Set<string>();
+	for (const info of Object.values(prebakedByBbl)) {
+		for (const t of info.tenants) {
+			if (t.source === 'DINING_OUT') {
+				const m = t.category.match(/\(([^)]+)\)/);
+				diningOutTypes.add(m ? m[1] : 'Outdoor Café');
+			}
+			if (t.source === 'DINING_OUT' || t.source === 'NYS_AG' || t.source === 'OCM') {
+				addTenant({
+					name: t.name,
+					category: t.category,
+					source: t.source,
+					status: t.status,
+					firstDate: t.lastDate,
+					lastDate: t.lastDate,
+					inspections: 0
+				});
+			}
+		}
+	}
+	const diningOutCafe =
+		diningOutTypes.size > 0 ? [...diningOutTypes].sort().join(' & ') : null;
+
 	// Open Restaurants Archive (2020-2023): recovers closed restaurants deleted from active DOHMH roster
 	for (const row of filteredOpenRestRows) {
 		const rawName = row.doing_business_as_dba || row.restaurant_name || '';
@@ -1064,7 +1091,8 @@ async function fetchFreshDossier(
 		oathCases,
 		complaints311,
 		permits,
-		activeSidewalkShed
+		activeSidewalkShed,
+		diningOutCafe
 	};
 
 	if (dofFailed) dossier.dofUnavailable = true;

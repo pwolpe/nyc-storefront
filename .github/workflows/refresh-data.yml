@@ -82,6 +82,7 @@ jobs:
           node scripts/fetch-dof-history.mjs
           node scripts/build-clusters.mjs --from-tmp
           node scripts/build-tenants-index.mjs
+          node scripts/build-corridor-context.mjs || echo "Corridor context index not rebuilt; keeping the previous one"
           node scripts/build-condo-units-index.mjs || echo "Condo units index not rebuilt; keeping the previous one"
 
       - name: Verify typecheck & tests

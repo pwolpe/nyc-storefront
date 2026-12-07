@@ -7,6 +7,10 @@
 	let { data }: { data: PageData } = $props();
 
 	const comp = $derived(data.comptroller);
+	const corridorCtx = $derived(data.corridorContext);
+	const bidSummary = $derived(corridorCtx?.bidSummary ?? null);
+	const transitTiers = $derived(corridorCtx?.transitRecoveryTiers ?? []);
+	const maxTransitRate = $derived(Math.max(0.15, ...transitTiers.map((t) => t.rate)));
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
 	const dofHistory = $derived(data.clustersData.meta.dofHistory ?? []);
 	const latestDofYear = $derived(
@@ -1042,8 +1046,91 @@
 			</section>
 		{/if}
 
+		<!-- 5. Corridor Context: Business Improvement Districts & Subway Foot Traffic -->
+		{#if bidSummary || transitTiers.length > 0}
+			<section class="corridor-grid">
+				{#if bidSummary}
+					<article class="chart-card surface">
+						<div class="chart-head">
+							<div>
+								<span class="kicker">NYC SBS Boundaries · {bidSummary.bidCount} Active BIDs</span>
+								<h2>Inside vs. Outside Business Improvement Districts</h2>
+							</div>
+						</div>
+
+						<div class="bid-compare">
+							<div class="bc-box">
+								<span class="bc-label">Inside a BID</span>
+								<b class="bc-val hot">{pct(bidSummary.insideRate, 1)}</b>
+								<span class="bc-sub">
+									{numFmt(bidSummary.insideVacant)} / {numFmt(bidSummary.insideTotal)} storefronts
+								</span>
+							</div>
+							<div class="bc-box">
+								<span class="bc-label">Outside a BID</span>
+								<b class="bc-val">{pct(bidSummary.outsideRate, 1)}</b>
+								<span class="bc-sub">
+									{numFmt(bidSummary.outsideVacant)} / {numFmt(bidSummary.outsideTotal)} storefronts
+								</span>
+							</div>
+						</div>
+
+						<div class="bid-list">
+							{#each bidSummary.topBids.slice(0, 8) as b (b.name)}
+								<a href="/cluster/{b.clusterId}" class="bid-row">
+									<div class="br-name">
+										<strong>{b.name}</strong>
+										<span>{b.borough} · {numFmt(b.vacant)}/{numFmt(b.total)} empty</span>
+									</div>
+									<b class="br-rate" class:hot={b.rate >= 0.14}>{pct(b.rate, 1)}</b>
+								</a>
+							{/each}
+						</div>
+					</article>
+				{/if}
+
+				{#if transitTiers.length > 0}
+					<article class="chart-card surface">
+						<div class="chart-head">
+							<div>
+								<span class="kicker">
+									MTA Station Ridership · {corridorCtx?.mtaWindowLabel ?? 'Trailing 12m'} vs. 2019
+								</span>
+								<h2>Subway Foot-Traffic Recovery vs. Vacancy</h2>
+							</div>
+						</div>
+
+						<p class="transit-note">
+							Each commercial cluster is paired with its nearest MTA subway complex (within 0.5 mi) comparing trailing 12-month riders to pre-COVID 2019 volume.
+						</p>
+
+						<div class="transit-bars">
+							{#each transitTiers as t (t.key)}
+								<div class="tb-row">
+									<div class="tb-top">
+										<span class="tb-label">{t.label}</span>
+										<b class="tb-rate" class:hot={t.rate >= 0.11}>{pct(t.rate, 1)}</b>
+									</div>
+									<div class="cat-bar-track" aria-hidden="true">
+										<div
+											class="cat-bar-fill"
+											class:hot={t.rate >= 0.11}
+											style="width: {Math.min(100, (t.rate / maxTransitRate) * 100)}%"
+										></div>
+									</div>
+									<span class="tb-meta">
+										{t.clusters} clusters · {numFmt(t.vacant)} / {numFmt(t.total)} storefronts vacant
+									</span>
+								</div>
+							{/each}
+						</div>
+					</article>
+				{/if}
+			</section>
+		{/if}
+
 		<footer class="trends-footnote">
-			<strong>About the two datasets:</strong> Citywide quarterly trends, openings/closings, and category rates come from the NYC Comptroller's Storefront Vacancy Dashboard ({comp?.latestQuarter ?? '2026 Q3'}, covering {numFmt(latest?.totalStorefronts)} tracked storefronts). Street-cluster and block-level 5-year trends come from NYC Department of Finance Local Law 157 landlord filings ({firstDofYear}–{latestDofYear}, {numFmt(data.clustersData.meta.totalStorefronts)} geocoded storefronts).
+			<strong>About the datasets:</strong> Citywide quarterly trends, openings/closings, and category rates come from the NYC Comptroller's Storefront Vacancy Dashboard ({comp?.latestQuarter ?? '2026 Q3'}, covering {numFmt(latest?.totalStorefronts)} tracked storefronts). Street-cluster and block-level 5-year trends come from NYC Department of Finance Local Law 157 landlord filings ({firstDofYear}–{latestDofYear}, {numFmt(data.clustersData.meta.totalStorefronts)} geocoded storefronts). Corridor overlays combine NYC SBS Business Improvement District polygons (<code>7jdm-inj8</code>) and MTA Station Monthly Ridership (<code>ak4z-sape</code>).
 		</footer>
 	</main>
 </div>
@@ -1062,6 +1149,160 @@
 		display: flex;
 		flex-direction: column;
 		gap: 18px;
+	}
+
+	.corridor-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 16px;
+	}
+
+	.bid-compare {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 10px;
+		margin: 12px 0;
+	}
+
+	.bc-box {
+		padding: 10px 12px;
+		border: 1px solid var(--rule);
+		border-radius: var(--radius-sm);
+		background: var(--page);
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.bc-label {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--ink-muted);
+	}
+
+	.bc-val {
+		font-size: 22px;
+		letter-spacing: -0.02em;
+		color: var(--ink);
+	}
+
+	.bc-val.hot {
+		color: var(--red);
+	}
+
+	.bc-sub {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--ink-muted);
+	}
+
+	.bid-list {
+		display: flex;
+		flex-direction: column;
+		border-top: 1px solid var(--rule);
+	}
+
+	.bid-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		padding: 7px 4px;
+		border-bottom: 1px solid var(--rule);
+		text-decoration: none;
+		color: inherit;
+	}
+
+	.bid-row:hover {
+		background: var(--page);
+	}
+
+	.br-name {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.br-name strong {
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--ink);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.br-name span {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--ink-muted);
+	}
+
+	.br-rate {
+		flex-shrink: 0;
+		font-family: var(--font-mono);
+		font-size: 12.5px;
+		color: var(--ink);
+	}
+
+	.br-rate.hot {
+		color: var(--red);
+	}
+
+	.transit-note {
+		font-size: 12px;
+		color: var(--ink-muted);
+		margin: 8px 0 14px;
+		line-height: 1.45;
+	}
+
+	.transit-bars {
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	.tb-row {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+	}
+
+	.tb-top {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.tb-label {
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.tb-rate {
+		font-family: var(--font-mono);
+		font-size: 12.5px;
+		color: var(--ink);
+	}
+
+	.tb-rate.hot {
+		color: var(--red);
+	}
+
+	.tb-meta {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--ink-muted);
+	}
+
+	@media (max-width: 900px) {
+		.corridor-grid {
+			grid-template-columns: minmax(0, 1fr);
+		}
 	}
 
 	.trends-header {

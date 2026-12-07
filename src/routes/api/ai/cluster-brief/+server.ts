@@ -83,6 +83,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			shareOfClusterPct: number;
 		}>;
 		neighbors?: Array<{ name: string; rate: number }>;
+		bid?: { name: string; coveragePct: number } | null;
+		subway?: {
+			station: string;
+			annualRiders: number;
+			recoveryPct: number | null;
+			yoyPct: number | null;
+		} | null;
 	};
 
 	try {
@@ -139,7 +146,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const system = `You are a sharp NYC retail & urban data editor writing a concise 2-sentence "Spatial Takeaway" (max 56 words total) for a neighborhood storefront cluster.
 CRITICAL: Explain *why* the vacancy rate looks the way it does — don't just restate numbers!
 - Check "topVacantBuildings" first: if 1 or 2 buildings account for a large share of all empty storefronts (e.g. a major warehouse/redevelopment like Terminal Warehouse at 261 11th Ave or Starrett-Lehigh at 601 W 26th St, or a single large corner lot), NAME that building/address and explain whether the spike comes from newly built unleased bays, a known redevelopment/closing, or broad street-level vacancies.
-- Contrast busy vs. empty streets inside the cluster when relevant.
+- Contrast busy vs. empty streets inside the cluster when relevant, and cite subway foot-traffic recovery or BID context when it helps explain why the corridor is outperforming or lagging.
 - Never describe any past year, month, or season before ${temporal.todayLabel} in future tense. Never invent closings or facts; if using web search, only cite verified NYC retail/building facts. Plain text only — no bullets, no markdown links, no bolding.`;
 
 	try {

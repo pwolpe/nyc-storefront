@@ -21,7 +21,15 @@
 	let aiTakeawayLoading = $state(false);
 
 	const cluster = $derived(data.shard.cluster);
+	const corridorCtx = $derived(data.corridorContext?.byCluster?.[cluster.id] ?? null);
+	const mtaWindowLabel = $derived(data.corridorContext?.mtaWindowLabel ?? '');
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
+
+	function formatRiders(n: number): string {
+		if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+		if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+		return String(n);
+	}
 	const dofYear = $derived(
 		data.clustersData.meta.latestDofYear ??
 			data.clustersData.meta.dofHistory?.[data.clustersData.meta.dofHistory.length - 1]?.year ??
@@ -122,7 +130,18 @@
 			neighbors: data.shard.borderClusters.slice(0, 4).map((n) => ({
 				name: n.name,
 				rate: Math.round(n.vacancy_rate * 1000) / 10
-			}))
+			})),
+			bid: corridorCtx?.bid
+				? { name: corridorCtx.bid.name, coveragePct: corridorCtx.bid.coveragePct }
+				: null,
+			subway: corridorCtx?.subway
+				? {
+						station: corridorCtx.subway.station,
+						annualRiders: corridorCtx.subway.annualRiders,
+						recoveryPct: corridorCtx.subway.recoveryPct,
+						yoyPct: corridorCtx.subway.yoyPct
+					}
+				: null
 		}));
 
 		fetch('/api/ai/cluster-brief', {
@@ -462,6 +481,50 @@
 					</div>
 				</div>
 
+				{#if corridorCtx?.bid || corridorCtx?.subway}
+					<div class="corridor-ctx">
+						{#if corridorCtx.bid}
+							<div class="ctx-row">
+								<span class="ctx-tag">BID</span>
+								{#if corridorCtx.bid.url}
+									<a
+										href={corridorCtx.bid.url}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="ctx-link"
+										title="NYC Business Improvement District (founded {corridorCtx.bid.yearFounded ?? '—'}, covers {corridorCtx.bid.coveragePct}% of cluster storefronts)"
+									>
+										{corridorCtx.bid.name} ↗
+									</a>
+								{:else}
+									<span class="ctx-val">{corridorCtx.bid.name}</span>
+								{/if}
+							</div>
+						{/if}
+						{#if corridorCtx.subway}
+							{@const sub = corridorCtx.subway}
+							<div
+								class="ctx-row"
+								title="Nearest MTA subway complex ({sub.distanceM}m from cluster center). Trailing 12-month ridership ({mtaWindowLabel}) vs. 2019 pre-COVID baseline."
+							>
+								<span class="ctx-tag">MTA</span>
+								<span class="ctx-val">
+									<strong>{sub.station}</strong>
+									<span class="ctx-meta">
+										{formatRiders(sub.annualRiders)}/yr
+										{#if sub.recoveryPct !== null}
+											· <em class:good={sub.recoveryPct >= 85} class:low={sub.recoveryPct < 70}>{sub.recoveryPct}% of 2019</em>
+										{/if}
+										{#if sub.yoyPct !== null}
+											· {sub.yoyPct >= 0 ? '+' : ''}{sub.yoyPct}% YoY
+										{/if}
+									</span>
+								</span>
+							</div>
+						{/if}
+					</div>
+				{/if}
+
 				{#if clusterLiveSummary.total > 0}
 					<button
 						type="button"
@@ -756,6 +819,81 @@
 
 	.cluster-head {
 		padding: 14px 16px;
+	}
+
+	.corridor-ctx {
+		margin-top: 10px;
+		padding-top: 10px;
+		border-top: 1px dashed var(--rule);
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		font-size: 11.5px;
+		line-height: 1.35;
+	}
+
+	.ctx-row {
+		display: flex;
+		align-items: baseline;
+		gap: 7px;
+		min-width: 0;
+	}
+
+	.ctx-tag {
+		flex-shrink: 0;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		letter-spacing: 0.05em;
+		padding: 1px 5px;
+		border-radius: 3px;
+		background: var(--page);
+		border: 1px solid var(--line);
+		color: var(--ink-muted);
+	}
+
+	.ctx-link {
+		color: var(--ink);
+		font-weight: 600;
+		text-decoration: none;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.ctx-link:hover {
+		text-decoration: underline;
+	}
+
+	.ctx-val {
+		color: var(--ink);
+		min-width: 0;
+	}
+
+	.ctx-val strong {
+		font-weight: 600;
+	}
+
+	.ctx-meta {
+		display: block;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--ink-muted);
+		margin-top: 1px;
+	}
+
+	.ctx-meta em {
+		font-style: normal;
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.ctx-meta em.good {
+		color: var(--green);
+	}
+
+	.ctx-meta em.low {
+		color: var(--red);
 	}
 
 	.ch-top {
