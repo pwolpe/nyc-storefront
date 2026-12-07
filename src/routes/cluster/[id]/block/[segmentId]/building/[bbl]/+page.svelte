@@ -40,9 +40,7 @@
 		getMergedLiveReconciliations,
 		recordClientReconciliation,
 		residentialClientCache,
-		warmAcris,
 		warmBuilding,
-		warmResidential,
 		xrayClientCache
 	} from '$lib/clientCache';
 	import { liveSignals } from '$lib/liveSignals.svelte';
@@ -74,6 +72,7 @@
 	const dossierBbl = $derived(dossier?.bbl ?? null);
 	let loading = $state(false);
 	let loadError = $state('');
+	let dossierRetry = $state<{ bbl: string; nonce: number } | null>(null);
 
 	type EvidenceTab = 'timeline' | 'tenants' | 'permits' | 'acris' | 'oath' | 'c311';
 	let activeTab = $state<EvidenceTab>('timeline');
@@ -659,18 +658,17 @@
 	function prefetchDoor(targetBbl: string | undefined) {
 		if (!targetBbl) return;
 		warmBuilding(targetBbl);
-		warmAcris(targetBbl);
-		warmResidential(targetBbl);
 	}
 
-	// Quietly pre-warm the two adjacent sidewalk doors so ← Prev / Next → clicks open at 0ms!
+	// Quietly pre-warm the two adjacent sidewalk doors after the current building settles
+	// so ← Prev / Next → clicks open fast without competing for Socrata bandwidth.
 	$effect(() => {
 		const p = prevBuilding?.bbl;
 		const n = nextBuilding?.bbl;
 		const timer = setTimeout(() => {
 			if (p) prefetchDoor(p);
 			if (n) prefetchDoor(n);
-		}, 350);
+		}, 900);
 		return () => clearTimeout(timer);
 	});
 
@@ -698,7 +696,8 @@
 
 	$effect(() => {
 		const targetBbl = bbl;
-		const controller = new AbortController();
+		const isManualRetry = dossierRetry?.bbl === targetBbl && dossierRetry.nonce > 0;
+		let cancelled = false;
 		loadError = '';
 		showAllRows = false;
 		hoveredYear = null;
@@ -711,9 +710,15 @@
 			timelineView = 'highlights';
 		};
 
+		if (isManualRetry) {
+			buildingCache.delete(targetBbl);
+		}
+
 		const cached =
-			(data.initialDossier?.bbl === targetBbl ? data.initialDossier : null) ??
-			buildingCache.get(targetBbl);
+			isManualRetry
+				? null
+				: ((data.initialDossier?.bbl === targetBbl ? data.initialDossier : null) ??
+					buildingCache.get(targetBbl));
 		if (cached) {
 			if (!cached.dofUnavailable) buildingCache.set(targetBbl, cached);
 			if (untrack(() => dossier !== cached)) applyDossier(cached);
@@ -728,29 +733,37 @@
 		const apiUrl =
 			`/api/building?bbl=${encodeURIComponent(targetBbl)}` +
 			(aliases.length > 0 ? `&alias=${encodeURIComponent(aliases.join(','))}` : '');
+
+		const fetchDossier = async (): Promise<BuildingDossier | null> => {
+			const r = await fetch(apiUrl);
+			if (!r.ok) return null;
+			return (await r.json()) as BuildingDossier;
+		};
+
 		buildingCache
-			.getOrFetch(targetBbl, async () => {
-				const r = await fetch(apiUrl, {
-					signal: controller.signal
-				});
-				if (!r.ok) throw new Error('Unable to load building dossier');
-				return (await r.json()) as BuildingDossier;
-			})
-			.then((json) => {
-				if (json && json.bbl === targetBbl && !controller.signal.aborted) {
+			.getOrFetch(targetBbl, fetchDossier)
+			.then(async (json) => {
+				// If we joined a failed background prefetch or hit a transient blip, try one clean retry.
+				if (!json && !cancelled) {
+					json = await buildingCache.getOrFetch(targetBbl, fetchDossier);
+				}
+				if (cancelled) return;
+				if (json && json.bbl === targetBbl) {
 					applyDossier(json);
-				} else if (!json && !controller.signal.aborted) {
+				} else {
 					loadError = 'Unable to load building dossier';
 				}
 			})
 			.catch((e) => {
-				if (!controller.signal.aborted) loadError = e?.message || 'Load failed';
+				if (!cancelled) loadError = e?.message || 'Load failed';
 			})
 			.finally(() => {
-				if (!controller.signal.aborted) loading = false;
+				if (!cancelled) loading = false;
 			});
 
-		return () => controller.abort();
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	// Populate Prev/Next sidewalk neighbors asynchronously when jumping straight from Search
@@ -1685,8 +1698,20 @@
 
 	<main class="container bldg-body">
 		{#if loadError}
+			<nav class="bldg-nav-bar" aria-label="Block navigation">
+				<a href="/cluster/{cluster.id}/block/{seg.id}" class="back-link">
+					← {seg.streetName} ({seg.between})
+				</a>
+			</nav>
 			<div class="alert-card surface">
-				<strong>Could not load live building records:</strong> {loadError}
+				<span><strong>Could not load live building records:</strong> {loadError}</span>
+				<button
+					type="button"
+					class="alert-retry-btn"
+					onclick={() => (dossierRetry = { bbl, nonce: (dossierRetry?.nonce ?? 0) + 1 })}
+				>
+					Retry
+				</button>
 			</div>
 		{:else if loading && !dossier}
 			<nav class="bldg-nav-bar" aria-label="Block navigation">
@@ -5426,8 +5451,28 @@
 	}
 
 	.alert-card {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		flex-wrap: wrap;
 		padding: 16px;
 		color: var(--red);
+	}
+
+	.alert-retry-btn {
+		padding: 6px 12px;
+		border-radius: 6px;
+		border: 1px solid currentColor;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.alert-retry-btn:hover {
+		background: rgba(220, 38, 38, 0.08);
 	}
 
 	@media (max-width: 960px) {

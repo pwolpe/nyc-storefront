@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { warmAcris, warmBlock, warmBuilding, warmResidential } from '$lib/clientCache';
+	import { warmBlock, warmBuilding } from '$lib/clientCache';
 	import type {
 		BlockLot,
 		BlockNavLinks,
@@ -500,20 +500,12 @@
 		if (!/^[1-5]\d{9}$/.test(cleanBbl)) return;
 		const aliases = lot.storefronts.map((sf) => sf.bbl).filter((b): b is string => Boolean(b));
 		warmBuilding(cleanBbl, aliases);
-		warmAcris(cleanBbl, aliases);
-		if (lot.unitsRes > 0 || /^[RCDBAS]/i.test(lot.bldgClass || '')) {
-			warmResidential(cleanBbl, {
-				bldgClass: lot.bldgClass,
-				unitsRes: lot.unitsRes,
-				stories: lot.floors
-			});
-		}
 	}
 
 	function handleLotHover(lot: BlockLot) {
 		hoveredLotId = lot.id;
 		if (prefetchTimer) clearTimeout(prefetchTimer);
-		prefetchTimer = setTimeout(() => warmLotFull(lot), 65);
+		prefetchTimer = setTimeout(() => warmLotFull(lot), 150);
 	}
 
 	function handleLotLeave() {

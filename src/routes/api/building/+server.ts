@@ -103,29 +103,54 @@ function extractHouseNum(raw: string): string {
 
 // `onFail` lets callers tell "upstream returned no rows" apart from "upstream failed/timed out",
 // so a transient Socrata outage is never cached as a building with no filings.
-async function fetchJsonSafe<T>(url: string, timeoutMs = 8000, onFail?: () => void): Promise<T[]> {
-	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), timeoutMs);
-		const res = await globalThis.fetch(url, {
-			signal: controller.signal,
-			headers: { Accept: 'application/json' }
-		});
-		clearTimeout(timer);
-		if (!res.ok) {
-			onFail?.();
-			return [];
-		}
-		const data = await res.json();
-		if (!Array.isArray(data)) {
-			onFail?.();
-			return [];
-		}
-		return data;
-	} catch {
-		onFail?.();
-		return [];
+// When `retries > 0`, fast transient 429/5xx responses (like Socrata's 0.3s 503s) are retried
+// within the same overall `timeoutMs` budget.
+async function fetchJsonSafe<T>(
+	url: string,
+	timeoutMs = 8000,
+	onFail?: () => void,
+	retries = 0
+): Promise<T[]> {
+	const deadline = Date.now() + timeoutMs;
+	const headers: Record<string, string> = { Accept: 'application/json' };
+	const appToken = (env.SOCRATA_APP_TOKEN || '').trim();
+	if (appToken && url.includes('data.cityofnewyork.us')) {
+		headers['X-App-Token'] = appToken;
 	}
+
+	for (let attempt = 0; attempt <= retries; attempt++) {
+		const remaining = deadline - Date.now();
+		if (remaining < 400) break;
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), remaining);
+		try {
+			const res = await globalThis.fetch(url, {
+				signal: controller.signal,
+				headers
+			});
+			clearTimeout(timer);
+			if (res.ok) {
+				const data = await res.json();
+				if (Array.isArray(data)) return data;
+				onFail?.();
+				return [];
+			}
+			const retryable = res.status === 429 || res.status >= 500;
+			if (!retryable || attempt === retries || deadline - Date.now() < 1500) {
+				onFail?.();
+				return [];
+			}
+		} catch {
+			clearTimeout(timer);
+			if (attempt === retries || deadline - Date.now() < 1500) {
+				onFail?.();
+				return [];
+			}
+		}
+		await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+	}
+	onFail?.();
+	return [];
 }
 
 // Dossiers whose DOF storefront lookup failed are still returned (flagged `dofUnavailable`),
@@ -346,7 +371,7 @@ async function fetchFreshDossier(
 
 	// Fire PLUTO first and immediately chain the fast Street View metadata check onto it
 	// so it overlaps with the slower Socrata queries (OATH / DOF / DOB) instead of adding sequential latency.
-	const plutoPromise = fetchJsonSafe<Record<string, string>>(plutoUrl, 4500);
+	const plutoPromise = fetchJsonSafe<Record<string, string>>(plutoUrl, 5500, undefined, 1);
 	const earlySvPromise = apiKey
 		? plutoPromise.then((rows) => {
 				const p =
@@ -389,10 +414,16 @@ async function fetchFreshDossier(
 		earlySv
 	] = await Promise.all([
 		plutoPromise,
-		// DOF is the one source the page can't do without; Socrata often takes 5-9s on this dataset.
-		fetchJsonSafe<Record<string, string>>(dofUrl, 8000, () => {
-			dofFailed = true;
-		}),
+		// DOF is the one source the page can't do without; Socrata intermittently returns fast 503s
+		// or takes 7-10s on 92iy-9c3n, so give it an 11.5s budget with retries on transient 429/5xx.
+		fetchJsonSafe<Record<string, string>>(
+			dofUrl,
+			11500,
+			() => {
+				dofFailed = true;
+			},
+			2
+		),
 		fetchJsonSafe<Record<string, string>>(oathUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(c311Url, 3200),
 		fetchJsonSafe<Record<string, string>>(dobNowUrl, 4500),
@@ -483,9 +514,14 @@ async function fetchFreshDossier(
 		const exactIn = [...baseMatchedBbls].map((b) => `'${b}'`).join(',');
 		const exactDofUrl = `https://data.cityofnewyork.us/resource/92iy-9c3n.json?$where=${encodeURIComponent(`borough_block_lot in (${exactIn})`)}&$order=reporting_year%20DESC&$limit=120`;
 		let retryFailed = false;
-		dofRows = await fetchJsonSafe<Record<string, string>>(exactDofUrl, 3500, () => {
-			retryFailed = true;
-		});
+		dofRows = await fetchJsonSafe<Record<string, string>>(
+			exactDofUrl,
+			6000,
+			() => {
+				retryFailed = true;
+			},
+			1
+		);
 		dofFailed = retryFailed;
 	}
 	if (dofRows.length === 0 && isCondoBilling && rawDofRows.length > 0) {

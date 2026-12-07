@@ -1,55 +1,4 @@
-/**
- * Lightweight browser-side in-memory cache so Back/Forward, Door-to-Door stepping,
- * and revisiting blocks or buildings render at 0ms with zero shimmer or re-fetch.
- */
-class ClientCache<T> {
-	private map = new Map<string, { at: number; data: T }>();
-	private inflight = new Map<string, Promise<T | null>>();
-
-	constructor(
-		private readonly ttlMs = 1000 * 60 * 15,
-		private readonly maxEntries = 200
-	) {}
-
-	get(key: string): T | null {
-		const hit = this.map.get(key);
-		if (!hit) return null;
-		if (Date.now() - hit.at > this.ttlMs) {
-			this.map.delete(key);
-			return null;
-		}
-		return hit.data;
-	}
-
-	set(key: string, data: T): void {
-		if (this.map.has(key)) this.map.delete(key);
-		this.map.set(key, { at: Date.now(), data });
-		while (this.map.size > this.maxEntries) {
-			const oldest = this.map.keys().next().value;
-			if (oldest === undefined) break;
-			this.map.delete(oldest);
-		}
-	}
-
-	/** Deduplicates concurrent fetches (e.g. hover prefetch + click!) */
-	async getOrFetch(key: string, fetcher: () => Promise<T | null>): Promise<T | null> {
-		const hit = this.get(key);
-		if (hit !== null) return hit;
-		const existing = this.inflight.get(key);
-		if (existing) return existing;
-		const p = fetcher()
-			.then((val) => {
-				if (val !== null) this.set(key, val);
-				return val;
-			})
-			.catch(() => null)
-			.finally(() => {
-				this.inflight.delete(key);
-			});
-		this.inflight.set(key, p);
-		return p;
-	}
-}
+import { ClientCache } from '$lib/ttlCache';
 
 import type {
 	BlockLotsResponse,
@@ -114,7 +63,11 @@ export interface CachedClusterBrief {
 }
 
 export const clusterShardCache = new ClientCache<ClusterShard>(1000 * 60 * 60, 80);
-export const buildingCache = new ClientCache<BuildingDossier>(1000 * 60 * 20, 120);
+export const buildingCache = new ClientCache<BuildingDossier>(
+	1000 * 60 * 20,
+	120,
+	(d) => !d.dofUnavailable
+);
 export const blockLotsClientCache = new ClientCache<BlockLotsResponse>(1000 * 60 * 30, 160);
 export const blockTenantsClientCache = new ClientCache<BlockTenantsResponse>(1000 * 60 * 20, 160);
 export const xrayClientCache = new ClientCache<LandlordXrayResponse>(1000 * 60 * 30, 120);
@@ -175,9 +128,10 @@ export function warmBuilding(bbl: string, aliases?: string[]): void {
 			priority: 'low' as RequestPriority
 		});
 		if (!res.ok) return null;
-		const json = (await res.json()) as BuildingDossier;
-		// Don't keep a dossier whose DOF lookup failed; the page will refetch it.
-		return json.dofUnavailable ? null : json;
+		// Return the dossier even if `dofUnavailable` is true so an active building page joining
+		// this in-flight promise renders instead of erroring; `buildingCache`'s `shouldCache`
+		// predicate ensures `dofUnavailable` responses are never persisted for future visits.
+		return (await res.json()) as BuildingDossier;
 	});
 }
 

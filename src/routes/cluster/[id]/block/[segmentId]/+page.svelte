@@ -7,10 +7,8 @@
 		blockTenantsClientCache,
 		getBlockLots,
 		getMergedLiveReconciliations,
-		warmAcris,
 		warmBlock,
-		warmBuilding,
-		warmResidential
+		warmBuilding
 	} from '$lib/clientCache';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
@@ -433,26 +431,19 @@
 					if (target) warmBlock(target.clusterId, target.segId);
 				}
 			}
-			const featuredLots = lots
+			// Pre-warm only the single top building's dossier (avoid blasting Socrata with 4× building +
+			// ACRIS + residential bursts that trigger 503s and 8s+ timeouts on NYC Open Data).
+			const topLot = lots
 				.filter((l) => /^[1-5]\d{9}$/.test(l.bbl))
 				.sort(
 					(a, b) =>
 						b.vacantCount - a.vacantCount ||
 						b.storefronts.length - a.storefronts.length ||
 						b.unitsRes - a.unitsRes
-				)
-				.slice(0, 4);
-			for (const l of featuredLots) {
-				const aliases = l.storefronts.map((sf) => sf.bbl).filter((b): b is string => Boolean(b));
-				warmBuilding(l.bbl, aliases);
-				warmAcris(l.bbl, aliases);
-				if (l.unitsRes > 0 || /^[RCDBAS]/i.test(l.bldgClass || '')) {
-					warmResidential(l.bbl, {
-						bldgClass: l.bldgClass,
-						unitsRes: l.unitsRes,
-						stories: l.floors
-					});
-				}
+				)[0];
+			if (topLot) {
+				const aliases = topLot.storefronts.map((sf) => sf.bbl).filter((b): b is string => Boolean(b));
+				warmBuilding(topLot.bbl, aliases);
 			}
 		}, 550);
 		return () => clearTimeout(timer);
