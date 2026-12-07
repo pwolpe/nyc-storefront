@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import type { PageData } from './$types';
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
@@ -15,6 +15,19 @@
 	let highlightedSegId = $state<string | null>(null);
 	let highlightedNeighborId = $state<string | null>(null);
 	let blockListTab = $state<'hot' | 'worsening' | 'improving' | 'filings'>('hot');
+	let blockWatchlist: HTMLElement | undefined = $state();
+	let activityTab: HTMLButtonElement | undefined = $state();
+
+	async function showLiveActivity() {
+		blockListTab = 'filings';
+		// Wait for the activity rows to render before revealing the sidebar section.
+		await tick();
+		activityTab?.focus({ preventScroll: true });
+		blockWatchlist?.scrollIntoView({
+			behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+			block: 'start'
+		});
+	}
 	let aiTakeaway = $state('');
 	let aiTakeawayCites = $state<Array<{ title: string; url: string }>>([]);
 	let aiTakeawayId = $state('');
@@ -529,7 +542,8 @@
 					<button
 						type="button"
 						class="live-activity-bar"
-						onclick={() => (blockListTab = 'filings')}
+						onclick={showLiveActivity}
+						aria-controls="block-watchlist"
 						title="Jump to blocks with post-{dofYear} reopenings, demolitions, or opening filings"
 					>
 						<span class="lab-kicker">Since DOF {dofYear}</span>
@@ -653,7 +667,7 @@
 
 			<!-- 3. Block Watchlist: Hardest-Hit / Worsening / Improving -->
 			{#if hardestHitBlocks.length > 0}
-				<section class="hot-blocks surface">
+				<section id="block-watchlist" class="hot-blocks surface" bind:this={blockWatchlist}>
 					<div class="hb-head">
 						<span class="kicker">Blocks</span>
 						<div class="hb-tabs" role="tablist" aria-label="Filter notable blocks">
@@ -688,6 +702,7 @@
 								<button
 									type="button"
 									role="tab"
+									bind:this={activityTab}
 									aria-selected={blockListTab === 'filings'}
 									class:active={blockListTab === 'filings'}
 									onclick={() => (blockListTab = 'filings')}
@@ -967,6 +982,7 @@
 
 	/* Top 5 Hardest-Hit Blocks */
 	.hot-blocks {
+		scroll-margin-top: 12px;
 		padding: 12px 14px;
 		display: flex;
 		flex-direction: column;
