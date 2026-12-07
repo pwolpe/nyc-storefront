@@ -29,7 +29,7 @@ const ACRIS_DOC_META: Record<string, { label: string; kind: BuildingAcrisItem['k
 };
 
 const acrisCache = new PersistentCache<BuildingAcrisResponse>(
-	'acris-v1',
+	'acris-v2',
 	1000 * 60 * 60 * 24 * 7, // 7 days fresh
 	2500,
 	1000 * 60 * 60 * 24 * 60 // 60 days SWR
@@ -65,7 +65,7 @@ async function fetchFreshAcris(
 
 	const bblSet = new Set<string>([rawBbl, ...aliasBbls]);
 	if (lotNum >= 7500 && (address || (lat != null && lng != null))) {
-		const matched = findLocationByAddressOrCoord(address, lat, lng);
+		const matched = findLocationByAddressOrCoord(address, lat, lng, { forBbl: rawBbl });
 		if (matched?.bbl && /^[1-5]\d{9}$/.test(matched.bbl)) {
 			bblSet.add(matched.bbl);
 		}

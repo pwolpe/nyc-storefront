@@ -518,7 +518,11 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	);
 	// Auto-discover the DOF storefront unit BBL when visiting a condo billing BBL directly (e.g. 1007677501 -> 1007671001)
 	if (payload.address || (payload.lat != null && payload.lng != null)) {
-		const matchedLoc = findLocationByAddressOrCoord(payload.address, payload.lat, payload.lng);
+		// forBbl: a bare 32 m proximity match aliases a storefront-less building to a neighbour's storefront
+		// (e.g. the back-to-back building on the next street) and writes that tenant's story and verdict onto it.
+		const matchedLoc = findLocationByAddressOrCoord(payload.address, payload.lat, payload.lng, {
+			forBbl: bbl
+		});
 		if (matchedLoc?.bbl && matchedLoc.bbl !== bbl) {
 			aliasSet.add(matchedLoc.bbl);
 		}
@@ -560,7 +564,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v12/${encodeURIComponent(bbl)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v13/${encodeURIComponent(bbl)}`
 	);
 	if (edgeCache) {
 		try {

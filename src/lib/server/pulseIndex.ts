@@ -4,6 +4,7 @@ import type { ClusterShard } from '$lib/types';
 import { sanitizePulseAddress } from '$lib/buildingSignals';
 import { getOpeningsIndex } from './openingsIndex';
 import { getAllLiveReconciliations } from './liveLedger';
+import { lookupCondoBillingBbl } from './condoUnitsIndex';
 
 export interface BblLocation {
 	cid: string;
@@ -139,13 +140,68 @@ function normAddrKey(raw: string): { num: string; streetTok: string } {
 	return { num, streetTok };
 }
 
+/**
+ * Street tokens match exactly, or by prefix for named streets ("christopher" / "christ").
+ * Numbered streets must be equal ignoring ordinals: "5" (5 Avenue) is not "58th".
+ */
+function streetToksMatch(a: string, b: string): boolean {
+	if (!a || !b) return false;
+	if (/^\d/.test(a) || /^\d/.test(b)) {
+		return a.replace(/(st|nd|rd|th)$/, '') === b.replace(/(st|nd|rd|th)$/, '');
+	}
+	return a === b || a.startsWith(b) || b.startsWith(a);
+}
+
+/**
+ * Street match allowing one typo ("23rd" vs "33rd"), but not a different street ("warren" vs "murray") and not
+ * an adjacent numbered street ("14th" vs "15th"): house numbers line up back-to-back across parallel streets.
+ */
+function streetToksNearMatch(a: string, b: string): boolean {
+	if (streetToksMatch(a, b)) return true;
+	if (!a || !b || Math.abs(a.length - b.length) > 1) return false;
+	const na = parseInt(a, 10);
+	const nb = parseInt(b, 10);
+	if (Number.isFinite(na) && Number.isFinite(nb) && Math.abs(na - nb) <= 1) return false;
+	let i = 0;
+	while (i < a.length && i < b.length && a[i] === b[i]) i++;
+	const restA = a.slice(i);
+	const restB = b.slice(i);
+	return restA.slice(1) === restB.slice(1) || restA.slice(1) === restB || restA === restB.slice(1);
+}
+
+function isCondoUnitLotOnBlock(bbl: string, boroBlock: string): boolean {
+	if (bbl.slice(0, 6) !== boroBlock) return false;
+	const lot = parseInt(bbl.slice(6, 10), 10);
+	return lot >= 1001 && lot < 7500;
+}
+
+/**
+ * Resolve an address (and optional coordinate) to a known storefront BBL.
+ *
+ * An exact house number + street match wins. Otherwise a storefront within 32 m is accepted.
+ *
+ * Building-level callers must pass `forBbl` (the lot being resolved), which makes the match ownership-aware:
+ *   - A condo unit storefront whose Digital Tax Map billing lot is `forBbl` is this building's own store, even
+ *     when filed on the other street of a corner or through-block building (2421 Broadway <-> 251 W 89th St).
+ *   - A condo unit owned by a different billing lot is never adopted by a condo billing lot (214 W 15th St
+ *     1007647505 had been taking 221 W 14th St's store 1007641101, 29 m away behind it).
+ *   - Otherwise the proximity fallback needs the same house number on a street one typo away (PLUTO files
+ *     1007297508 as "424 West 23rd St"; its storefront is 424 W 33rd St), never the back-to-back street
+ *     (45 Warren St is not 45 Murray St), or an unmapped condo unit lot on the same tax block and street
+ *     (address ranges, DOF-truncated Queens numbers).
+ * A bare-distance match would otherwise adopt a neighbour: a regular lot, another block, or the next street.
+ */
 export function findLocationByAddressOrCoord(
 	address?: string,
 	lat?: number | null,
-	lng?: number | null
+	lng?: number | null,
+	opts: { forBbl?: string } = {}
 ): { bbl: string; loc: BblLocation } | null {
 	const map = getBblLocationMap();
 	const target = normAddrKey(address || '');
+	const forBbl = opts.forBbl && /^[1-5]\d{9}$/.test(opts.forBbl) ? opts.forBbl : null;
+	const forBlock = forBbl ? forBbl.slice(0, 6) : null;
+	const forIsCondoBilling = forBbl ? parseInt(forBbl.slice(6, 10), 10) >= 7500 : false;
 	let best: { bbl: string; loc: BblLocation; score: number } | null = null;
 
 	for (const [bbl, loc] of map.entries()) {
@@ -161,18 +217,22 @@ export function findLocationByAddressOrCoord(
 
 		const cand = normAddrKey(loc.address);
 		const numMatch = Boolean(target.num && cand.num && target.num === cand.num);
-		const streetMatch = Boolean(
-			target.streetTok &&
-				cand.streetTok &&
-				(cand.streetTok === target.streetTok ||
-					cand.streetTok.startsWith(target.streetTok) ||
-					target.streetTok.startsWith(cand.streetTok))
-		);
+		const streetMatch = streetToksMatch(target.streetTok, cand.streetTok);
+		const ownerBilling = forBbl ? lookupCondoBillingBbl(bbl) : null;
 
 		let score = Infinity;
-		if (numMatch && streetMatch) {
+		if (ownerBilling && ownerBilling === forBbl) {
+			score = distM < Infinity ? distM * 0.05 : 0.5;
+		} else if (ownerBilling && forIsCondoBilling) {
+			continue;
+		} else if (numMatch && streetMatch) {
 			score = distM < Infinity ? distM * 0.1 : 1;
-		} else if (distM <= 32) {
+		} else if (
+			distM <= 32 &&
+			(!forBbl ||
+				(numMatch && streetToksNearMatch(target.streetTok, cand.streetTok)) ||
+				(streetMatch && !ownerBilling && forBlock !== null && isCondoUnitLotOnBlock(bbl, forBlock)))
+		) {
 			score = distM + 40;
 		} else {
 			continue;

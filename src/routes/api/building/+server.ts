@@ -182,7 +182,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v18:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v19:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -468,7 +468,9 @@ async function fetchFreshDossier(
 
 	// Discover storefront condo unit BBL immediately from our 0ms in-memory cluster index (e.g. 1007677501 -> 1007671001)
 	if (isCondoBilling && plutoAddr) {
-		const matchedStorefront = findLocationByAddressOrCoord(plutoAddr, plutoLat, plutoLng);
+		const matchedStorefront = findLocationByAddressOrCoord(plutoAddr, plutoLat, plutoLng, {
+			forBbl: rawBbl
+		});
 		if (matchedStorefront?.bbl && /^[1-5]\d{9}$/.test(matchedStorefront.bbl)) {
 			baseMatchedBbls.add(matchedStorefront.bbl);
 		}

@@ -37,6 +37,9 @@ npm run sync:data
 # Rebuild the pre-baked citywide business-name index
 node scripts/build-tenants-index.mjs
 
+# Rebuild the condo storefront-unit -> billing-lot index (Digital Tax Map)
+node scripts/build-condo-units-index.mjs
+
 # Run deduplication & tie-out tests + Svelte type checks
 npm test
 npm run check
