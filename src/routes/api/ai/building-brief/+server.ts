@@ -435,6 +435,24 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		''
 	).trim();
 
+	type RecordSummary = {
+		total: number;
+		atLeast: boolean;
+		open: number;
+		finesTotal: number;
+		topTypes: Array<{ label: string; count: number }>;
+	};
+	const describeSummary = (s: RecordSummary | undefined, noun: string, settled: string) =>
+		s && s.total > 0
+			? {
+					count: `${s.total}${s.atLeast ? '+' : ''} ${noun}`,
+					stillOpen: s.open,
+					[settled]: s.total - s.open,
+					...(s.finesTotal > 0 ? { finesTotal: `$${s.finesTotal}` } : {}),
+					mostCommon: s.topTypes.map((t) => `${t.label} (${t.count})`)
+				}
+			: 'none on record';
+
 	let payload: {
 		bbl?: string;
 		aliases?: string[];
@@ -471,7 +489,9 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		}>;
 		permits?: Array<{ date: string; jobType: string; workType: string; description: string }>;
 		oathTop?: Array<{ respondent: string; count: number; latestDate: string; sample: string }>;
-		c311Recent?: Array<{ date: string; type: string; descriptor: string }>;
+		c311Recent?: Array<{ date: string; type: string; descriptor: string; status?: string }>;
+		c311Summary?: RecordSummary;
+		oathSummary?: RecordSummary;
 		droppedFiling?: {
 			priorYear: number;
 			priorCount: number;
@@ -564,7 +584,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v13/${encodeURIComponent(bbl)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v14/${encodeURIComponent(bbl)}`
 	);
 	if (edgeCache) {
 		try {
@@ -744,6 +764,10 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			permits: (payload.permits || []).slice(0, 4),
 			oathTop: (payload.oathTop || []).slice(0, 3),
 			c311Recent: (payload.c311Recent || []).slice(0, 3),
+			// 311 calls tied to this lot since 2023 (often street issues at the address, not the building itself)
+			c311Totals: describeSummary(payload.c311Summary, '311 reports since 2023', 'closed'),
+			// OATH tickets/summonses issued at this lot (e.g. sanitation, DOB, FDNY)
+			cityTicketTotals: describeSummary(payload.oathSummary, 'city tickets', 'paidOrDismissed'),
 			droppedFiling: payload.droppedFiling ?? null,
 			realEstateFinance:
 				payload.lastSale ||
@@ -771,6 +795,7 @@ GUIDELINES:
 - Avoid dry tax-code jargon; write in warm, crisp journalistic English.
 - Surface what makes this specific building interesting: architectural style or historic row/district (e.g., Greek Revival, Cushman Row, Chelsea Historic District, pre-war co-op), notable history or conversions, recent major sales/mortgages/renovations if noteworthy, and the character of its block.
 - Never fabricate facts or invent storefronts that don't exist here.
+- City records honesty: base any statement about complaints, tickets, or violations ONLY on c311Totals and cityTicketTotals (plus any HPD figure found on the web, which covers housing-code violations only). Never write "clean record", "no complaints", or "no violations" when either count is above zero. Keep them distinct: 311 reports are often about the street at the address (blocked hydrants, parking, trees) rather than the building, so say so when that is what mostCommon shows; tickets that are paidOrDismissed are resolved, not open. Mention them only when notable (e.g. many reports, open tickets, or a pattern).
 
 Output format (strict, no markdown links, no inline [domain.com] tags, no bullets, no bolding):
 VERDICT: <2-3 word architectural/building tag like "Historic townhouse", "Landmark rowhouse", "Pre-war walk-up", "Pre-war co-op", "Residential condo", "Modern apartments", or "Residential brownstone">
@@ -792,6 +817,7 @@ CRITICAL TEMPORAL & GROUND-TRUTH RULES:
 - NEVER write about ANY past year, past month, or already-elapsed season in present or future tense (e.g., NEVER say "is slated to open in summer ${temporal.year}" when today is ${temporal.todayLabel}).
 - When an older article announced an opening window that has already passed, verify via search whether that business ACTUALLY OPENED, IS DELAYED/STILL IN BUILDOUT, or NEVER MATERIALIZED. If unconfirmed, frame it honestly in past tense ("was slated for a summer ${temporal.year} debut, though no opening is confirmed yet").
 - Base your VERDICT tag on the LATEST verified reality as of ${temporal.todayLabel}, not an outdated preview article.
+- City records honesty: base any statement about complaints, tickets, or violations ONLY on c311Totals and cityTicketTotals (plus any HPD figure found on the web, which covers housing-code violations only). Never write "clean record", "no complaints", or "no violations" when either count is above zero. Keep them distinct: 311 reports are often about the street at the address (blocked hydrants, parking, trees) rather than the building, so say so when that is what mostCommon shows; tickets that are paidOrDismissed are resolved, not open. Mention them only when notable (e.g. many reports, open tickets, or a pattern).
 
 Output format (strict, no markdown links, no inline [domain.com] tags, no bullets, no bolding):
 VERDICT: <2-3 word status tag like "Now open", "Demolished", "Redevelopment", "Active buildout", "Delayed opening", "Active listing", "Recent turnover", "Long-term dark", "Open & busy", or "Mixed ground floor">

@@ -328,6 +328,24 @@
 		)
 	);
 
+	function summarizeRecords(rows: Array<{ label: string; open: boolean; amount?: number }>, cap: number) {
+		const byLabel = new Map<string, number>();
+		for (const r of rows) {
+			const k = (r.label || 'Other').trim();
+			byLabel.set(k, (byLabel.get(k) ?? 0) + 1);
+		}
+		return {
+			total: rows.length,
+			atLeast: rows.length >= cap,
+			open: rows.filter((r) => r.open).length,
+			finesTotal: rows.reduce((s, r) => s + (r.amount ?? 0), 0),
+			topTypes: [...byLabel.entries()]
+				.sort((a, b) => b[1] - a[1])
+				.slice(0, 4)
+				.map(([label, count]) => ({ label, count }))
+		};
+	}
+
 	function buildBriefPayload(d: BuildingDossier) {
 		const oathMap = new Map<string, { respondent: string; count: number; latestDate: string; sample: string }>();
 		for (const oc of d.oathCases.slice(0, 30)) {
@@ -394,8 +412,26 @@
 			c311Recent: d.complaints311.slice(0, 3).map((c) => ({
 				date: c.date,
 				type: c.type,
-				descriptor: c.descriptor
+				descriptor: c.descriptor,
+				status: c.status
 			})),
+			// Totals so the note can't call a lot with dozens of 311 calls or paid tickets a "clean record".
+			// The dossier keeps at most 16 of each, so a full list means "16 or more".
+			c311Summary: summarizeRecords(
+				d.complaints311.map((c) => ({
+					label: c.descriptor && c.descriptor !== 'N/A' ? `${c.type}: ${c.descriptor}` : c.type,
+					open: !/closed/i.test(c.status || '')
+				})),
+				16
+			),
+			oathSummary: summarizeRecords(
+				d.oathCases.map((o) => ({
+					label: o.description,
+					open: !/paid|dismiss|written off|cured/i.test(o.status || ''),
+					amount: o.amount ?? 0
+				})),
+				16
+			),
 			droppedFiling: d.droppedSignal
 				? {
 						priorYear: d.droppedSignal.priorYear,
