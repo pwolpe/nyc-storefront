@@ -4,6 +4,7 @@ import { PersistentCache } from '$lib/server/cache';
 import { getAllLiveReconciliations } from '$lib/server/liveLedger';
 import { getOpeningsIndex } from '$lib/server/openingsIndex';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
+import { socrataHeaders } from '$lib/server/socrata';
 import type { RequestHandler } from './$types';
 
 export interface DistrictScorecardResponse {
@@ -69,7 +70,10 @@ async function buildDistrictScorecard(district: number): Promise<DistrictScoreca
 
 	let rows: Array<{ bbl?: string; address?: string; ownername?: string }> = [];
 	try {
-		const res = await globalThis.fetch(plutoUrl, { signal: AbortSignal.timeout(7000) });
+		const res = await globalThis.fetch(plutoUrl, {
+			signal: AbortSignal.timeout(7000),
+			headers: socrataHeaders(plutoUrl)
+		});
 		if (res.ok) {
 			const parsed = await res.json();
 			if (Array.isArray(parsed)) rows = parsed;

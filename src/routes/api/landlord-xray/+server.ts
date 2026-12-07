@@ -3,6 +3,7 @@ import { dev } from '$app/environment';
 import { dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
 import { PersistentCache } from '$lib/server/cache';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
+import { socrataHeaders } from '$lib/server/socrata';
 import type { RequestHandler } from './$types';
 import type {
 	ClustersFile,
@@ -65,7 +66,7 @@ async function fetchJsonSafe<T>(url: string, timeoutMs = 6500): Promise<T[]> {
 		const timer = setTimeout(() => controller.abort(), timeoutMs);
 		const res = await globalThis.fetch(url, {
 			signal: controller.signal,
-			headers: { Accept: 'application/json' }
+			headers: socrataHeaders(url)
 		});
 		clearTimeout(timer);
 		if (!res.ok) return [];

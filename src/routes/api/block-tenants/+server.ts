@@ -3,6 +3,7 @@ import { dev } from '$app/environment';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
 import { PersistentCache } from '$lib/server/cache';
 import { lookupPrebakedTenants } from '$lib/server/tenantsIndex';
+import { socrataHeaders } from '$lib/server/socrata';
 import type { RequestHandler } from './$types';
 import type { BlockTenantInfo, BlockTenantsResponse, TenantRecord } from '$lib/types';
 
@@ -28,7 +29,7 @@ async function fetchJsonWithTimeout<T>(url: string, ms = 6000): Promise<T | null
 		const timer = setTimeout(() => controller.abort(), ms);
 		const res = await globalThis.fetch(url, {
 			signal: controller.signal,
-			headers: { Accept: 'application/json' }
+			headers: socrataHeaders(url)
 		});
 		clearTimeout(timer);
 		if (!res.ok) return null;

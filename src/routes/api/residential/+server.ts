@@ -3,6 +3,7 @@ import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
+import { socrataHeaders } from '$lib/server/socrata';
 import {
 	isFullTaxExempt,
 	parseBedbugRow,
@@ -74,7 +75,7 @@ async function fetchJsonSafe<T>(url: string, timeoutMs = 8500, retries = 1): Pro
 			const timer = setTimeout(() => controller.abort(), timeoutMs);
 			const res = await globalThis.fetch(url, {
 				signal: controller.signal,
-				headers: { Accept: 'application/json' }
+				headers: socrataHeaders(url)
 			});
 			clearTimeout(timer);
 			if (res.ok) {

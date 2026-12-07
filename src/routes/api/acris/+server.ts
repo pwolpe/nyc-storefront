@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
+import { socrataHeaders } from '$lib/server/socrata';
 import type { RequestHandler } from './$types';
 import type { BuildingAcrisItem } from '$lib/types';
 
@@ -41,7 +42,7 @@ async function fetchJsonSafe<T>(url: string, timeoutMs = 8500): Promise<T[]> {
 		const timer = setTimeout(() => controller.abort(), timeoutMs);
 		const res = await globalThis.fetch(url, {
 			signal: controller.signal,
-			headers: { Accept: 'application/json' }
+			headers: socrataHeaders(url)
 		});
 		clearTimeout(timer);
 		if (!res.ok) return [];

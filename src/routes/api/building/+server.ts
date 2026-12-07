@@ -5,6 +5,7 @@ import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$
 import { detectActiveSidewalkShed } from '$lib/buildingSignals';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
+import { socrataHeaders } from '$lib/server/socrata';
 import type { RequestHandler } from './$types';
 import type {
 	BuildingDossier,
@@ -112,11 +113,7 @@ async function fetchJsonSafe<T>(
 	retries = 0
 ): Promise<T[]> {
 	const deadline = Date.now() + timeoutMs;
-	const headers: Record<string, string> = { Accept: 'application/json' };
-	const appToken = (env.SOCRATA_APP_TOKEN || '').trim();
-	if (appToken && url.includes('data.cityofnewyork.us')) {
-		headers['X-App-Token'] = appToken;
-	}
+	const headers = socrataHeaders(url);
 
 	for (let attempt = 0; attempt <= retries; attempt++) {
 		const remaining = deadline - Date.now();

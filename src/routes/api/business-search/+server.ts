@@ -15,6 +15,7 @@ import {
 	getBblLocationMap
 } from '$lib/server/pulseIndex';
 import { getAllPrebakedTenants } from '$lib/server/tenantsIndex';
+import { socrataHeaders } from '$lib/server/socrata';
 
 export interface BusinessSearchHit {
 	name: string;
@@ -426,7 +427,10 @@ async function queryExternalPlacesAndArchive(
 								$where: `upper(restaurant_name) like '%${mainTok}%' OR upper(doing_business_as_dba) like '%${mainTok}%'`,
 								$limit: '12'
 							}).toString();
-						const res = await globalThis.fetch(url, { signal: controller.signal });
+						const res = await globalThis.fetch(url, {
+							signal: controller.signal,
+							headers: socrataHeaders(url)
+						});
 						clearTimeout(timer);
 						if (!res.ok) return [];
 						const rows = (await res.json()) as Array<{
