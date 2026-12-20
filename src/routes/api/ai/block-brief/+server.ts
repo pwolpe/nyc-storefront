@@ -28,6 +28,7 @@ interface BlockBriefBody {
 	rate?: number;
 	vacant?: number;
 	total?: number;
+	dofVacant?: number;
 	vacantDelta?: number | null;
 	lengthFt?: number;
 	lotCount?: number;
@@ -35,17 +36,26 @@ interface BlockBriefBody {
 	chronicCount?: number;
 	chronicList?: string[];
 	reopenedList?: string[];
+	closedList?: string[];
 	filingList?: string[];
 	notableLots?: string[];
+	safetyCorridor?: {
+		name: string;
+		from?: string;
+		to?: string;
+		priorSips?: number;
+		latestSipYear?: number | null;
+	} | null;
+	priorityCorner?: string | null;
 }
 
 const SYSTEM_PROMPT = `You are a neutral NYC real estate and streetscape analyst writing a crisp 2-sentence "Block Note" for a single NYC block elevation.
 
 Rules:
 - Strictly factual and neutral — never editorialize, preach, or use hype adjectives ("vibrant", "bustling", "charming", "struggling").
-- Maximum 2 tight plain-text sentences (under 45 words total). No bullets, no markdown, no preamble.
-- Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, schools/civic sites, retail density, rent-stabilized count if notable).
-- Sentence 2: State the exact storefront VACANCY rate vs. 2024 or the surrounding area (CRITICAL: 0 of N vacant means 0% vacancy / 100% fully leased — NEVER say "0% occupancy"!). Name any confirmed 2026 reopenings, active filings, or 3+ yr chronic vacancies if provided (deduplicate repeated tenant names).`;
+- Maximum 2 tight plain-text sentences (under 48 words total). No bullets, no markdown, no preamble.
+- Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, schools/civic sites, retail density, rent-stabilized count if notable) and briefly note if it sits on a 2029 Vision Zero Priority Corridor or Priority Intersection when provided.
+- Sentence 2: State the exact storefront VACANCY rate vs. 2024 or the surrounding area (CRITICAL: 0 of N vacant means 0% vacancy / 100% fully leased — NEVER say "0% occupancy"!). Name any confirmed 2026 reopenings, commercial evictions/closings, active filings, or 3+ yr chronic vacancies if provided (deduplicate repeated tenant names).`;
 
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const apiKey = getOpenRouterKey(platform);
@@ -68,7 +78,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		return json({ error: 'Missing block identifier' }, { status: 400 });
 	}
 
-	const cacheKey = `${cid}:${sid}:${body.reopenedList?.length ?? 0}:${body.chronicCount ?? 0}:${body.chronicList?.length ?? 0}:${body.rentStabCount ?? 0}`;
+	const vzKey = body.safetyCorridor ? 'vz1' : body.priorityCorner ? 'vzc' : 'vz0';
+	const cacheKey = `${cid}:${sid}:${body.reopenedList?.length ?? 0}:${body.closedList?.length ?? 0}:${body.chronicCount ?? 0}:${body.chronicList?.length ?? 0}:${body.rentStabCount ?? 0}:${vzKey}`;
 	const cached = blockBriefCache.get(cacheKey);
 	if (cached) {
 		return json({ configured: true, summary: cached.summary, cached: true });
@@ -107,7 +118,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const lines = [
 		`BLOCK: ${street} (${between}), ${body.borough || 'NYC'} — inside ${body.clusterName || cid}${clusterPct ? ` (${clusterPct} area vacancy)` : ''}.`,
 		`SCALE: ${body.lengthFt || '?'} ft long, ${body.lotCount || '?'} buildings, ${body.rentStabCount || 0} with registered rent-stabilized units.`,
-		`STOREFRONTS (DOF 2025): ${vacCount} of ${totCount} vacant (${vacPct} vacancy${leasedNote})${deltaStr ? `, ${deltaStr}` : ''}.`
+		`STOREFRONTS (CURRENT): ${vacCount} of ${totCount} vacant (${vacPct} vacancy${leasedNote})${typeof body.dofVacant === 'number' && body.dofVacant !== vacCount ? ` — updated from ${body.dofVacant}/${totCount} in DOF 2025` : ''}${deltaStr ? `, ${deltaStr}` : ''}.`
 	];
 	if ((body.chronicCount ?? 0) > 0) {
 		const details = body.chronicList && body.chronicList.length > 0 ? `: ${body.chronicList.slice(0, 3).join('; ')}` : '';
@@ -116,11 +127,29 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	if (body.reopenedList && body.reopenedList.length > 0) {
 		lines.push(`CONFIRMED REOPENED SINCE DOF 2025: ${body.reopenedList.slice(0, 4).join('; ')}.`);
 	}
+	if (body.closedList && body.closedList.length > 0) {
+		lines.push(`CONFIRMED CLOSED / EVICTED SINCE DOF 2025: ${body.closedList.slice(0, 4).join('; ')}.`);
+	}
 	if (body.filingList && body.filingList.length > 0) {
 		lines.push(`ACTIVE POST-2025 FILINGS: ${body.filingList.slice(0, 4).join('; ')}.`);
 	}
 	if (body.notableLots && body.notableLots.length > 0) {
 		lines.push(`SAMPLE BUILDINGS: ${body.notableLots.slice(0, 8).join('; ')}.`);
+	}
+	if (body.safetyCorridor?.name) {
+		const sc = body.safetyCorridor;
+		const limits = sc.from && sc.to ? ` (${sc.from} to ${sc.to})` : '';
+		const sipNote =
+			sc.priorSips && sc.priorSips > 0
+				? `${sc.priorSips} prior DOT project${sc.priorSips === 1 ? '' : 's'}${sc.latestSipYear ? ` through ${sc.latestSipYear}` : ''}`
+				: 'no prior DOT SIP redesign on file';
+		lines.push(
+			`NYC DOT STREET SAFETY (DEC 2026): Part of the ${sc.name} Vision Zero Priority Corridor${limits} (${sipNote}; untreated stretches slated for safety upgrades by 2029)${body.priorityCorner ? `; borders Priority Intersection at ${body.priorityCorner}` : ''}.`
+		);
+	} else if (body.priorityCorner) {
+		lines.push(
+			`NYC DOT STREET SAFETY (DEC 2026): Borders a Vision Zero Priority Intersection (${body.priorityCorner}).`
+		);
 	}
 
 	const model = getFastModel(platform);

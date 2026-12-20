@@ -7,12 +7,14 @@
 		BlockNavLinks,
 		BlockNavTarget,
 		BlockTenantInfo,
+		ClosingSignal,
 		LiveReconciliation,
 		OpeningSignal,
 		SegmentDetail,
 		SegmentSummary,
 		TenantRecord
 	} from '$lib/types';
+	import { adjustLotForCurrentTruth, type AdjustedLotResult } from '$lib/currentVacancy';
 
 	interface Props {
 		segment: SegmentDetail;
@@ -21,6 +23,7 @@
 		sideB: BlockLot[];
 		tenantsByBbl?: Record<string, BlockTenantInfo>;
 		openingsByBbl?: Record<string, OpeningSignal>;
+		closingsByBbl?: Record<string, ClosingSignal>;
 		liveByBbl?: Record<string, LiveReconciliation>;
 		dofYear?: number;
 		availableYears?: number[];
@@ -36,6 +39,7 @@
 		sideB,
 		tenantsByBbl = {},
 		openingsByBbl = {},
+		closingsByBbl = {},
 		liveByBbl = {},
 		dofYear = 2025,
 		availableYears = [],
@@ -44,10 +48,29 @@
 		clusterId
 	}: Props = $props();
 
-	// ⏳ Block Time Machine (playable scrubber across available DOF years)
-	const latestAvailYear = $derived(
-		availableYears.length > 0 ? Math.max(...availableYears) : 2025
+	// Single best current truth per lot (folds verified post-DOF reopenings & closings/evictions directly onto facades)
+	const adjustedSideA = $derived(
+		sideA.map((l) => adjustLotForCurrentTruth(l, { openingsByBbl, closingsByBbl, liveByBbl }))
 	);
+	const adjustedSideB = $derived(
+		sideB.map((l) => adjustLotForCurrentTruth(l, { openingsByBbl, closingsByBbl, liveByBbl }))
+	);
+	const adjustedByLotId = $derived.by(() => {
+		const m = new Map<string, AdjustedLotResult>();
+		for (const r of adjustedSideA) m.set(r.lot.id, r);
+		for (const r of adjustedSideB) m.set(r.lot.id, r);
+		return m;
+	});
+	const hasCurrentLiveChanges = $derived(
+		adjustedSideA.some((r) => r.changed) || adjustedSideB.some((r) => r.changed)
+	);
+
+	// ⏳ Block Time Machine (playable scrubber across DOF years + 'Now' when post-DOF changes exist)
+	const NOW_YEAR = 9999;
+	const latestAvailYear = $derived(
+		availableYears.length > 0 ? Math.max(...availableYears) : dofYear
+	);
+	const latestStop = $derived(hasCurrentLiveChanges ? NOW_YEAR : latestAvailYear);
 	let selectedYear = $state<number>(2025);
 	let isPlaying = $state<boolean>(false);
 	let tmTouched = $state<boolean>(false);
@@ -55,10 +78,21 @@
 
 	const timelineYears = $derived.by(() => {
 		if (availableYears.length >= 2) {
-			return availableYears;
+			return hasCurrentLiveChanges ? [...availableYears, NOW_YEAR] : availableYears;
+		}
+		if (hasCurrentLiveChanges) {
+			return [dofYear, NOW_YEAR];
 		}
 		return [] as number[];
 	});
+
+	const isViewingNow = $derived(
+		selectedYear === NOW_YEAR || (!hasCurrentLiveChanges && selectedYear >= latestAvailYear)
+	);
+
+	function formatStopLabel(yr: number): string {
+		return yr === NOW_YEAR ? 'Now' : String(yr);
+	}
 
 	function stopPlayback() {
 		isPlaying = false;
@@ -91,20 +125,20 @@
 		}, 760);
 	}
 
-	// Reset Time Machine to latest year ONLY when walking to another block
+	// Reset Time Machine to latest stop ONLY when walking to another block
 	$effect(() => {
 		const _segId = segment.id;
 		void _segId;
 		untrack(() => {
 			stopPlayback();
-			selectedYear = latestAvailYear;
+			selectedYear = latestStop;
 			tmTouched = false;
 		});
 	});
 
-	// Snap to latestAvailYear when availableYears finishes loading (only if user hasn't scrubbed/played)
+	// Snap to latestStop when availableYears or live signals finish loading (only if user hasn't scrubbed/played)
 	$effect(() => {
-		const latest = latestAvailYear;
+		const latest = latestStop;
 		untrack(() => {
 			if (!tmTouched && !isPlaying && selectedYear !== latest) {
 				selectedYear = latest;
@@ -164,6 +198,9 @@
 	}
 
 	function projectLotToYear(lot: BlockLot, year: number): BlockLot {
+		if (year === NOW_YEAR) {
+			return adjustedByLotId.get(lot.id)?.lot ?? lot;
+		}
 		if (year >= latestAvailYear) return lot;
 		const bbls = new Set<string>();
 		if (lot.bbl) bbls.add(lot.bbl);
@@ -204,10 +241,18 @@
 	}
 
 	const displaySideA = $derived(
-		selectedYear >= 2025 ? sideA : sideA.map((l) => projectLotToYear(l, selectedYear))
+		isViewingNow
+			? adjustedSideA.map((r) => r.lot)
+			: selectedYear >= latestAvailYear
+				? sideA
+				: sideA.map((l) => projectLotToYear(l, selectedYear))
 	);
 	const displaySideB = $derived(
-		selectedYear >= 2025 ? sideB : sideB.map((l) => projectLotToYear(l, selectedYear))
+		isViewingNow
+			? adjustedSideB.map((r) => r.lot)
+			: selectedYear >= latestAvailYear
+				? sideB
+				: sideB.map((l) => projectLotToYear(l, selectedYear))
 	);
 
 	const activeYearTotals = $derived.by(() => {
@@ -317,58 +362,17 @@
 		return t.name;
 	}
 
-	function getLotLiveReconciliation(lot: BlockLot): LiveReconciliation | null {
-		if (selectedYear < latestAvailYear) return null;
-		const b = (lot.bbl || '').split('.')[0].trim();
-		if (b && liveByBbl[b]) return liveByBbl[b];
-		for (const sf of lot.storefronts) {
-			if (!sf.bbl) continue;
-			const sb = sf.bbl.split('.')[0].trim();
-			if (sb && liveByBbl[sb]) return liveByBbl[sb];
-		}
-		return null;
+	function getLotAdj(lot: BlockLot): AdjustedLotResult | null {
+		if (!isViewingNow) return null;
+		return adjustedByLotId.get(lot.id) ?? null;
 	}
 
 	function getLotOpening(lot: BlockLot): OpeningSignal | null {
-		if (selectedYear < latestAvailYear || lot.vacantCount <= 0) return null;
-		const live = getLotLiveReconciliation(lot);
-		if (live && (live.status === 'reopened' || live.status === 'demolished' || live.status === 'redevelopment')) {
-			if (live.status === 'reopened') {
-				const ratingStr =
-					live.rating && live.reviewCount
-						? ` · ${live.rating}★ (${live.reviewCount} reviews)`
-						: '';
-				return {
-					label: live.businessName,
-					detail: `Verified open since DOF ${live.dofYear}${ratingStr}`,
-					kind: 'reopened',
-					sources: ['PLACES'],
-					date: live.verifiedAt.slice(0, 10),
-					raw: [],
-					rating: live.rating,
-					reviewCount: live.reviewCount
-				};
-			}
-			return {
-				label: live.status === 'demolished' ? 'Demolished' : 'Redevelopment',
-				detail:
-					live.status === 'demolished'
-						? `Demolished for new construction (flagged vacant in DOF ${live.dofYear})`
-						: `Slated for redevelopment (flagged vacant in DOF ${live.dofYear})`,
-				kind: live.status,
-				sources: live.source === 'dob_permit' ? ['DOB'] : ['PLACES'],
-				date: live.verifiedAt.slice(0, 10),
-				raw: []
-			};
-		}
-		const b = (lot.bbl || '').split('.')[0].trim();
-		if (b && openingsByBbl[b]) return openingsByBbl[b];
-		for (const sf of lot.storefronts) {
-			if (!sf.vacant || !sf.bbl) continue;
-			const sb = sf.bbl.split('.')[0].trim();
-			if (sb && openingsByBbl[sb]) return openingsByBbl[sb];
-		}
-		return null;
+		return getLotAdj(lot)?.openingSignal ?? null;
+	}
+
+	function getLotClosing(lot: BlockLot): ClosingSignal | null {
+		return getLotAdj(lot)?.closingSignal ?? null;
 	}
 
 	function openingShortTag(sig: OpeningSignal): string {
@@ -384,24 +388,6 @@
 	function isRedevOpening(sig: OpeningSignal | null): boolean {
 		return sig?.kind === 'demolished' || sig?.kind === 'redevelopment';
 	}
-
-	const hasAnyReopened = $derived(
-		selectedYear >= latestAvailYear &&
-			[...displaySideA, ...displaySideB].some((l) => getLotOpening(l)?.kind === 'reopened')
-	);
-
-	const hasAnyRedev = $derived(
-		selectedYear >= latestAvailYear &&
-			[...displaySideA, ...displaySideB].some((l) => isRedevOpening(getLotOpening(l)))
-	);
-
-	const hasAnyFiling = $derived(
-		selectedYear >= latestAvailYear &&
-			[...displaySideA, ...displaySideB].some((l) => {
-				const op = getLotOpening(l);
-				return op !== null && op.kind !== 'reopened' && !isRedevOpening(op);
-			})
-	);
 
 	// Canonical West -> East orientation on horizontal blocks (fixes rare reversed outer-borough polylines)
 	const flipHoriz = $derived(
@@ -534,7 +520,7 @@
 	const sideBLabel = $derived(segment.sideLabels[1] || (segment.isHoriz ? 'South' : 'East'));
 
 	// Interactive legend spotlight filter: click any legend pill to isolate matching buildings on the block
-	type SpotlightKey = 'vacant' | 'chronic' | 'reopened' | 'redev' | 'filing' | 'occupied' | 'mixed' | 'residential' | 'rentstab' | 'civic';
+	type SpotlightKey = 'vacant' | 'chronic' | 'closed' | 'reopened' | 'redev' | 'filing' | 'occupied' | 'mixed' | 'residential' | 'rentstab' | 'civic';
 	let spotlight = $state<SpotlightKey | null>(null);
 
 	$effect(() => {
@@ -545,15 +531,18 @@
 
 	function lotMatchesSpotlight(lot: BlockLot, key: SpotlightKey): boolean {
 		const lotOpening = getLotOpening(lot);
+		const lotClosing = getLotClosing(lot);
 		const isReopened = lotOpening?.kind === 'reopened';
+		const isClosed = Boolean(lotClosing);
 		const isRedev = isRedevOpening(lotOpening);
 		const lotCtx = getLotContext(lot);
-		const yrStreak = selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears;
-		const isChronic = lot.vacantCount > 0 && yrStreak >= 3;
+		const yrStreak = !isViewingNow && selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears;
+		const isChronic = lot.vacantCount > 0 && yrStreak >= 3 && !isReopened && !isRedev && !isClosed;
+		if (key === 'closed') return isClosed;
 		if (key === 'reopened') return isReopened;
 		if (key === 'redev') return isRedev;
 		if (key === 'filing') return Boolean(lotOpening && !isReopened && !isRedev);
-		if (key === 'chronic') return isChronic && !isReopened && !isRedev;
+		if (key === 'chronic') return isChronic;
 		if (key === 'vacant') return lot.kind === 'vacant' || lot.vacantCount > 0;
 		if (key === 'occupied') return lot.kind === 'occupied';
 		if (key === 'mixed') return lot.kind === 'mixed';
@@ -567,6 +556,7 @@
 		const all = [...displaySideA, ...displaySideB];
 		const defs: Array<{ key: SpotlightKey; sw: string; label: string }> = [
 			{ key: 'chronic', sw: 'chronic', label: '3+ yr empty' },
+			{ key: 'closed', sw: 'closed-live', label: `Closed / Evicted since ${dofYear}` },
 			{ key: 'vacant', sw: 'vacant', label: 'Vacant' },
 			{ key: 'reopened', sw: 'reopened', label: `Reopened since ${dofYear}` },
 			{ key: 'redev', sw: 'redev', label: 'Demo / Redev' },
@@ -623,12 +613,18 @@
 		{#if activeLot}
 			{@const ctx = getLotContext(activeLot)}
 			{@const activeOpening = getLotOpening(activeLot)}
-			{@const streak = activeLot.vacantCount > 0 ? vacancyStreakLabel(ctx) : null}
+			{@const activeClosing = getLotClosing(activeLot)}
+			{@const dofShort = String(dofYear).slice(-2)}
+			{@const streak = activeLot.vacantCount > 0 && !activeClosing ? vacancyStreakLabel(ctx) : null}
 			<div class="rb-left">
 				<span class="rb-side">{activeLot.sideLabel}</span>
 				<strong class="rb-addr">{activeLot.address}</strong>
 				{#if activeOpening?.kind === 'reopened'}
 					<span class="rb-badge kind-reopened">Reopened</span>
+				{:else if activeClosing}
+					<span class="rb-badge kind-closed">
+						{activeClosing.kind === 'evicted' ? 'Evicted' : 'Closed'}
+					</span>
 				{:else if activeOpening?.kind === 'demolished'}
 					<span class="rb-badge kind-redev">Demolished</span>
 				{:else if activeOpening?.kind === 'redevelopment'}
@@ -645,20 +641,30 @@
 				{#if activeOpening?.kind === 'reopened'}
 					<span
 						class="sf-chip reopened"
-						title="{activeOpening.detail} (was vacant in DOF {dofYear})"
+						title="Filed vacant in DOF {dofYear}; verified open since ({activeOpening.detail})"
 					>
-						Now open: {activeOpening.label}{#if activeOpening.rating && activeOpening.reviewCount} · {activeOpening.rating}★ ({activeOpening.reviewCount}){/if}
+						Vacant '{dofShort} → Open now: {activeOpening.label}{#if activeOpening.rating && activeOpening.reviewCount} · {activeOpening.rating}★ ({activeOpening.reviewCount}){/if}
+					</span>
+				{:else if activeClosing}
+					<span
+						class="sf-chip closed-live"
+						title="Filed occupied in DOF {dofYear}; {activeClosing.detail}"
+					>
+						Open '{dofShort} → {activeClosing.kind === 'evicted' ? 'Evicted' : 'Closed'}{#if activeClosing.sources.length} ({activeClosing.sources.join('+')}){/if}: {activeClosing.label}
 					</span>
 				{:else if isRedevOpening(activeOpening) && activeOpening}
-					<span class="sf-chip redev" title={activeOpening.detail}>
-						{activeOpening.kind === 'demolished' ? 'Demolished · New construction' : activeOpening.label}
+					<span
+						class="sf-chip redev"
+						title="Filed vacant in DOF {dofYear}; {activeOpening.detail}"
+					>
+						Vacant '{dofShort} → {activeOpening.kind === 'demolished' ? 'Demolished · New build' : activeOpening.label}
 					</span>
 				{:else if activeOpening}
 					<span
 						class="sf-chip filing"
-						title="{activeOpening.sources.join(' + ')}{activeOpening.date ? ` · ${activeOpening.date}` : ''} — {activeOpening.detail}"
+						title="Filed vacant in DOF {dofYear}; newer {activeOpening.sources.join(' + ')}{activeOpening.date ? ` (${activeOpening.date})` : ''} — {activeOpening.detail}"
 					>
-						{activeOpening.sources.join('+')}: {activeOpening.label}
+						Vacant '{dofShort} → {activeOpening.sources.join('+')}: {activeOpening.label}
 					</span>
 				{:else if streak}
 					<span class="sf-chip vacant">{streak}</span>
@@ -689,8 +695,6 @@
 							<span class="sf-more">+{activeLot.storefronts.length - 3}</span>
 						{/if}
 					</span>
-				{:else if activeOpening?.kind === 'reopened' || isRedevOpening(activeOpening)}
-					<span class="sf-chip baseline">DOF {dofYear}: Vacant</span>
 				{/if}
 				<span class="rb-facts">
 					{activeLot.frontFt} ft · {activeLot.floors}F
@@ -743,7 +747,7 @@
 				<div class="street-stage">
 					<!-- TOP SIDEWALK (Side A: North or West) -->
 					<div class="side-banner top">
-						<span>{sideALabel} Side · {segment.streetName}{#if selectedYear < latestAvailYear} · {selectedYear}{/if}</span>
+						<span>{sideALabel} Side · {segment.streetName}{#if !isViewingNow} · {selectedYear}{/if}</span>
 						<span>
 							{displaySideA.length} bldgs · {displaySideA.reduce((s, l) => s + l.vacantCount, 0)}/{displaySideA.reduce((s, l) => s + l.vacantCount + l.occupiedCount, 0)} vacant
 						</span>
@@ -759,10 +763,12 @@
 							{@const lotCtx = getLotContext(lot)}
 							{@const topTenant = lotCtx.tenants[0] ?? null}
 							{@const lotOpening = getLotOpening(lot)}
+							{@const lotClosing = getLotClosing(lot)}
 							{@const isReopened = lotOpening?.kind === 'reopened'}
+							{@const isClosedLive = Boolean(lotClosing)}
 							{@const isRedev = isRedevOpening(lotOpening)}
-							{@const yrStreak = selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
-							{@const isChronic = lot.vacantCount > 0 && yrStreak >= 3}
+							{@const yrStreak = !isViewingNow && selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
+							{@const isChronic = lot.vacantCount > 0 && yrStreak >= 3 && !isReopened && !isRedev && !isClosedLive}
 							{@const flipState = flippedByLotId.get(lot.id) ?? null}
 							<button
 								type="button"
@@ -773,13 +779,14 @@
 								class:chronic={isChronic && !lotOpening}
 								class:has-filing={Boolean(lotOpening && !isReopened && !isRedev)}
 								class:is-reopened={isReopened}
+								class:is-closed-live={isClosedLive}
 								class:is-redev={isRedev}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
 								class:spot-dim={spotlight !== null && !lotMatchesSpotlight(lot, spotlight)}
 								class:spot-hit={spotlight !== null && lotMatchesSpotlight(lot, spotlight)}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
-								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic && !isReopened && !isRedev ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
+								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isClosedLive && lotClosing ? ` · ${lotClosing.kind === 'evicted' ? 'Evicted' : 'Closed'} since ${dofYear}: ${lotClosing.label} (${lotClosing.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
 								onpointerdown={() => warmLotFull(lot)}
 								onmouseleave={handleLotLeave}
@@ -792,8 +799,12 @@
 										<span class="other-dot" title="Across cluster border"></span>
 									{/if}
 									{#if flipState && widthPct >= 3.6}
-										<span class="flip-pill {flipState}" title="{flipState === 'emptied' ? 'Went vacant' : 'Filled'} in {selectedYear}">
+										<span class="flip-pill {flipState}" title="{flipState === 'emptied' ? 'Went vacant' : 'Filled'} in {formatStopLabel(selectedYear)}">
 											{flipState === 'emptied' ? '+EMPTY' : 'FILLED'}
+										</span>
+									{:else if lotClosing && widthPct >= 3.6}
+										<span class="filing-badge closed" title="{lotClosing.detail}">
+											{lotClosing.kind === 'evicted' ? 'EVICT' : 'CLOSED'}
 										</span>
 									{:else if lotOpening && widthPct >= 3.6}
 										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
@@ -803,7 +814,9 @@
 										<span class="age-pill" title="Empty {yrStreak} consecutive years">{yrStreak}y</span>
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
-									{#if lotOpening && widthPct >= 5.2}
+									{#if lotClosing && widthPct >= 5.2}
+										<span class="bldg-tenant closed-live">{lotClosing.label}</span>
+									{:else if lotOpening && widthPct >= 5.2}
 										<span class="bldg-tenant" class:filing={!isReopened && !isRedev} class:reopened={isReopened} class:redev={isRedev}>{lotOpening.label}</span>
 									{:else if topTenant && widthPct >= 5.2}
 										<span class="bldg-tenant" class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
@@ -888,10 +901,12 @@
 							{@const lotCtx = getLotContext(lot)}
 							{@const topTenant = lotCtx.tenants[0] ?? null}
 							{@const lotOpening = getLotOpening(lot)}
+							{@const lotClosing = getLotClosing(lot)}
 							{@const isReopened = lotOpening?.kind === 'reopened'}
+							{@const isClosedLive = Boolean(lotClosing)}
 							{@const isRedev = isRedevOpening(lotOpening)}
-							{@const yrStreak = selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
-							{@const isChronic = lot.vacantCount > 0 && yrStreak >= 3}
+							{@const yrStreak = !isViewingNow && selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears}
+							{@const isChronic = lot.vacantCount > 0 && yrStreak >= 3 && !isReopened && !isRedev && !isClosedLive}
 							{@const flipState = flippedByLotId.get(lot.id) ?? null}
 							<button
 								type="button"
@@ -902,13 +917,14 @@
 								class:chronic={isChronic && !lotOpening}
 								class:has-filing={Boolean(lotOpening && !isReopened && !isRedev)}
 								class:is-reopened={isReopened}
+								class:is-closed-live={isClosedLive}
 								class:is-redev={isRedev}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
 								class:spot-dim={spotlight !== null && !lotMatchesSpotlight(lot, spotlight)}
 								class:spot-hit={spotlight !== null && lotMatchesSpotlight(lot, spotlight)}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
-								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic && !isReopened && !isRedev ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
+								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isClosedLive && lotClosing ? ` · ${lotClosing.kind === 'evicted' ? 'Evicted' : 'Closed'} since ${dofYear}: ${lotClosing.label} (${lotClosing.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
 								onpointerdown={() => warmLotFull(lot)}
 								onmouseleave={handleLotLeave}
@@ -936,8 +952,12 @@
 										<span class="other-dot" title="Across cluster border"></span>
 									{/if}
 									{#if flipState && widthPct >= 3.6}
-										<span class="flip-pill {flipState}" title="{flipState === 'emptied' ? 'Went vacant' : 'Filled'} in {selectedYear}">
+										<span class="flip-pill {flipState}" title="{flipState === 'emptied' ? 'Went vacant' : 'Filled'} in {formatStopLabel(selectedYear)}">
 											{flipState === 'emptied' ? '+EMPTY' : 'FILLED'}
+										</span>
+									{:else if lotClosing && widthPct >= 3.6}
+										<span class="filing-badge closed" title="{lotClosing.detail}">
+											{lotClosing.kind === 'evicted' ? 'EVICT' : 'CLOSED'}
 										</span>
 									{:else if lotOpening && widthPct >= 3.6}
 										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
@@ -947,7 +967,9 @@
 										<span class="age-pill" title="Empty {yrStreak} consecutive years">{yrStreak}y</span>
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
-									{#if lotOpening && widthPct >= 5.2}
+									{#if lotClosing && widthPct >= 5.2}
+										<span class="bldg-tenant closed-live">{lotClosing.label}</span>
+									{:else if lotOpening && widthPct >= 5.2}
 										<span class="bldg-tenant" class:filing={!isReopened && !isRedev} class:reopened={isReopened} class:redev={isRedev}>{lotOpening.label}</span>
 									{:else if topTenant && widthPct >= 5.2}
 										<span class="bldg-tenant" class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
@@ -966,7 +988,7 @@
 
 					<!-- BOTTOM SIDEWALK (Side B: South or East) -->
 					<div class="side-banner bottom">
-						<span>{sideBLabel} Side · {segment.streetName}{#if selectedYear < latestAvailYear} · {selectedYear}{/if}</span>
+						<span>{sideBLabel} Side · {segment.streetName}{#if !isViewingNow} · {selectedYear}{/if}</span>
 						<span>
 							{displaySideB.length} bldgs · {displaySideB.reduce((s, l) => s + l.vacantCount, 0)}/{displaySideB.reduce((s, l) => s + l.vacantCount + l.occupiedCount, 0)} vacant
 						</span>
@@ -1005,16 +1027,16 @@
 		{/if}
 	</div>
 
-	<!-- ⏳ Block Time Machine: Playable 2019–2025 Street History Scrubber -->
+	<!-- ⏳ Block Time Machine: Playable 2019–Now Street History Scrubber -->
 	{#if timelineYears.length >= 2}
-		<div class="time-machine" role="region" aria-label="Block vacancy time machine 2019 to 2025">
+		<div class="time-machine" role="region" aria-label="Block vacancy time machine">
 			<div class="tm-left">
 				<button
 					type="button"
 					class="tm-play"
 					class:playing={isPlaying}
 					onclick={togglePlayback}
-					title={isPlaying ? 'Pause block timeline' : 'Play 2019–2025 storefront history'}
+					title={isPlaying ? 'Pause block timeline' : 'Play storefront history timeline'}
 				>
 					{isPlaying ? '❚❚ Pause' : '▶ Time Machine'}
 				</button>
@@ -1025,6 +1047,7 @@
 							role="tab"
 							aria-selected={selectedYear === yr}
 							class="tm-yr"
+							class:is-now={yr === NOW_YEAR}
 							class:active={selectedYear === yr}
 							onclick={() => {
 								stopPlayback();
@@ -1032,13 +1055,13 @@
 								selectedYear = yr;
 							}}
 						>
-							{yr}
+							{formatStopLabel(yr)}
 						</button>
 					{/each}
 				</div>
 			</div>
-			<div class="tm-stat" class:historical={selectedYear < latestAvailYear}>
-				<strong>{selectedYear}</strong>
+			<div class="tm-stat" class:historical={!isViewingNow}>
+				<strong>{formatStopLabel(selectedYear)}</strong>
 				<span>
 					{activeYearTotals.vac}/{activeYearTotals.tot} empty ({activeYearTotals.pct}%)
 				</span>
@@ -1049,24 +1072,24 @@
 						class:worse={activeYearDelta.vacDiff > 0}
 					>
 						{#if activeYearDelta.vacDiff < 0}
-							↓ {Math.abs(activeYearDelta.vacDiff)} fewer empty vs {activeYearDelta.prevYear}
+							↓ {Math.abs(activeYearDelta.vacDiff)} fewer empty vs {formatStopLabel(activeYearDelta.prevYear)}
 						{:else if activeYearDelta.vacDiff > 0}
-							↑ +{activeYearDelta.vacDiff} empty vs {activeYearDelta.prevYear}
+							↑ +{activeYearDelta.vacDiff} empty vs {formatStopLabel(activeYearDelta.prevYear)}
 						{:else}
-							Flat vs {activeYearDelta.prevYear}
+							Flat vs {formatStopLabel(activeYearDelta.prevYear)}
 						{/if}
 					</span>
 				{/if}
-				{#if selectedYear < 2025}
+				{#if selectedYear < latestStop}
 					<button
 						type="button"
 						class="tm-reset"
 						onclick={() => {
 							stopPlayback();
-							selectedYear = 2025;
+							selectedYear = latestStop;
 						}}
 					>
-						Back to 2025
+						Back to {formatStopLabel(latestStop)}
 					</button>
 				{/if}
 			</div>
@@ -1945,10 +1968,26 @@
 		color: #ffffff;
 	}
 
+	.filing-badge.closed {
+		background: #c4281c;
+		color: #ffffff;
+	}
+
+	.lot-bldg.is-closed-live {
+		background: #fff5f5;
+		border-color: #c4281c;
+	}
+
 	.rb-badge.kind-reopened {
 		background: var(--green-bg);
 		color: var(--green);
 		border: 1px solid rgba(22, 121, 75, 0.3);
+	}
+
+	.rb-badge.kind-closed {
+		background: #fef2f2;
+		color: #b42318;
+		border: 1px solid rgba(180, 35, 24, 0.32);
 	}
 
 	.sf-chip.reopened {
@@ -1956,6 +1995,23 @@
 		color: var(--green);
 		border-color: rgba(22, 121, 75, 0.32);
 		font-weight: 600;
+	}
+
+	.sf-chip.closed-live {
+		background: #fef2f2;
+		color: #b42318;
+		border-color: rgba(180, 35, 24, 0.34);
+		font-weight: 600;
+	}
+
+	.bldg-tenant.closed-live {
+		color: #b42318;
+		font-weight: 600;
+	}
+
+	.sw.closed-live {
+		background: #c4281c;
+		box-shadow: inset 0 0 0 1px #7a111d;
 	}
 
 	.sf-chip.baseline {

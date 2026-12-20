@@ -26,7 +26,7 @@ export function getDefaultModel(platform?: App.Platform, online = false): string
 		(platform?.env as Record<string, string> | undefined)?.OPENROUTER_MODEL ||
 		''
 	).trim();
-	const base = custom || 'google/gemini-2.5-flash';
+	const base = custom || 'google/gemini-3.5-flash-lite';
 	if (online && !base.endsWith(':online')) return `${base}:online`;
 	return base;
 }
@@ -41,7 +41,7 @@ export function getFastModel(platform?: App.Platform): string {
 		(platform?.env as Record<string, string> | undefined)?.OPENROUTER_FAST_MODEL ||
 		''
 	).trim();
-	return custom || 'google/gemini-2.5-flash-lite';
+	return custom || 'openai/gpt-6-luna';
 }
 
 export function getModelList(platform?: App.Platform, online = false): string[] {
@@ -51,10 +51,21 @@ export function getModelList(platform?: App.Platform, online = false): string[] 
 		''
 	).trim();
 	const bases = custom
-		? [custom, 'openai/gpt-4o-mini', 'google/gemini-2.5-flash']
-		: ['google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'anthropic/claude-3.5-haiku'];
+		? [custom, 'google/gemini-3.5-flash-lite', 'openai/gpt-6-luna']
+		: ['google/gemini-3.5-flash-lite', 'openai/gpt-6-luna', 'anthropic/claude-haiku-5.5'];
 	const uniq = [...new Set(bases)];
 	return online ? uniq.map((m) => (m.endsWith(':online') ? m : `${m}:online`)) : uniq;
+}
+
+function defaultReasoningConfig(modelId: string): Record<string, unknown> | undefined {
+	// Gemini 3.x requires reasoning to stay enabled (rejects enabled:false with 400); use minimal effort for speed.
+	if (/^google\/gemini-3/i.test(modelId)) {
+		return { effort: 'minimal' };
+	}
+	if (/^(?:google\/gemini-2\.5-|openai\/gpt-6-|anthropic\/claude-haiku-5|deepseek\/)/i.test(modelId)) {
+		return { enabled: false };
+	}
+	return undefined;
 }
 
 export async function callOpenRouter(opts: {
@@ -85,8 +96,8 @@ export async function callOpenRouter(opts: {
 		const fallbacks =
 			opts.fallbackModels ??
 			(isOnline
-				? ['openai/gpt-4o-mini:online', 'anthropic/claude-3.5-haiku:online']
-				: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-haiku']);
+				? ['openai/gpt-6-luna:online', 'anthropic/claude-haiku-5.5:online']
+				: ['openai/gpt-6-luna', 'anthropic/claude-haiku-5.5']);
 		const models = [...new Set([opts.model, ...fallbacks])];
 
 		const systemPrompt =
@@ -111,8 +122,9 @@ export async function callOpenRouter(opts: {
 			temperature: opts.temperature ?? 0.2,
 			max_tokens: opts.maxTokens ?? 550
 		};
-		if (!opts.enableReasoning && /^google\/gemini-2\.5-/i.test(models[0])) {
-			body.reasoning = { enabled: false };
+		if (!opts.enableReasoning) {
+			const rCfg = defaultReasoningConfig(models[0]);
+			if (rCfg) body.reasoning = rCfg;
 		}
 		if (opts.jsonMode) {
 			body.response_format = { type: 'json_object' };
@@ -210,8 +222,8 @@ export async function streamOpenRouter(opts: {
 		const fallbacks =
 			opts.fallbackModels ??
 			(isOnline
-				? ['openai/gpt-4o-mini:online', 'anthropic/claude-3.5-haiku:online']
-				: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-haiku']);
+				? ['openai/gpt-6-luna:online', 'anthropic/claude-haiku-5.5:online']
+				: ['openai/gpt-6-luna', 'anthropic/claude-haiku-5.5']);
 		const models = [...new Set([opts.model, ...fallbacks])];
 
 		const systemPrompt =
@@ -230,8 +242,9 @@ export async function streamOpenRouter(opts: {
 			temperature: opts.temperature ?? 0.2,
 			max_tokens: opts.maxTokens ?? 550
 		};
-		if (!opts.enableReasoning && /^google\/gemini-2\.5-/i.test(models[0])) {
-			body.reasoning = { enabled: false };
+		if (!opts.enableReasoning) {
+			const rCfg = defaultReasoningConfig(models[0]);
+			if (rCfg) body.reasoning = rCfg;
 		}
 
 		const res = await globalThis.fetch('https://openrouter.ai/api/v1/chat/completions', {
@@ -333,6 +346,128 @@ export async function streamOpenRouter(opts: {
 			text: accumulated.trim(),
 			citations: citations.slice(0, 5),
 			model: usedModel
+		};
+	} catch (e) {
+		clearTimeout(timer);
+		opts.signal?.removeEventListener('abort', onCallerAbort);
+		throw e;
+	}
+}
+
+export function getDecisionModel(platform?: App.Platform): string {
+	const custom = (
+		env.OPENROUTER_DECISION_MODEL ||
+		(platform?.env as Record<string, string> | undefined)?.OPENROUTER_DECISION_MODEL ||
+		''
+	).trim();
+	return custom || 'google/gemini-decision-2';
+}
+
+export type DecisionStatePart =
+	| string
+	| { type: 'image_url'; image_url: { url: string } };
+
+export type DecisionQuestionSpec =
+	| {
+			type: 'noul';
+			instructions: string;
+			criteria: { true: string; false: string };
+	  }
+	| {
+			type: 'choice';
+			instructions: string;
+			criteria: Record<string, string>;
+	  }
+	| {
+			type: 'score';
+			instructions: string;
+			criteria: string[];
+	  };
+
+export interface DecisionNoulAnswer {
+	type: 'noul';
+	noul: number; // calibrated probability 0..1
+	confidence: number;
+}
+
+export interface DecisionChoiceAnswer {
+	type: 'choice';
+	choice: string;
+	probabilities: Record<string, number>;
+	confidence: number;
+}
+
+export interface DecisionScoreAnswer {
+	type: 'score';
+	score: number;
+	probabilities?: number[];
+	confidence: number;
+}
+
+export type DecisionAnswer = DecisionNoulAnswer | DecisionChoiceAnswer | DecisionScoreAnswer;
+
+export interface OpenRouterDecisionResult {
+	model: string;
+	answers: Record<string, DecisionAnswer>;
+	cost?: number;
+}
+
+/**
+ * Calls OpenRouter's Decisions API (google/gemini-decision-2): single prefill pass,
+ * ~150-300ms latency, $0.10/1M input tokens, $0 output tokens, native multimodal support
+ * (text + image_url), returning calibrated 0..1 probabilities and typed choices.
+ */
+export async function callOpenRouterDecision(opts: {
+	apiKey: string;
+	model?: string;
+	state: string | DecisionStatePart[];
+	questions: Record<string, DecisionQuestionSpec>;
+	timeoutMs?: number;
+	signal?: AbortSignal;
+}): Promise<OpenRouterDecisionResult> {
+	const controller = new AbortController();
+	const onCallerAbort = () => controller.abort();
+	if (opts.signal) {
+		if (opts.signal.aborted) controller.abort();
+		else opts.signal.addEventListener('abort', onCallerAbort, { once: true });
+	}
+	const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 8000);
+
+	try {
+		const res = await globalThis.fetch('https://openrouter.ai/api/v1/decisions', {
+			method: 'POST',
+			signal: controller.signal,
+			headers: {
+				Authorization: `Bearer ${opts.apiKey}`,
+				'Content-Type': 'application/json',
+				'HTTP-Referer': 'https://nycstorefront.com',
+				'X-Title': 'NYC Storefront Vacancy'
+			},
+			body: JSON.stringify({
+				model: opts.model || 'google/gemini-decision-2',
+				state: opts.state,
+				questions: opts.questions
+			})
+		});
+
+		clearTimeout(timer);
+		opts.signal?.removeEventListener('abort', onCallerAbort);
+
+		if (!res.ok) {
+			const errText = await res.text().catch(() => '');
+			throw new Error(`OpenRouter Decisions ${res.status}: ${errText.slice(0, 180)}`);
+		}
+
+		const data = (await res.json()) as {
+			model?: string;
+			answers?: Record<string, DecisionAnswer>;
+			usage?: { cost?: number };
+		};
+
+		return {
+			model: data.model || opts.model || 'google/gemini-decision-2',
+			answers: data.answers || {},
+			cost: data.usage?.cost
 		};
 	} catch (e) {
 		clearTimeout(timer);

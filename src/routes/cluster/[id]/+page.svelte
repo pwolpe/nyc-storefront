@@ -4,6 +4,11 @@
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
 	import { liveSignals } from '$lib/liveSignals.svelte';
+	import {
+		adjustSegmentForCurrentTruth,
+		isConfirmedOperatingOpening,
+		type AdjustedSegmentResult
+	} from '$lib/currentVacancy';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ClusterGridSvg from '$lib/components/ClusterGridSvg.svelte';
 	import ClusterCohesion from '$lib/components/ClusterCohesion.svelte';
@@ -14,11 +19,19 @@
 	let highlightedStreetSlug = $state<string | null>(null);
 	let highlightedSegId = $state<string | null>(null);
 	let highlightedNeighborId = $state<string | null>(null);
+	let hoveringSafety = $state(false);
+	let sidebarTab = $state<'blocks' | 'analytics'>('blocks');
 	let blockListTab = $state<'hot' | 'worsening' | 'improving' | 'filings'>('hot');
 	let blockWatchlist: HTMLElement | undefined = $state();
 	let activityTab: HTMLButtonElement | undefined = $state();
 
+	$effect(() => {
+		void cluster.id;
+		sidebarTab = 'blocks';
+	});
+
 	async function showLiveActivity() {
+		sidebarTab = 'blocks';
 		blockListTab = 'filings';
 		// Wait for the activity rows to render before revealing the sidebar section.
 		await tick();
@@ -42,6 +55,18 @@
 		if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
 		if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
 		return String(n);
+	}
+
+	function shortStreet(s: string): string {
+		return s
+			.replace(/\bFranklin D\.?\s*Roosevelt Drive\b/gi, 'FDR Dr')
+			.replace(/\bBoulevard\b/g, 'Blvd')
+			.replace(/\bAvenue\b/g, 'Ave')
+			.replace(/\bStreet\b/g, 'St')
+			.replace(/\bParkway\b/g, 'Pkwy')
+			.replace(/\bExpressway\b/g, 'Expy')
+			.replace(/\bDrive\b/g, 'Dr')
+			.replace(/\bRoad\b/g, 'Rd');
 	}
 	const dofYear = $derived(
 		data.clustersData.meta.latestDofYear ??
@@ -154,7 +179,17 @@
 						recoveryPct: corridorCtx.subway.recoveryPct,
 						yoyPct: corridorCtx.subway.yoyPct
 					}
-				: null
+				: null,
+			visionZero:
+				corridorCtx?.visionZero && corridorCtx.visionZero.storefrontPct >= 25
+					? {
+							storefrontPct: corridorCtx.visionZero.storefrontPct,
+							corridors: corridorCtx.visionZero.corridors,
+							priorityIntersections: corridorCtx.visionZero.priorityIntersections,
+							priorSipCount: corridorCtx.visionZero.priorSipCount,
+							latestSipYear: corridorCtx.visionZero.latestSipYear
+						}
+					: null
 		}));
 
 		fetch('/api/ai/cluster-brief', {
@@ -225,168 +260,153 @@
 			: clusterNetBars[clusterNetBars.length - 1] ?? null
 	);
 
-	// Top 5 hardest-hit blocks (prefer meaningful blocks with >= 3 storefronts, sorted by vacancy rate then vacant count)
+	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
+	const closingsByBbl = $derived(liveSignals.closings?.byBbl ?? {});
+	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
+
+	const adjustedBySegId = $derived.by(() => {
+		const map = new Map<string, AdjustedSegmentResult>();
+		const signals = { openingsByBbl, closingsByBbl, liveByBbl };
+		for (const seg of data.shard.segments) {
+			map.set(seg.id, adjustSegmentForCurrentTruth(seg, data.shard.segmentDetails[seg.id], signals));
+		}
+		return map;
+	});
+
+	// Top 5 hardest-hit blocks using our single best current vacancy view
 	const hardestHitBlocks = $derived.by(() => {
-		const withVacancy = data.shard.segments.filter((s) => s.vacant > 0);
+		const eff = (s: (typeof data.shard.segments)[number]) => adjustedBySegId.get(s.id) ?? s;
+		const withVacancy = data.shard.segments.filter((s) => eff(s).vacant > 0);
 		const meaningful = withVacancy.filter((s) => s.total >= 3);
 		const pool = meaningful.length >= 3 ? meaningful : withVacancy;
 		return [...pool]
-			.sort((a, b) => b.rate - a.rate || b.vacant - a.vacant)
+			.sort((a, b) => eff(b).rate - eff(a).rate || eff(b).vacant - eff(a).vacant)
 			.slice(0, 5);
 	});
 
 	const worseningBlocks = $derived.by(() =>
 		[...data.shard.segments]
-			.filter((s) => (s.vacantDelta ?? 0) > 0 || (s.yoyChange ?? 0) > 0.02)
-			.sort((a, b) => (b.vacantDelta ?? 0) - (a.vacantDelta ?? 0) || (b.yoyChange ?? 0) - (a.yoyChange ?? 0))
+			.filter((s) => {
+				const adj = adjustedBySegId.get(s.id);
+				return (s.vacantDelta ?? 0) > 0 || (s.yoyChange ?? 0) > 0.02 || (adj?.closedCount ?? 0) > 0;
+			})
+			.sort((a, b) => {
+				const da = (a.vacantDelta ?? 0) + (adjustedBySegId.get(a.id)?.netVacantDelta ?? 0);
+				const db = (b.vacantDelta ?? 0) + (adjustedBySegId.get(b.id)?.netVacantDelta ?? 0);
+				return db - da || (b.yoyChange ?? 0) - (a.yoyChange ?? 0);
+			})
 			.slice(0, 5)
 	);
 
 	const improvingBlocks = $derived.by(() =>
 		[...data.shard.segments]
-			.filter((s) => (s.vacantDelta ?? 0) < 0 || (s.yoyChange ?? 0) < -0.02)
-			.sort((a, b) => (a.vacantDelta ?? 0) - (b.vacantDelta ?? 0) || (a.yoyChange ?? 0) - (b.yoyChange ?? 0))
+			.filter((s) => {
+				const adj = adjustedBySegId.get(s.id);
+				return (s.vacantDelta ?? 0) < 0 || (s.yoyChange ?? 0) < -0.02 || (adj?.reopenedCount ?? 0) > 0;
+			})
+			.sort((a, b) => {
+				const da = (a.vacantDelta ?? 0) + (adjustedBySegId.get(a.id)?.netVacantDelta ?? 0);
+				const db = (b.vacantDelta ?? 0) + (adjustedBySegId.get(b.id)?.netVacantDelta ?? 0);
+				return da - db || (a.yoyChange ?? 0) - (b.yoyChange ?? 0);
+			})
 			.slice(0, 5)
 	);
 
-	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
-	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
-
 	const clusterLiveSummary = $derived.by(() => {
 		const seenReopened = new Set<string>();
+		const seenClosed = new Set<string>();
+		const seenEvicted = new Set<string>();
 		const seenRedev = new Set<string>();
 		const seenFilings = new Set<string>();
 		const reopenedNames: string[] = [];
 
 		for (const det of Object.values(data.shard.segmentDetails)) {
 			for (const sf of det.storefronts || []) {
-				if (!sf.vacant || !sf.bbl) continue;
+				if (!sf.bbl) continue;
 				const b = sf.bbl.split('.')[0].trim();
 				if (!b) continue;
 				const rec = liveByBbl[b];
-				const sig = openingsByBbl[b];
-				if (rec?.status === 'reopened' || sig?.kind === 'reopened') {
-					if (!seenReopened.has(b)) {
-						seenReopened.add(b);
-						const name = rec?.businessName || sig?.label || '';
-						if (name && reopenedNames.length < 3 && !reopenedNames.includes(name)) {
-							reopenedNames.push(name);
+				if (sf.vacant) {
+					const sig = openingsByBbl[b];
+					if (rec?.status === 'reopened' || isConfirmedOperatingOpening(sig)) {
+						if (!seenReopened.has(b)) {
+							seenReopened.add(b);
+							const name = rec?.businessName || sig?.label || '';
+							if (name && reopenedNames.length < 3 && !reopenedNames.includes(name)) {
+								reopenedNames.push(name);
+							}
 						}
+						continue;
 					}
-					continue;
-				}
-				if (
-					rec?.status === 'demolished' ||
-					rec?.status === 'redevelopment' ||
-					sig?.kind === 'demolished' ||
-					sig?.kind === 'redevelopment'
-				) {
-					seenRedev.add(b);
-					continue;
-				}
-				if (sig) {
-					seenFilings.add(b);
+					if (
+						rec?.status === 'demolished' ||
+						rec?.status === 'redevelopment' ||
+						sig?.kind === 'demolished' ||
+						sig?.kind === 'redevelopment'
+					) {
+						seenRedev.add(b);
+						continue;
+					}
+					if (sig) {
+						seenFilings.add(b);
+					}
+				} else {
+					const csig = closingsByBbl[b];
+					if (rec?.status === 'closed' || csig) {
+						seenClosed.add(b);
+						if (csig?.kind === 'evicted') seenEvicted.add(b);
+					}
 				}
 			}
 		}
 
 		return {
 			reopened: seenReopened.size,
+			closed: seenClosed.size,
+			evicted: seenEvicted.size,
 			redev: seenRedev.size,
 			filings: seenFilings.size,
-			total: seenReopened.size + seenRedev.size + seenFilings.size,
+			total:
+				seenReopened.size + seenClosed.size + seenRedev.size + seenFilings.size,
 			reopenedNames
 		};
 	});
 
-	const filingBySegId = $derived.by(() => {
-		const map = new Map<
-			string,
-			{
-				count: number;
-				reopened: number;
-				redev: number;
-				topLabel: string;
-				topSources: string;
-				topKind: 'reopened' | 'redev' | 'filing';
-			}
-		>();
-		for (const seg of data.shard.segments) {
-			const det = data.shard.segmentDetails[seg.id];
-			if (!det) continue;
-			const seenBbls = new Set<string>();
-			let reopened = 0;
-			let redev = 0;
-			let topLabel = '';
-			let topSources = '';
-			let topKind: 'reopened' | 'redev' | 'filing' = 'filing';
-
-			for (const sf of det.storefronts) {
-				if (!sf.vacant || !sf.bbl) continue;
-				const b = sf.bbl.split('.')[0].trim();
-				if (!b || seenBbls.has(b)) continue;
-				const rec = liveByBbl[b];
-				const sig = openingsByBbl[b];
-				if (rec?.status === 'reopened' || sig?.kind === 'reopened') {
-					seenBbls.add(b);
-					reopened++;
-					if (topKind !== 'reopened') {
-						topKind = 'reopened';
-						topLabel = `Reopened · ${rec?.businessName || sig?.label || 'Active business'}`;
-						topSources = 'LIVE';
-					}
-					continue;
-				}
-				if (
-					rec?.status === 'demolished' ||
-					rec?.status === 'redevelopment' ||
-					sig?.kind === 'demolished' ||
-					sig?.kind === 'redevelopment'
-				) {
-					seenBbls.add(b);
-					redev++;
-					if (topKind === 'filing') {
-						topKind = 'redev';
-						topLabel =
-							rec?.status === 'demolished' || sig?.kind === 'demolished'
-								? 'Demolished · New construction'
-								: 'Redevelopment site';
-						topSources = rec?.source === 'dob_permit' || sig ? 'DOB' : 'LIVE';
-					}
-					continue;
-				}
-				if (!sig) continue;
-				seenBbls.add(b);
-				if (!topLabel) {
-					topLabel = sig.label;
-					topSources = sig.sources.join('+');
-				}
-			}
-			if (seenBbls.size > 0) {
-				map.set(seg.id, {
-					count: seenBbls.size,
-					reopened,
-					redev,
-					topLabel,
-					topSources,
-					topKind
-				});
-			}
-		}
-		return map;
-	});
+	const currentClusterVacant = $derived(
+		Math.max(
+			0,
+			Math.min(
+				cluster.total_storefronts,
+				cluster.vacant_storefronts - clusterLiveSummary.reopened + clusterLiveSummary.closed
+			)
+		)
+	);
+	const currentClusterRate = $derived(
+		cluster.total_storefronts > 0 ? currentClusterVacant / cluster.total_storefronts : cluster.vacancy_rate
+	);
+	const clusterHasLiveAdjustment = $derived(currentClusterVacant !== cluster.vacant_storefronts);
 
 	const filingBlocks = $derived.by(() =>
 		[...data.shard.segments]
-			.filter((s) => filingBySegId.has(s.id))
+			.filter((s) => (adjustedBySegId.get(s.id)?.activityCount ?? 0) > 0)
 			.sort((a, b) => {
-				const fa = filingBySegId.get(a.id);
-				const fb = filingBySegId.get(b.id);
-				const prioA = (fa?.reopened ?? 0) * 10 + (fa?.redev ?? 0) * 5 + (fa?.count ?? 0);
-				const prioB = (fb?.reopened ?? 0) * 10 + (fb?.redev ?? 0) * 5 + (fb?.count ?? 0);
-				return prioB - prioA || b.vacant - a.vacant;
+				const fa = adjustedBySegId.get(a.id);
+				const fb = adjustedBySegId.get(b.id);
+				const prioA =
+					(fa?.evictedCount ?? 0) * 12 +
+					(fa?.reopenedCount ?? 0) * 10 +
+					(fa?.closedCount ?? 0) * 9 +
+					(fa?.redevCount ?? 0) * 5 +
+					(fa?.activityCount ?? 0);
+				const prioB =
+					(fb?.evictedCount ?? 0) * 12 +
+					(fb?.reopenedCount ?? 0) * 10 +
+					(fb?.closedCount ?? 0) * 9 +
+					(fb?.redevCount ?? 0) * 5 +
+					(fb?.activityCount ?? 0);
+				return prioB - prioA || (fb?.vacant ?? b.vacant) - (fa?.vacant ?? a.vacant);
 			})
-			.slice(0, 8)
+			.slice(0, 10)
 	);
 
 	const visibleBlocks = $derived(
@@ -435,7 +455,7 @@
 	<TopBar
 		{cityRate}
 		clustersData={data.clustersData}
-		cluster={{ id: cluster.id, name: cluster.name, rate: cluster.vacancy_rate }}
+		cluster={{ id: cluster.id, name: cluster.name, rate: currentClusterRate }}
 	/>
 
 	<main class="split">
@@ -443,7 +463,10 @@
 			<ClusterGridSvg
 				shard={data.shard}
 				clustersData={data.clustersData}
-				{filingBySegId}
+				{adjustedBySegId}
+				safetyCorridorBySegId={corridorCtx?.visionZero?.segmentCorridor ?? {}}
+				safetyCornerBySegId={corridorCtx?.visionZero?.segmentCorner ?? {}}
+				highlightSafety={hoveringSafety}
 				{highlightedStreetSlug}
 				{highlightedSegId}
 				{highlightedNeighborId}
@@ -454,7 +477,7 @@
 		</section>
 
 		<aside class="info-pane">
-			<!-- 1. Cluster Summary -->
+			<!-- 1. Compact Cluster Story Brief -->
 			<div class="cluster-head surface">
 				<div class="ch-top">
 					<span class="kicker">{cluster.borough} · Cluster · DOF {dofYear}</span>
@@ -467,25 +490,18 @@
 				</div>
 				<h1>{cluster.name}</h1>
 
-				{#if cluster.borders?.summary}
-					<div class="head-borders">
-						{#if cluster.borders.n}<span><em>N</em> {cluster.borders.n}</span>{/if}
-						{#if cluster.borders.s}<span><em>S</em> {cluster.borders.s}</span>{/if}
-						{#if cluster.borders.w}<span><em>W</em> {cluster.borders.w}</span>{/if}
-						{#if cluster.borders.e}<span><em>E</em> {cluster.borders.e}</span>{/if}
-					</div>
-				{/if}
-
 				<div class="stat-row">
 					<div
 						class="stat-cell"
-						title="Deduplicated NYC DOF {dofYear} storefront filings (citywide DOF avg: {pct(cityRate, 1)})"
+						title={clusterHasLiveAdjustment
+							? `Current view incorporating ${clusterLiveSummary.reopened} reopened & ${clusterLiveSummary.closed} closed since DOF ${dofYear} (DOF ${dofYear} baseline: ${pct(cluster.vacancy_rate, 1)}, ${cluster.vacant_storefronts}/${cluster.total_storefronts} empty; citywide DOF avg: ${pct(cityRate, 1)})`
+							: `Deduplicated NYC DOF ${dofYear} storefront filings (citywide DOF avg: ${pct(cityRate, 1)})`}
 					>
-						<b class="big {rateTone(cluster.vacancy_rate)}">{pct(cluster.vacancy_rate, 1)}</b>
-						<span>DOF Vacancy ({ptsDiff(cluster.vacancy_rate, cityRate)})</span>
+						<b class="big {rateTone(currentClusterRate)}">{pct(currentClusterRate, 1)}</b>
+						<span>Vacancy ({ptsDiff(currentClusterRate, cityRate)})</span>
 					</div>
 					<div class="stat-cell">
-						<b class="big">{numFmt(cluster.vacant_storefronts)}</b>
+						<b class="big">{numFmt(currentClusterVacant)}</b>
 						<span>of {numFmt(cluster.total_storefronts)} empty</span>
 					</div>
 					<div class="stat-cell">
@@ -494,133 +510,87 @@
 					</div>
 				</div>
 
-				{#if corridorCtx?.bid || corridorCtx?.subway}
-					<div class="corridor-ctx">
-						{#if corridorCtx.bid}
-							<div class="ctx-row">
-								<span class="ctx-tag">BID</span>
-								{#if corridorCtx.bid.url}
-									<a
-										href={corridorCtx.bid.url}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="ctx-link"
-										title="NYC Business Improvement District (founded {corridorCtx.bid.yearFounded ?? '—'}, covers {corridorCtx.bid.coveragePct}% of cluster storefronts)"
-									>
-										{corridorCtx.bid.name} ↗
-									</a>
-								{:else}
-									<span class="ctx-val">{corridorCtx.bid.name}</span>
-								{/if}
-							</div>
-						{/if}
-						{#if corridorCtx.subway}
-							{@const sub = corridorCtx.subway}
-							<div
-								class="ctx-row"
-								title="Nearest MTA subway complex ({sub.distanceM}m from cluster center). Trailing 12-month ridership ({mtaWindowLabel}) vs. 2019 pre-COVID baseline."
-							>
-								<span class="ctx-tag">MTA</span>
-								<span class="ctx-val">
-									<strong>{sub.station}</strong>
-									<span class="ctx-meta">
-										{formatRiders(sub.annualRiders)}/yr
-										{#if sub.recoveryPct !== null}
-											· <em class:good={sub.recoveryPct >= 85} class:low={sub.recoveryPct < 70}>{sub.recoveryPct}% of 2019</em>
-										{/if}
-										{#if sub.yoyPct !== null}
-											· {sub.yoyPct >= 0 ? '+' : ''}{sub.yoyPct}% YoY
-										{/if}
-									</span>
-								</span>
-							</div>
-						{/if}
-					</div>
-				{/if}
-
-				{#if clusterLiveSummary.total > 0}
-					<button
-						type="button"
-						class="live-activity-bar"
-						onclick={showLiveActivity}
-						aria-controls="block-watchlist"
-						title="Jump to blocks with post-{dofYear} reopenings, demolitions, or opening filings"
-					>
-						<span class="lab-kicker">Since DOF {dofYear}</span>
-						<span class="lab-pills">
-							{#if clusterLiveSummary.reopened > 0}
-								<span class="lab-pill reopened">
-									{clusterLiveSummary.reopened} reopened
-								</span>
-							{/if}
-							{#if clusterLiveSummary.redev > 0}
-								<span class="lab-pill redev">
-									{clusterLiveSummary.redev} demo / redev
-								</span>
-							{/if}
-							{#if clusterLiveSummary.filings > 0}
-								<span class="lab-pill filing">
-									{clusterLiveSummary.filings} {clusterLiveSummary.filings === 1 ? 'filing' : 'filings'}
-								</span>
-							{/if}
-						</span>
-						<span class="lab-go">View →</span>
-					</button>
-				{/if}
-
-				{#if clusterNetBars.length >= 2 && activeClusterNetBar}
-					<div
-						class="net-strip"
-						role="region"
-						aria-label="Annual empty storefront change 2022 to 2025"
-						onmouseleave={() => (hoveredClusterYr = null)}
-					>
-						<div class="net-copy">
-							<span class="trend-kicker">Yearly Empty Swing · DOF</span>
-							<strong
-								class="net-val"
-								class:better={activeClusterNetBar.net > 0}
-								class:worse={activeClusterNetBar.net < 0}
-							>
-								{#if activeClusterNetBar.net > 0}
-									{activeClusterNetBar.net} fewer empty
-								{:else if activeClusterNetBar.net < 0}
-									+{Math.abs(activeClusterNetBar.net)} more empty
-								{:else}
-									Unchanged
-								{/if}
-							</strong>
-							<span class="net-sub">
-								'{String(activeClusterNetBar.prevYear).slice(-2)}→'{String(activeClusterNetBar.year).slice(-2)} · {activeClusterNetBar.vacant}/{activeClusterNetBar.total} empty
-							</span>
-						</div>
-						<div class="net-bars">
-							{#each clusterNetBars as b (b.year)}
-								{@const pctH = Math.max(12, Math.round((Math.abs(b.net) / clusterNetMaxAbs) * 100))}
-								{@const isHot = activeClusterNetBar.year === b.year}
-								<button
-									type="button"
-									class="nb-col"
-									class:hot={isHot}
-									onmouseenter={() => (hoveredClusterYr = b.year)}
-									onfocus={() => (hoveredClusterYr = b.year)}
-									title="{b.prevYear}→{b.year}: {b.net > 0 ? `${b.net} fewer empty` : b.net < 0 ? `+${Math.abs(b.net)} more empty` : 'No change'} ({b.vacant}/{b.total} empty)"
+				{#if corridorCtx?.bid || corridorCtx?.subway || (corridorCtx?.visionZero && (corridorCtx.visionZero.storefrontPct >= 15 || corridorCtx.visionZero.onCorridorCount >= 10)) || clusterLiveSummary.total > 0}
+					<div class="ctx-chips" aria-label="Corridor context and recent activity">
+						{#if corridorCtx?.bid}
+							{#if corridorCtx.bid.url}
+								<a
+									href={corridorCtx.bid.url}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="ctx-chip"
+									title="NYC Business Improvement District: {corridorCtx.bid.name} (founded {corridorCtx.bid.yearFounded ?? '—'}, covers {corridorCtx.bid.coveragePct}% of cluster storefronts)"
 								>
-									<span class="nb-half pos">
-										{#if b.net > 0}
-											<i class="nb-bar pos" style="height:{pctH}%"></i>
-										{/if}
-									</span>
-									<span class="nb-axis"></span>
-									<span class="nb-half neg">
-										{#if b.net < 0}
-											<i class="nb-bar neg" style="height:{pctH}%"></i>
-										{/if}
-									</span>
-									<span class="nb-yr">'{String(b.year).slice(-2)}</span>
-								</button>
-							{/each}
-						</div>
+									<em>BID</em>
+									<span>{shortStreet(corridorCtx.bid.name)} ↗</span>
+								</a>
+							{:else}
+								<span
+									class="ctx-chip"
+									title="NYC Business Improvement District: {corridorCtx.bid.name}"
+								>
+									<em>BID</em>
+									<span>{shortStreet(corridorCtx.bid.name)}</span>
+								</span>
+							{/if}
+						{/if}
+
+						{#if corridorCtx?.subway}
+							{@const sub = corridorCtx.subway}
+							<span
+								class="ctx-chip"
+								title="Nearest MTA subway: {sub.station} ({sub.distanceM}m away) · {formatRiders(sub.annualRiders)}/yr ({mtaWindowLabel}){sub.recoveryPct !== null ? ` · ${sub.recoveryPct}% of 2019` : ''}{sub.yoyPct !== null ? ` · ${sub.yoyPct >= 0 ? '+' : ''}${sub.yoyPct}% YoY` : ''}"
+							>
+								<em>MTA</em>
+								<span>
+									{#if sub.recoveryPct !== null}
+										<b class:good={sub.recoveryPct >= 85} class:low={sub.recoveryPct < 70}>{sub.recoveryPct}%</b> of '19
+									{:else}
+										{formatRiders(sub.annualRiders)}/yr
+									{/if}
+								</span>
+							</span>
+						{/if}
+
+						{#if corridorCtx?.visionZero && (corridorCtx.visionZero.storefrontPct >= 15 || corridorCtx.visionZero.onCorridorCount >= 10)}
+							{@const vz = corridorCtx.visionZero}
+							<a
+								href="/trends#safety-corridors"
+								class="ctx-chip vz"
+								onmouseenter={() => (hoveringSafety = true)}
+								onmouseleave={() => (hoveringSafety = false)}
+								title="NYC DOT 2029 Vision Zero Priority Corridors: {vz.storefrontPct}% of storefronts ({vz.corridors.slice(0, 3).map(shortStreet).join(', ')}){vz.priorityIntersections > 0 ? ` · ${vz.priorityIntersections} priority intersections` : ''}. Hover to spotlight on blueprint."
+							>
+								<em>DOT</em>
+								<span>2029 Safety · {vz.storefrontPct}%</span>
+							</a>
+						{/if}
+
+						{#if clusterLiveSummary.total > 0}
+							{@const liveParts = [
+								clusterLiveSummary.reopened > 0 ? `${clusterLiveSummary.reopened} reopened` : '',
+								clusterLiveSummary.closed > 0 ? `${clusterLiveSummary.closed} closed` : '',
+								clusterLiveSummary.redev > 0 ? `${clusterLiveSummary.redev} redev` : '',
+								clusterLiveSummary.filings > 0 && clusterLiveSummary.reopened === 0 && clusterLiveSummary.closed === 0
+									? `${clusterLiveSummary.filings} ${clusterLiveSummary.filings === 1 ? 'filing' : 'filings'}`
+									: ''
+							].filter(Boolean)}
+							<button
+								type="button"
+								class="ctx-chip live"
+								class:has-closing={clusterLiveSummary.closed > 0 && clusterLiveSummary.reopened === 0}
+								onclick={showLiveActivity}
+								aria-controls="block-watchlist"
+								title="Jump to blocks with post-{dofYear} reopenings, closings/evictions, demolitions, or opening filings"
+							>
+								<i
+									class="live-chip-dot"
+									class:is-closing={clusterLiveSummary.closed > 0 && clusterLiveSummary.reopened === 0}
+									aria-hidden="true"
+								></i>
+								<span>{liveParts.join(' · ')} →</span>
+							</button>
+						{/if}
 					</div>
 				{/if}
 
@@ -655,148 +625,247 @@
 				{/if}
 			</div>
 
-			<!-- 2. Why These Streets Are Grouped -->
-			<ClusterCohesion
-				shard={data.shard}
-				{cityRate}
-				{highlightedStreetSlug}
-				{highlightedNeighborId}
-				onHoverStreet={(slug) => (highlightedStreetSlug = slug)}
-				onHoverNeighbor={(nid) => (highlightedNeighborId = nid)}
-			/>
+			<!-- 2. Unified Lower Workspace: Clickable Blocks (default, above the fold) | Trends & Grouping -->
+			<section id="block-watchlist" class="workspace-card surface" bind:this={blockWatchlist}>
+				<div class="ws-tabs" role="tablist" aria-label="Cluster sidebar view">
+					<button
+						type="button"
+						role="tab"
+						aria-selected={sidebarTab === 'blocks'}
+						class="ws-tab"
+						class:active={sidebarTab === 'blocks'}
+						onclick={() => (sidebarTab = 'blocks')}
+					>
+						Blocks <span class="ws-cnt">{cluster.segment_count}</span>
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={sidebarTab === 'analytics'}
+						class="ws-tab"
+						class:active={sidebarTab === 'analytics'}
+						onclick={() => (sidebarTab = 'analytics')}
+					>
+						Trends &amp; Grouping
+					</button>
+				</div>
 
-			<!-- 3. Block Watchlist: Hardest-Hit / Worsening / Improving -->
-			{#if hardestHitBlocks.length > 0}
-				<section id="block-watchlist" class="hot-blocks surface" bind:this={blockWatchlist}>
-					<div class="hb-head">
-						<span class="kicker">Blocks</span>
-						<div class="hb-tabs" role="tablist" aria-label="Filter notable blocks">
-							<button
-								type="button"
-								role="tab"
-								aria-selected={blockListTab === 'hot'}
-								class:active={blockListTab === 'hot'}
-								onclick={() => (blockListTab = 'hot')}
-							>
-								Empty
-							</button>
-							<button
-								type="button"
-								role="tab"
-								aria-selected={blockListTab === 'worsening'}
-								class:active={blockListTab === 'worsening'}
-								onclick={() => (blockListTab = 'worsening')}
-							>
-								Worsening
-							</button>
-							<button
-								type="button"
-								role="tab"
-								aria-selected={blockListTab === 'improving'}
-								class:active={blockListTab === 'improving'}
-								onclick={() => (blockListTab = 'improving')}
-							>
-								Improving
-							</button>
-							{#if filingBlocks.length > 0}
+				{#if sidebarTab === 'blocks'}
+					{#if hardestHitBlocks.length > 0}
+						<div class="ws-body">
+							<div class="hb-tabs" role="tablist" aria-label="Filter notable blocks">
 								<button
 									type="button"
 									role="tab"
-									bind:this={activityTab}
-									aria-selected={blockListTab === 'filings'}
-									class:active={blockListTab === 'filings'}
-									onclick={() => (blockListTab = 'filings')}
-									title="Blocks with DOF-vacant buildings that have reopened, been demolished, or filed post-{dofYear} permits/licenses"
+									aria-selected={blockListTab === 'hot'}
+									class:active={blockListTab === 'hot'}
+									onclick={() => (blockListTab = 'hot')}
 								>
-									Activity <span class="tab-cnt">{filingBlocks.length}</span>
+									Empty
 								</button>
+								<button
+									type="button"
+									role="tab"
+									aria-selected={blockListTab === 'worsening'}
+									class:active={blockListTab === 'worsening'}
+									onclick={() => (blockListTab = 'worsening')}
+								>
+									Worsening
+								</button>
+								<button
+									type="button"
+									role="tab"
+									aria-selected={blockListTab === 'improving'}
+									class:active={blockListTab === 'improving'}
+									onclick={() => (blockListTab = 'improving')}
+								>
+									Improving
+								</button>
+								{#if filingBlocks.length > 0}
+									<button
+										type="button"
+										role="tab"
+										bind:this={activityTab}
+										aria-selected={blockListTab === 'filings'}
+										class:active={blockListTab === 'filings'}
+										onclick={() => (blockListTab = 'filings')}
+										title="Blocks with DOF-vacant buildings that have reopened, been demolished, or filed post-{dofYear} permits/licenses"
+									>
+										Activity <span class="tab-cnt">{filingBlocks.length}</span>
+									</button>
+								{/if}
+							</div>
+
+							{#if visibleBlocks.length > 0}
+								<div class="hb-list">
+									{#each visibleBlocks as s (s.id)}
+										{@const adj = adjustedBySegId.get(s.id)}
+										{@const effRate = adj?.rate ?? s.rate}
+										{@const effVacant = adj?.vacant ?? s.vacant}
+										{@const isClosingTop = adj?.topKind === 'evicted' || adj?.topKind === 'closed'}
+										<a
+											href="/cluster/{cluster.id}/block/{s.id}"
+											class="hb-row"
+											class:active={highlightedSegId === s.id}
+											onmouseenter={() => {
+												highlightedStreetSlug = s.streetSlug;
+												highlightedSegId = s.id;
+												warmBlock(cluster.id, s.id);
+											}}
+											onmouseleave={() => {
+												highlightedStreetSlug = null;
+												highlightedSegId = null;
+											}}
+										>
+											<span
+												class="hb-dot"
+												style="background:{blockListTab === 'filings'
+													? isClosingTop
+														? '#c4281c'
+														: adj?.topKind === 'redev'
+															? '#475569'
+															: '#0e7c4f'
+													: blockListTab === 'improving'
+														? '#0e6e48'
+														: blockListTab === 'worsening'
+															? '#c4281c'
+															: segColor(effRate)}"
+											></span>
+											<div class="hb-copy">
+												<strong>{s.streetName}</strong>
+												<span>
+													{#if blockListTab === 'filings' && adj?.topLabel}
+														{s.between} · {adj.topLabel}
+													{:else}
+														{s.between}
+													{/if}
+												</span>
+											</div>
+											<div class="hb-stat">
+												{#if blockListTab === 'filings' && adj}
+													<b
+														class="filing-stat"
+														class:is-closing={isClosingTop}
+														class:is-redev={adj.topKind === 'redev'}
+													>
+														{#if adj.evictedCount > 0}
+															{adj.evictedCount} evicted
+														{:else if adj.closedCount > 0 && adj.reopenedCount === 0}
+															{adj.closedCount} closed
+														{:else if adj.reopenedCount > 0}
+															{adj.reopenedCount} reopened
+														{:else if adj.redevCount > 0}
+															{adj.redevCount} demo/redev
+														{:else}
+															{adj.filingCount} {adj.filingCount === 1 ? 'filing' : 'filings'}
+														{/if}
+													</b>
+													<small>{adj.topSources}</small>
+												{:else if blockListTab === 'hot'}
+													<b>{pct(effRate, 0)}</b>
+													<small>
+														{effVacant}/{s.total}
+														{#if adj && adj.netVacantDelta !== 0}
+															<em class={adj.netVacantDelta > 0 ? 'worse' : 'better'}>
+																({signedNum(adj.netVacantDelta)} '26)
+															</em>
+														{:else if s.vacantDelta && s.vacantDelta !== 0}
+															<em class={s.vacantDelta > 0 ? 'worse' : 'better'}>
+																({signedNum(s.vacantDelta)})
+															</em>
+														{/if}
+													</small>
+												{:else}
+													{@const netCombo = (s.vacantDelta ?? 0) + (adj?.netVacantDelta ?? 0)}
+													<b class={blockListTab === 'worsening' ? 'worse' : 'better'}>
+														{netCombo !== 0
+															? `${signedNum(netCombo)} empty`
+															: deltaPts(s.yoyChange, 0)}
+													</b>
+													<small>now {effVacant}/{s.total} ({pct(effRate, 0)})</small>
+												{/if}
+											</div>
+										</a>
+									{/each}
+								</div>
+							{:else}
+								<p class="hb-empty">
+									No blocks in this cluster {blockListTab === 'worsening' ? 'worsened' : 'improved'} meaningfully between {dofYear - 1} and {dofYear}.
+								</p>
 							{/if}
 						</div>
-					</div>
-					{#if visibleBlocks.length > 0}
-						<div class="hb-list">
-							{#each visibleBlocks as s (s.id)}
-								{@const fInfo = filingBySegId.get(s.id)}
-								<a
-									href="/cluster/{cluster.id}/block/{s.id}"
-									class="hb-row"
-									class:active={highlightedSegId === s.id}
-									onmouseenter={() => {
-										highlightedStreetSlug = s.streetSlug;
-										highlightedSegId = s.id;
-										warmBlock(cluster.id, s.id);
-									}}
-									onmouseleave={() => {
-										highlightedStreetSlug = null;
-										highlightedSegId = null;
-									}}
-								>
-									<span
-										class="hb-dot"
-										style="background:{blockListTab === 'filings'
-											? fInfo?.topKind === 'redev'
-												? '#475569'
-												: '#0e7c4f'
-											: blockListTab === 'improving'
-												? '#0e6e48'
-												: blockListTab === 'worsening'
-													? '#c4281c'
-													: segColor(s.rate)}"
-									></span>
-									<div class="hb-copy">
-										<strong>{s.streetName}</strong>
-										<span>
-											{#if blockListTab === 'filings' && fInfo}
-												{s.between} · {fInfo.topLabel}
-											{:else}
-												{s.between}
-											{/if}
-										</span>
-									</div>
-									<div class="hb-stat">
-										{#if blockListTab === 'filings' && fInfo}
-											<b
-												class="filing-stat"
-												class:is-redev={fInfo.topKind === 'redev'}
-											>
-												{#if fInfo.reopened > 0}
-													{fInfo.reopened} reopened
-												{:else if fInfo.redev > 0}
-													{fInfo.redev} demo/redev
-												{:else}
-													{fInfo.count} {fInfo.count === 1 ? 'filing' : 'filings'}
-												{/if}
-											</b>
-											<small>{fInfo.topSources}</small>
-										{:else if blockListTab === 'hot'}
-											<b>{pct(s.rate, 0)}</b>
-											<small>
-												{s.vacant}/{s.total}
-												{#if s.vacantDelta && s.vacantDelta !== 0}
-													<em class={s.vacantDelta > 0 ? 'worse' : 'better'}>
-														({signedNum(s.vacantDelta)})
-													</em>
-												{/if}
-											</small>
-										{:else}
-											<b class={blockListTab === 'worsening' ? 'worse' : 'better'}>
-												{s.vacantDelta !== null && s.vacantDelta !== undefined && s.vacantDelta !== 0
-													? `${signedNum(s.vacantDelta)} empty`
-													: deltaPts(s.yoyChange, 0)}
-											</b>
-											<small>now {s.vacant}/{s.total} ({pct(s.rate, 0)})</small>
-										{/if}
-									</div>
-								</a>
-							{/each}
-						</div>
-					{:else}
-						<p class="hb-empty">
-							No blocks in this cluster {blockListTab === 'worsening' ? 'worsened' : 'improved'} meaningfully between {dofYear - 1} and {dofYear}.
-						</p>
 					{/if}
-				</section>
-			{/if}
+				{:else}
+					<div class="ws-body ws-analytics">
+						{#if clusterNetBars.length >= 2 && activeClusterNetBar}
+							<div
+								class="net-strip in-analytics"
+								role="region"
+								aria-label="Annual empty storefront change 2022 to 2025"
+								onmouseleave={() => (hoveredClusterYr = null)}
+							>
+								<div class="net-copy">
+									<span class="trend-kicker">Yearly Empty Swing · DOF</span>
+									<strong
+										class="net-val"
+										class:better={activeClusterNetBar.net > 0}
+										class:worse={activeClusterNetBar.net < 0}
+									>
+										{#if activeClusterNetBar.net > 0}
+											{activeClusterNetBar.net} fewer empty
+										{:else if activeClusterNetBar.net < 0}
+											+{Math.abs(activeClusterNetBar.net)} more empty
+										{:else}
+											Unchanged
+										{/if}
+									</strong>
+									<span class="net-sub">
+										'{String(activeClusterNetBar.prevYear).slice(-2)}→'{String(activeClusterNetBar.year).slice(-2)} · {activeClusterNetBar.vacant}/{activeClusterNetBar.total} empty
+									</span>
+								</div>
+								<div class="net-bars">
+									{#each clusterNetBars as b (b.year)}
+										{@const pctH = Math.max(12, Math.round((Math.abs(b.net) / clusterNetMaxAbs) * 100))}
+										{@const isHot = activeClusterNetBar.year === b.year}
+										<button
+											type="button"
+											class="nb-col"
+											class:hot={isHot}
+											onmouseenter={() => (hoveredClusterYr = b.year)}
+											onfocus={() => (hoveredClusterYr = b.year)}
+											title="{b.prevYear}→{b.year}: {b.net > 0 ? `${b.net} fewer empty` : b.net < 0 ? `+${Math.abs(b.net)} more empty` : 'No change'} ({b.vacant}/{b.total} empty)"
+										>
+											<span class="nb-half pos">
+												{#if b.net > 0}
+													<i class="nb-bar pos" style="height:{pctH}%"></i>
+												{/if}
+											</span>
+											<span class="nb-axis"></span>
+											<span class="nb-half neg">
+												{#if b.net < 0}
+													<i class="nb-bar neg" style="height:{pctH}%"></i>
+												{/if}
+											</span>
+											<span class="nb-yr">'{String(b.year).slice(-2)}</span>
+										</button>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						<div class="cohesion-embed">
+							<ClusterCohesion
+								shard={data.shard}
+								{cityRate}
+								{highlightedStreetSlug}
+								{highlightedNeighborId}
+								onHoverStreet={(slug) => (highlightedStreetSlug = slug)}
+								onHoverNeighbor={(nid) => (highlightedNeighborId = nid)}
+							/>
+						</div>
+					</div>
+				{/if}
+			</section>
 		</aside>
 	</main>
 </div>
@@ -836,79 +905,196 @@
 		padding: 14px 16px;
 	}
 
-	.corridor-ctx {
+	.ctx-chips {
 		margin-top: 10px;
-		padding-top: 10px;
+		padding-top: 9px;
 		border-top: 1px dashed var(--rule);
 		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		font-size: 11.5px;
-		line-height: 1.35;
+		flex-wrap: wrap;
+		gap: 5px;
 	}
 
-	.ctx-row {
-		display: flex;
-		align-items: baseline;
-		gap: 7px;
-		min-width: 0;
-	}
-
-	.ctx-tag {
-		flex-shrink: 0;
+	.ctx-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 3px 7px;
+		border-radius: 5px;
+		border: 1px solid var(--line);
+		background: var(--page);
+		color: var(--ink);
 		font-family: var(--font-mono);
-		font-size: 9.5px;
+		font-size: 10px;
+		font-weight: 500;
+		line-height: 1.3;
+		text-decoration: none;
+		max-width: 100%;
+		cursor: default;
+		transition: border-color 0.12s ease, background 0.12s ease;
+	}
+
+	a.ctx-chip,
+	button.ctx-chip {
+		cursor: pointer;
+	}
+
+	a.ctx-chip:hover,
+	button.ctx-chip:hover {
+		border-color: var(--ink);
+		background: var(--panel);
+	}
+
+	.ctx-chip em {
+		font-style: normal;
+		font-size: 9px;
 		font-weight: 700;
 		letter-spacing: 0.05em;
-		padding: 1px 5px;
-		border-radius: 3px;
-		background: var(--page);
-		border: 1px solid var(--line);
 		color: var(--ink-muted);
 	}
 
-	.ctx-link {
-		color: var(--ink);
-		font-weight: 600;
-		text-decoration: none;
+	.ctx-chip span {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
-	.ctx-link:hover {
-		text-decoration: underline;
+	.ctx-chip b {
+		font-weight: 700;
 	}
 
-	.ctx-val {
-		color: var(--ink);
-		min-width: 0;
-	}
-
-	.ctx-val strong {
-		font-weight: 600;
-	}
-
-	.ctx-meta {
-		display: block;
-		font-family: var(--font-mono);
-		font-size: 10.5px;
-		color: var(--ink-muted);
-		margin-top: 1px;
-	}
-
-	.ctx-meta em {
-		font-style: normal;
-		font-weight: 600;
-		color: var(--ink);
-	}
-
-	.ctx-meta em.good {
+	.ctx-chip b.good {
 		color: var(--green);
 	}
 
-	.ctx-meta em.low {
+	.ctx-chip b.low {
 		color: var(--red);
+	}
+
+	.ctx-chip.vz {
+		background: #fffbeb;
+		border-color: rgba(217, 119, 6, 0.36);
+		color: #92400e;
+	}
+
+	.ctx-chip.vz em {
+		color: #b45309;
+	}
+
+	.ctx-chip.vz:hover {
+		background: #fef3c7;
+		border-color: #d97706;
+	}
+
+	.ctx-chip.live {
+		background: #f0faf5;
+		border-color: rgba(14, 124, 79, 0.3);
+		color: #0e6e48;
+		font-weight: 600;
+	}
+
+	.ctx-chip.live:hover {
+		background: #e2f6ec;
+		border-color: #0e7c4f;
+	}
+
+	.ctx-chip.live.has-closing {
+		background: #fef2f2;
+		border-color: rgba(180, 35, 24, 0.3);
+		color: #b42318;
+	}
+
+	.ctx-chip.live.has-closing:hover {
+		background: #fee2e2;
+		border-color: #b42318;
+	}
+
+	.live-chip-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #12a162;
+		flex: none;
+	}
+
+	.live-chip-dot.is-closing {
+		background: #c4281c;
+	}
+
+	.workspace-card {
+		scroll-margin-top: 12px;
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.ws-tabs {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		border-bottom: 1px solid var(--rule);
+		background: var(--page);
+	}
+
+	.ws-tab {
+		border: 0;
+		border-bottom: 2px solid transparent;
+		background: transparent;
+		padding: 9px 10px;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		letter-spacing: 0.03em;
+		color: var(--muted);
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 5px;
+		transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+	}
+
+	.ws-tab:hover {
+		color: var(--ink);
+	}
+
+	.ws-tab.active {
+		color: var(--ink);
+		background: var(--panel);
+		border-bottom-color: var(--ink);
+	}
+
+	.ws-cnt {
+		font-size: 9.5px;
+		font-weight: 600;
+		color: var(--muted);
+		background: var(--quiet);
+		padding: 0 5px;
+		border-radius: 999px;
+	}
+
+	.ws-body {
+		padding: 11px 14px 13px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.ws-analytics {
+		gap: 10px;
+	}
+
+	.net-strip.in-analytics {
+		margin-top: 0;
+		padding-top: 0;
+		border-top: 0;
+		padding-bottom: 10px;
+		border-bottom: 1px dashed var(--rule);
+	}
+
+	.cohesion-embed :global(.cohesion) {
+		border: 0;
+		box-shadow: none;
+		padding: 0;
+		background: transparent;
 	}
 
 	.ch-top {
@@ -922,32 +1108,6 @@
 		font-size: 16.5px;
 		margin: 3px 0 8px;
 		line-height: 1.25;
-	}
-
-	.head-borders {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 3px 10px;
-		padding-bottom: 10px;
-		margin-bottom: 10px;
-		border-bottom: 1px solid var(--rule);
-		font-size: 11.5px;
-		color: var(--ink-soft);
-	}
-
-	.head-borders span {
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	.head-borders em {
-		font-style: normal;
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		font-weight: 600;
-		color: var(--muted);
-		margin-right: 4px;
 	}
 
 	.stat-row {
@@ -1218,6 +1378,10 @@
 
 	.hb-stat b.filing-stat {
 		color: #0e7a4d;
+	}
+
+	.hb-stat b.filing-stat.is-closing {
+		color: #c4281c;
 	}
 
 	.hb-stat b.filing-stat.is-redev {

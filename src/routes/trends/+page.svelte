@@ -1,16 +1,69 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import type { PageData } from './$types';
 	import type { ClusterProps } from '$lib/types';
+	import type { LivePulseResponse } from '$lib/server/pulseIndex';
 	import { pct, numFmt, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
 
+	let livePulse = $state<LivePulseResponse | null>(null);
+
+	onMount(() => {
+		fetch('/api/live-pulse')
+			.then((r) => (r.ok ? (r.json() as Promise<LivePulseResponse>) : null))
+			.then((p) => {
+				if (p) livePulse = p;
+			})
+			.catch(() => {});
+	});
+
+	const turnoverByBorough = $derived.by(() => {
+		if (!livePulse) return [];
+		const boroByCid = new Map<string, string>();
+		for (const f of data.clustersData.clusters.features) {
+			boroByCid.set(f.properties.id, f.properties.borough);
+		}
+		const map = new Map<string, { borough: string; reopened: number; closed: number; filings: number }>();
+		for (const b of ['Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'Staten Island']) {
+			map.set(b, { borough: b, reopened: 0, closed: 0, filings: 0 });
+		}
+		for (const [cid, s] of Object.entries(livePulse.byCluster)) {
+			const boro = boroByCid.get(cid);
+			const row = boro ? map.get(boro) : null;
+			if (!row) continue;
+			row.reopened += s.reopened;
+			row.closed += s.closed;
+			row.filings += s.filings;
+		}
+		return [...map.values()].map((r) => ({ ...r, net: r.reopened - r.closed }));
+	});
+	const maxTurnoverSide = $derived(
+		Math.max(10, ...turnoverByBorough.flatMap((r) => [r.reopened, r.closed]))
+	);
+
 	const comp = $derived(data.comptroller);
 	const corridorCtx = $derived(data.corridorContext);
 	const bidSummary = $derived(corridorCtx?.bidSummary ?? null);
 	const transitTiers = $derived(corridorCtx?.transitRecoveryTiers ?? []);
+	const vzSummary = $derived(corridorCtx?.visionZeroSummary ?? null);
 	const maxTransitRate = $derived(Math.max(0.15, ...transitTiers.map((t) => t.rate)));
+	const maxVzBoroShare = $derived(
+		Math.max(50, ...(vzSummary?.boroughs.map((b) => b.sharePct) ?? [50]))
+	);
+
+	function shortStreet(s: string): string {
+		return s
+			.replace(/\bFranklin D\.?\s*Roosevelt Drive\b/gi, 'FDR Dr')
+			.replace(/\bBoulevard\b/g, 'Blvd')
+			.replace(/\bAvenue\b/g, 'Ave')
+			.replace(/\bStreet\b/g, 'St')
+			.replace(/\bParkway\b/g, 'Pkwy')
+			.replace(/\bExpressway\b/g, 'Expy')
+			.replace(/\bDrive\b/g, 'Dr')
+			.replace(/\bRoad\b/g, 'Rd');
+	}
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
 	const dofHistory = $derived(data.clustersData.meta.dofHistory ?? []);
 	const latestDofYear = $derived(
@@ -409,6 +462,16 @@
 			<a href="/" class="back-map-btn">← Explore Map</a>
 		</header>
 
+		<nav class="trends-jump" aria-label="Jump to Trends questions">
+			<a href="#citywide-charts">Borough Trends</a>
+			<a href="#biggest-movers">Biggest Movers</a>
+			<a href="#business-types">Business Types</a>
+			<a href="#corridor-forces">Do BIDs Help?</a>
+			<a href="#subway-recovery">Subway Foot Traffic</a>
+			<a href="#safety-corridors">2029 Dangerous Streets</a>
+			<a href="#live-turnover">2026 Live Turnover</a>
+		</nav>
+
 		{#if latest}
 			<!-- 1. Swiss 5-Metric Scorecard Strip (exact Comptroller Q3 2026 figures) -->
 			<section class="scorecard surface" aria-label="Citywide headline metrics">
@@ -465,7 +528,7 @@
 			</section>
 
 			<!-- 2. Trajectory Charts: 13-Quarter Vacancy Rate + Net Openings/Closings Flow -->
-			<section class="charts-grid">
+			<section id="citywide-charts" class="charts-grid">
 				<!-- Left: Multi-Quarter Vacancy Rate by Borough -->
 				<article class="chart-card surface">
 					<div class="chart-head">
@@ -918,7 +981,7 @@
 		{/if}
 
 		<!-- 3. Biggest Cluster Movers: Improving vs Worsening (cross-filtered by selected borough!) -->
-		<section class="movers-section surface">
+		<section id="biggest-movers" class="movers-section surface">
 			<div class="section-head">
 				<div>
 					<span class="kicker">
@@ -1008,7 +1071,7 @@
 
 		<!-- 4. Vacancy by Business Category -->
 		{#if subcategories.length > 0}
-			<section class="cats-section surface">
+			<section id="business-types" class="cats-section surface">
 				<div class="section-head">
 					<div>
 						<span class="kicker">Comptroller Category Census · 200+ Storefronts</span>
@@ -1048,15 +1111,19 @@
 
 		<!-- 5. Corridor Context: Business Improvement Districts & Subway Foot Traffic -->
 		{#if bidSummary || transitTiers.length > 0}
-			<section class="corridor-grid">
+			<section id="corridor-forces" class="corridor-grid">
 				{#if bidSummary}
 					<article class="chart-card surface">
 						<div class="chart-head">
 							<div>
 								<span class="kicker">NYC SBS Boundaries · {bidSummary.bidCount} Active BIDs</span>
-								<h2>Inside vs. Outside Business Improvement Districts</h2>
+								<h2>Do Business Improvement Districts Have Lower Vacancy?</h2>
 							</div>
 						</div>
+
+						<p class="transit-note">
+							Not by default—storefronts inside NYC’s {bidSummary.bidCount} BIDs average <strong>{pct(bidSummary.insideRate, 1)}</strong> vacant vs. <strong>{pct(bidSummary.outsideRate, 1)}</strong> outside, largely because BIDs concentrate in high-rent Manhattan and downtown hubs.
+						</p>
 
 						<div class="bid-compare">
 							<div class="bc-box">
@@ -1090,13 +1157,13 @@
 				{/if}
 
 				{#if transitTiers.length > 0}
-					<article class="chart-card surface">
+					<article id="subway-recovery" class="chart-card surface">
 						<div class="chart-head">
 							<div>
 								<span class="kicker">
 									MTA Station Ridership · {corridorCtx?.mtaWindowLabel ?? 'Trailing 12m'} vs. 2019
 								</span>
-								<h2>Subway Foot-Traffic Recovery vs. Vacancy</h2>
+								<h2>Does Subway Foot Traffic Drive Fuller Storefronts?</h2>
 							</div>
 						</div>
 
@@ -1129,8 +1196,161 @@
 			</section>
 		{/if}
 
+		<!-- 6. NYC DOT 2029 Vision Zero Priority Corridors vs. Storefront Vacancy -->
+		{#if vzSummary}
+			{@const vzSharePct = Math.round(
+				(vzSummary.onCorridorTotal /
+					Math.max(1, vzSummary.onCorridorTotal + vzSummary.offCorridorTotal)) *
+					1000
+			) / 10}
+			<section id="safety-corridors" class="chart-card surface vz-card">
+				<div class="chart-head vz-head">
+					<div>
+						<span class="kicker vz-kicker">
+							NYC DOT Vision Zero · {vzSummary.corridorCount} Priority Corridors ({vzSummary.totalMiles} mi) · Upgrades by {vzSummary.targetYear}
+						</span>
+						<h2>Do NYC’s Most Dangerous Streets Have More Empty Storefronts?</h2>
+					</div>
+					<a
+						href={vzSummary.sourceUrl}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="vz-map-cta"
+					>
+						<span class="vz-cta-swatch" aria-hidden="true"></span>
+						Official Dec 2026 plan ↗
+					</a>
+				</div>
+
+				<p class="transit-note">
+					In December 2026, NYC pledged safety upgrades (hardened daylighting, shorter crossings, protected bike &amp; bus lanes) on every untreated Vision Zero Priority Corridor by {vzSummary.targetYear}. Overlapping those {vzSummary.corridorCount} corridors with mapped DOF storefronts shows <strong>{vzSharePct}% of NYC’s storefronts</strong>—nearly 1 in 3—sit directly on a street slated for redesign. Citywide, these busy main-street arterials run slightly fuller than off-corridor streets, though several high-crash strips carry heavy vacancies.
+				</p>
+
+				<div class="bid-compare vz-compare">
+					<div class="bc-box vz-box-on">
+						<span class="bc-label">On a {vzSummary.targetYear} Priority Corridor</span>
+						<b class="bc-val">{pct(vzSummary.onCorridorRate, 1)}</b>
+						<span class="bc-sub">
+							{numFmt(vzSummary.onCorridorVacant)} / {numFmt(vzSummary.onCorridorTotal)} storefronts · {vzSharePct}% of NYC
+						</span>
+					</div>
+					<div class="bc-box">
+						<span class="bc-label">Off Priority Corridors</span>
+						<b class="bc-val">{pct(vzSummary.offCorridorRate, 1)}</b>
+						<span class="bc-sub">
+							{numFmt(vzSummary.offCorridorVacant)} / {numFmt(vzSummary.offCorridorTotal)} storefronts
+						</span>
+					</div>
+					<div class="bc-box">
+						<span class="bc-label">Exposed Commercial Clusters</span>
+						<b class="bc-val">{vzSummary.clustersExposed}</b>
+						<span class="bc-sub">
+							of {data.clustersData.meta.clusterCount} clusters · {numFmt(vzSummary.intersectionCount)} priority intersections
+						</span>
+					</div>
+				</div>
+
+				<div class="vz-split">
+					<div class="vz-col">
+						<span class="vz-subhead">Share of Storefronts on Priority Corridors by Borough</span>
+						<div class="transit-bars vz-boro-bars">
+							{#each vzSummary.boroughs as b (b.borough)}
+								<div class="tb-row">
+									<div class="tb-top">
+										<span class="tb-label">
+											{b.borough}
+											<small class="vz-boro-cnt">({b.corridors} streets · {b.miles} mi)</small>
+										</span>
+										<b class="tb-rate">{b.sharePct.toFixed(1)}%</b>
+									</div>
+									<div class="cat-bar-track" aria-hidden="true">
+										<div
+											class="cat-bar-fill vz-bar-fill"
+											style="width: {Math.min(100, (b.sharePct / maxVzBoroShare) * 100)}%"
+										></div>
+									</div>
+									<span class="tb-meta">
+										{numFmt(b.onTotal)} storefronts on corridor · {pct(b.onRate, 1)} vacant vs. {pct(b.offRate, 1)} off-corridor
+									</span>
+								</div>
+							{/each}
+						</div>
+					</div>
+
+					<div class="vz-col">
+						<span class="vz-subhead">Highest-Vacancy Priority Corridors (≥50 Storefronts)</span>
+						<div class="bid-list">
+							{#each vzSummary.topHighVacancyCorridors.slice(0, 6) as c (c.id)}
+								<a href="/cluster/{c.primaryClusterId}" class="bid-row">
+									<div class="br-name">
+										<strong>{c.name}</strong>
+										<span>
+											{c.borough} · {shortStreet(c.from)} → {shortStreet(c.to)} · {numFmt(c.vacant)}/{numFmt(c.total)} empty{#if c.latestSipYear}{' '}· last SIP {c.latestSipYear}{/if}
+										</span>
+									</div>
+									<b class="br-rate" class:hot={c.rate >= 0.14}>{pct(c.rate, 1)}</b>
+								</a>
+							{/each}
+						</div>
+					</div>
+				</div>
+			</section>
+		{/if}
+
+		{#if livePulse && turnoverByBorough.length > 0}
+			{@const net26 = livePulse.totals.reopened - livePulse.totals.closed}
+			<section id="live-turnover" class="cats-section surface turnover-card">
+				<div class="section-head">
+					<div>
+						<span class="kicker">Live Street-Level Pulse · Since DOF {latestDofYear}</span>
+						<h2>2026 Openings vs. Evictions &amp; Closures by Borough</h2>
+					</div>
+					<a href="/pulse" class="vz-source-link">Explore all {numFmt(livePulse.totals.totalBuildings)} sites on Pulse →</a>
+				</div>
+
+				<div class="bid-compare vz-compare">
+					<div class="bc-box">
+						<span class="bc-label">Confirmed Reopened</span>
+						<b class="bc-val better">{numFmt(livePulse.totals.reopened)}</b>
+						<span class="bc-sub">DOHMH / DCWP / Google Places verified open</span>
+					</div>
+					<div class="bc-box">
+						<span class="bc-label">Closed / Evicted</span>
+						<b class="bc-val hot">{numFmt(livePulse.totals.closed)}</b>
+						<span class="bc-sub">City Marshal lockouts, DOHMH &amp; SLA closures</span>
+					</div>
+					<div class="bc-box">
+						<span class="bc-label">Net Confirmed Swing</span>
+						<b class="bc-val" class:better={net26 > 0} class:hot={net26 < 0}>{signedNum(net26)}</b>
+						<span class="bc-sub">Plus {numFmt(livePulse.totals.filings)} active buildout / opening filings</span>
+					</div>
+				</div>
+
+				<div class="turnover-rows">
+					{#each turnoverByBorough as row (row.borough)}
+						<div class="tr-row">
+							<span class="tr-boro">{row.borough}</span>
+							<div class="tr-bars" aria-hidden="true">
+								<div class="tr-bar-line">
+									<span class="tr-fill open" style="width:{Math.max(2, (row.reopened / maxTurnoverSide) * 100)}%"></span>
+									<em class="tr-num open">{row.reopened} open</em>
+								</div>
+								<div class="tr-bar-line">
+									<span class="tr-fill closed" style="width:{Math.max(2, (row.closed / maxTurnoverSide) * 100)}%"></span>
+									<em class="tr-num closed">{row.closed} closed</em>
+								</div>
+							</div>
+							<b class="tr-net" class:better={row.net > 0} class:worse={row.net < 0}>
+								{signedNum(row.net)} net
+							</b>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/if}
+
 		<footer class="trends-footnote">
-			<strong>About the datasets:</strong> Citywide quarterly trends, openings/closings, and category rates come from the NYC Comptroller's Storefront Vacancy Dashboard ({comp?.latestQuarter ?? '2026 Q3'}, covering {numFmt(latest?.totalStorefronts)} tracked storefronts). Street-cluster and block-level 5-year trends come from NYC Department of Finance Local Law 157 landlord filings ({firstDofYear}–{latestDofYear}, {numFmt(data.clustersData.meta.totalStorefronts)} geocoded storefronts). Corridor overlays combine NYC SBS Business Improvement District polygons (<code>7jdm-inj8</code>) and MTA Station Monthly Ridership (<code>ak4z-sape</code>).
+			<strong>About the datasets:</strong> Citywide quarterly trends, openings/closings, and category rates come from the NYC Comptroller's Storefront Vacancy Dashboard ({comp?.latestQuarter ?? '2026 Q3'}, covering {numFmt(latest?.totalStorefronts)} tracked storefronts). Street-cluster and block-level 5-year trends come from NYC Department of Finance Local Law 157 landlord filings ({firstDofYear}–{latestDofYear}, {numFmt(data.clustersData.meta.totalStorefronts)} geocoded storefronts). Corridor overlays combine NYC SBS Business Improvement District polygons (<code>7jdm-inj8</code>), MTA Station Monthly Ridership (<code>ak4z-sape</code>), and NYC DOT Vision Zero Priority Corridors (<code>36nr-7fbp</code>), Priority Intersections (<code>tmt9-43em</code>), and Street Improvement Projects (<code>if4c-w48d</code>).
 		</footer>
 	</main>
 </div>
@@ -1149,6 +1369,33 @@
 		display: flex;
 		flex-direction: column;
 		gap: 18px;
+	}
+
+	.trends-jump {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		margin-top: -6px;
+	}
+
+	.trends-jump a {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		color: var(--ink-muted);
+		text-decoration: none;
+		padding: 4px 9px;
+		border-radius: 5px;
+		border: 1px solid var(--rule);
+		background: var(--panel);
+		transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+	}
+
+	.trends-jump a:hover {
+		color: var(--ink);
+		border-color: var(--ink);
+		background: var(--page);
 	}
 
 	.corridor-grid {
@@ -1189,6 +1436,86 @@
 	}
 
 	.bc-val.hot {
+		color: var(--red);
+	}
+
+	.bc-val.better {
+		color: var(--green);
+	}
+
+	.turnover-rows {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		margin-top: 6px;
+	}
+
+	.tr-row {
+		display: grid;
+		grid-template-columns: 112px minmax(0, 1fr) 74px;
+		align-items: center;
+		gap: 12px;
+	}
+
+	.tr-boro {
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.tr-bars {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.tr-bar-line {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.tr-fill {
+		height: 7px;
+		border-radius: 3px;
+		display: block;
+	}
+
+	.tr-fill.open {
+		background: #0e7c4f;
+	}
+
+	.tr-fill.closed {
+		background: #c4281c;
+	}
+
+	.tr-num {
+		font-style: normal;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		white-space: nowrap;
+	}
+
+	.tr-num.open {
+		color: #0e6e48;
+	}
+
+	.tr-num.closed {
+		color: #b42318;
+	}
+
+	.tr-net {
+		text-align: right;
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		color: var(--muted);
+	}
+
+	.tr-net.better {
+		color: var(--green);
+	}
+
+	.tr-net.worse {
 		color: var(--red);
 	}
 
@@ -1287,6 +1614,98 @@
 		font-family: var(--font-mono);
 		font-size: 12.5px;
 		color: var(--ink);
+	}
+
+	.vz-head {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 12px;
+		flex-wrap: wrap;
+	}
+
+	.vz-kicker {
+		color: #b45309;
+	}
+
+	.vz-map-cta {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		padding: 6px 11px;
+		border-radius: var(--radius-sm);
+		border: 1px solid rgba(217, 119, 6, 0.35);
+		background: #fffbeb;
+		color: #92400e;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		text-decoration: none;
+		white-space: nowrap;
+		transition: background 0.12s ease, border-color 0.12s ease;
+	}
+
+	.vz-map-cta:hover {
+		background: #fef3c7;
+		border-color: #d97706;
+	}
+
+	.vz-cta-swatch {
+		width: 11px;
+		height: 3px;
+		border-radius: 2px;
+		background: #d97706;
+	}
+
+	.vz-compare {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+
+	.vz-box-on {
+		border-color: rgba(217, 119, 6, 0.35);
+		background: #fffdf7;
+	}
+
+	.vz-split {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 22px;
+		margin-top: 14px;
+	}
+
+	.vz-col {
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.vz-subhead {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--ink-muted);
+	}
+
+	.vz-boro-cnt {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 400;
+		color: var(--ink-muted);
+		margin-left: 4px;
+	}
+
+	.cat-bar-fill.vz-bar-fill {
+		background: #d97706;
+	}
+
+	@media (max-width: 820px) {
+		.vz-compare,
+		.vz-split {
+			grid-template-columns: 1fr;
+		}
 	}
 
 	.tb-rate.hot {

@@ -246,6 +246,14 @@
 						demolition (DM) &amp; new-building (NB) permits, Google Places live status &amp; photos,
 						Google Street View, and live local web reporting
 					</dd>
+
+					<dt>Corridor Context &amp; Safety</dt>
+					<dd>
+						NYC SBS Business Improvement Districts (<code>7jdm-inj8</code>), MTA Subway Station
+						Monthly Ridership (<code>ak4z-sape</code>), and NYC DOT Vision Zero Priority Corridors
+						(<code>36nr-7fbp</code>), Priority Intersections (<code>tmt9-43em</code>), and Street
+						Improvement Projects (<code>if4c-w48d</code>)
+					</dd>
 				</dl>
 			</div>
 

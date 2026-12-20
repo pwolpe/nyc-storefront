@@ -4,7 +4,14 @@
 	import type { PageData } from './$types';
 	import type { LandlordXrayResponse } from '$lib/types';
 	import { numFmt, pct } from '$lib/format';
-	import { xrayClientCache, warmBuilding, warmResidential } from '$lib/clientCache';
+	import {
+		getMergedLiveReconciliations,
+		xrayClientCache,
+		warmBuilding,
+		warmResidential
+	} from '$lib/clientCache';
+	import { liveSignals } from '$lib/liveSignals.svelte';
+	import { isConfirmedOperatingOpening } from '$lib/currentVacancy';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 
@@ -37,9 +44,70 @@
 		}
 	});
 
+	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
+	const closingsByBbl = $derived(liveSignals.closings?.byBbl ?? {});
+	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
+
+	function buildingLiveBadge(
+		buildingBbl: string
+	): { kind: 'evicted' | 'closed' | 'reopened' | 'filing'; text: string; title: string } | null {
+		const clean = (buildingBbl || '').split('.')[0].trim();
+		if (!clean) return null;
+		const rec = liveByBbl[clean];
+		const csig = closingsByBbl[clean];
+		const osig = openingsByBbl[clean];
+		if (rec?.status === 'reopened' || isConfirmedOperatingOpening(osig)) {
+			const label = rec?.businessName || osig?.label || 'Active business';
+			return { kind: 'reopened', text: "Reopened '26", title: `${label} verified open since DOF 2025` };
+		}
+		if (csig) {
+			return {
+				kind: csig.kind === 'evicted' ? 'evicted' : 'closed',
+				text: csig.kind === 'evicted' ? "Evicted '26" : "Closed '26",
+				title: `${csig.label} — ${csig.detail}`
+			};
+		}
+		if (rec?.status === 'closed') {
+			return {
+				kind: 'closed',
+				text: "Closed '26",
+				title: `Verified closed since DOF ${rec.dofYear}`
+			};
+		}
+		if (osig) {
+			return {
+				kind: 'filing',
+				text: '2026 filing',
+				title: `${osig.label} (${osig.sources.join('+')})`
+			};
+		}
+		return null;
+	}
+
+	const portfolioLive2026 = $derived.by(() => {
+		let reopened = 0;
+		let closed = 0;
+		let evicted = 0;
+		for (const b of xray?.buildings ?? []) {
+			const badge = buildingLiveBadge(b.bbl);
+			if (!badge) continue;
+			if (badge.kind === 'reopened') reopened++;
+			else if (badge.kind === 'evicted') {
+				closed++;
+				evicted++;
+			} else if (badge.kind === 'closed') closed++;
+		}
+		return { reopened, closed, evicted };
+	});
+
 	const visibleBuildings = $derived.by(() => {
 		const list = xray?.buildings ?? [];
-		return onlyVacant ? list.filter((b) => b.vacant > 0) : list;
+		return onlyVacant
+			? list.filter((b) => {
+					const badge = buildingLiveBadge(b.bbl);
+					return b.vacant > 0 || badge?.kind === 'evicted' || badge?.kind === 'closed';
+				})
+			: list;
 	});
 
 	const otherBuildings = $derived(xray?.otherBuildings ?? []);
@@ -108,7 +176,20 @@
 						<strong class:hot={xray.vacantStorefronts > 0}>
 							{numFmt(xray.vacantStorefronts)} / {numFmt(xray.totalStorefronts)}
 						</strong>
-						<span>Storefronts reported empty</span>
+						<span>
+							Storefronts reported empty{#if portfolioLive2026.closed > 0 || portfolioLive2026.reopened > 0}
+								{' · '}
+								{#if portfolioLive2026.evicted > 0}
+									<em class="kpi-evict">{portfolioLive2026.evicted} evicted '26</em>
+								{:else if portfolioLive2026.closed > 0}
+									<em class="kpi-evict">{portfolioLive2026.closed} closed '26</em>
+								{/if}
+								{#if portfolioLive2026.closed > 0 && portfolioLive2026.reopened > 0}{' · '}{/if}
+								{#if portfolioLive2026.reopened > 0}
+									<em class="kpi-open">{portfolioLive2026.reopened} reopened '26</em>
+								{/if}
+							{/if}
+						</span>
 					</div>
 				</div>
 			</header>
@@ -130,6 +211,7 @@
 					{:else}
 						<div class="rows">
 							{#each visibleBuildings as b (b.bbl)}
+								{@const liveBadge = buildingLiveBadge(b.bbl)}
 								<div class="row">
 									<div class="r-main">
 										{#if b.href}
@@ -149,6 +231,11 @@
 										<span class="r-sub">{b.borough} · BBL {b.bbl}</span>
 									</div>
 									<div class="r-stat">
+										{#if liveBadge}
+											<span class="pill live-{liveBadge.kind}" title={liveBadge.title}>
+												{liveBadge.text}
+											</span>
+										{/if}
 										<span class="pill" class:vac={b.vacant > 0}>
 											{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
 										</span>
@@ -383,6 +470,37 @@
 	.pill.vac {
 		background: #fef2f2;
 		color: #c4281c;
+	}
+
+	.pill.live-evicted,
+	.pill.live-closed {
+		background: #fef2f2;
+		color: #b42318;
+		border: 1px solid rgba(180, 35, 24, 0.28);
+	}
+
+	.pill.live-reopened {
+		background: #ecfdf5;
+		color: #0e7c4f;
+		border: 1px solid rgba(14, 124, 79, 0.28);
+	}
+
+	.pill.live-filing {
+		background: #fffbeb;
+		color: #92400e;
+		border: 1px solid rgba(217, 119, 6, 0.28);
+	}
+
+	.kpi-evict {
+		font-style: normal;
+		color: #b42318;
+		font-weight: 600;
+	}
+
+	.kpi-open {
+		font-style: normal;
+		color: #0e7c4f;
+		font-weight: 600;
 	}
 
 	.yrs {

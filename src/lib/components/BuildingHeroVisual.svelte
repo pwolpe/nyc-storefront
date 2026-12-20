@@ -4,7 +4,8 @@
 	import type {
 		BuildingDossier,
 		BuildingLivePlace,
-		LiveReconciliation
+		LiveReconciliation,
+		StreetViewAuditResult
 	} from '$lib/types';
 	import { isRealGroundFloorPlace } from '$lib/stackingPlan';
 	import { streetViewUrl } from '$lib/format';
@@ -14,12 +15,14 @@
 		dossier: BuildingDossier;
 		liveReconciliation?: LiveReconciliation | null;
 		livePlaces?: BuildingLivePlace[];
+		visionAudit?: StreetViewAuditResult | null;
 	}
 
 	let {
 		dossier,
 		liveReconciliation = null,
-		livePlaces = []
+		livePlaces = [],
+		visionAudit = null
 	}: Props = $props();
 
 	type ViewMode = 'street' | 'live' | 'parcel' | 'aerial';
@@ -122,7 +125,33 @@
 		return null;
 	});
 
-	const showAuditStrip = $derived(Boolean(timelineDelta));
+	// Exception-first Street View visual audit strip (powered by Gemini Decision 2):
+	// Only renders when no post-photo live reconciliation already occupies the strip AND
+	// Decision 2 spots a concrete signal (discrepancy vs. DOF, For Lease sign, shuttered windows, or construction).
+	const visionStrip = $derived.by(() => {
+		if (timelineDelta || !visionAudit || visionAudit.bbl !== dossier.bbl) return null;
+		const photoTag = shortCaptureDate ? `Street View (${shortCaptureDate})` : 'Street View Check';
+		if (visionAudit.discrepancy?.flagged) {
+			return {
+				tone: 'warn' as const,
+				kicker: `${photoTag} · Visual discrepancy`,
+				detail: visionAudit.discrepancy.headline,
+				confidence: visionAudit.confidence
+			};
+		}
+		const notable = visionAudit.signals.filter((s) => s !== 'Active storefront signage');
+		if (notable.length > 0) {
+			return {
+				tone: visionAudit.visualStatus === 'construction' ? ('redev' as const) : ('warn' as const),
+				kicker: `${photoTag} · Visual audit`,
+				detail: notable.join(' · '),
+				confidence: visionAudit.confidence
+			};
+		}
+		return null;
+	});
+
+	const showAuditStrip = $derived(Boolean(timelineDelta || visionStrip));
 
 	const svImageSrc = $derived.by(() => {
 		const params = new URLSearchParams();
@@ -389,7 +418,7 @@
 		{/if}
 	</div>
 
-	<!-- Verified Post-Photo Status Strip (shown only when a live reconciliation updates what Street View shows) -->
+	<!-- Verified Post-Photo Status Strip (live reconciliation takes priority; else exception-only Decision 2 Street View audit) -->
 	{#if timelineDelta}
 		<div class="va-delta tone-{timelineDelta.tone}">
 			<div class="va-delta-main">
@@ -404,6 +433,16 @@
 				<button type="button" class="va-delta-btn" onclick={() => (mode = 'street')}>
 					{shortCaptureDate || 'Old'} Street View →
 				</button>
+			{/if}
+		</div>
+	{:else if visionStrip}
+		<div class="va-delta tone-{visionStrip.tone}" title="Automated multimodal check via Gemini Decision 2">
+			<div class="va-delta-main">
+				<span class="va-delta-kicker">{visionStrip.kicker}</span>
+				<span class="va-delta-detail">{visionStrip.detail}</span>
+			</div>
+			{#if visionStrip.confidence && visionStrip.confidence >= 70}
+				<span class="va-conf">{visionStrip.confidence}%</span>
 			{/if}
 		</div>
 	{/if}
@@ -592,6 +631,27 @@
 	.va-delta-btn:hover {
 		background: #e6f6ee;
 		border-color: #0e7c4f;
+	}
+
+	.va-delta.tone-warn {
+		background: #fffbeb;
+		border-top-color: rgba(217, 119, 6, 0.24);
+	}
+
+	.va-delta.tone-warn .va-delta-kicker {
+		color: #b45309;
+	}
+
+	.va-conf {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		color: var(--ink-muted);
+		background: rgba(255, 255, 255, 0.78);
+		border: 1px solid rgba(17, 17, 17, 0.1);
+		padding: 2px 6px;
+		border-radius: 4px;
 	}
 
 	.hv-ext {

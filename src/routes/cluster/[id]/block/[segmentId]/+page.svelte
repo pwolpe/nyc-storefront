@@ -11,6 +11,7 @@
 		warmBuilding
 	} from '$lib/clientCache';
 	import { liveSignals } from '$lib/liveSignals.svelte';
+	import { adjustLotForCurrentTruth } from '$lib/currentVacancy';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BlockElevation from '$lib/components/BlockElevation.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
@@ -19,6 +20,32 @@
 
 	const cluster = $derived(data.shard.cluster);
 	const seg = $derived(data.segment);
+	const vzCluster = $derived(data.corridorContext?.byCluster?.[cluster.id]?.visionZero ?? null);
+	const vzCorridorName = $derived(vzCluster?.segmentCorridor?.[seg.id] ?? null);
+	const vzCorridorMeta = $derived(
+		vzCorridorName ? vzCluster?.corridorMeta?.[vzCorridorName] ?? null : null
+	);
+	const vzPriorityCorner = $derived(vzCluster?.segmentCorner?.[seg.id] ?? null);
+	const vzTooltip = $derived.by(() => {
+		const parts: string[] = [];
+		if (vzCorridorName) {
+			const lim =
+				vzCorridorMeta?.from && vzCorridorMeta?.to
+					? ` (${vzCorridorMeta.from} → ${vzCorridorMeta.to}, ${vzCorridorMeta.miles} mi)`
+					: '';
+			const sip =
+				vzCorridorMeta && vzCorridorMeta.priorSips > 0
+					? `${vzCorridorMeta.priorSips} prior DOT project${vzCorridorMeta.priorSips === 1 ? '' : 's'}${vzCorridorMeta.latestSipYear ? `, latest ${vzCorridorMeta.latestSipYear}` : ''}`
+					: 'no prior DOT SIP redesign on file';
+			parts.push(
+				`NYC DOT 2029 Vision Zero Priority Corridor: ${vzCorridorName}${lim} — ${sip}; untreated stretches slated for safety upgrades by 2029.`
+			);
+		}
+		if (vzPriorityCorner) {
+			parts.push(`Borders a Vision Zero Priority Intersection (${vzPriorityCorner}).`);
+		}
+		return parts.join(' ');
+	});
 	const displayBetween = $derived.by(() => {
 		const pts = seg.line;
 		if (seg.isHoriz && pts && pts.length >= 2 && seg.endA && seg.endB) {
@@ -38,70 +65,64 @@
 			2025
 	);
 	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
+	const closingsByBbl = $derived(liveSignals.closings?.byBbl ?? {});
 	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
-	const blockReopenedCount = $derived.by(() => {
-		const seen = new Set<string>();
-		const checkLot = (lot: BlockLot) => {
-			if (lot.vacantCount <= 0) return;
-			const bbls = [lot.bbl, ...lot.storefronts.map((sf) => sf.bbl || '')]
-				.map((b) => b.split('.')[0].trim())
-				.filter(Boolean);
-			if (bbls.some((b) => liveByBbl[b]?.status === 'reopened' || openingsByBbl[b]?.kind === 'reopened')) {
-				seen.add(lot.id);
-			}
+
+	const blockCurrentStats = $derived.by(() => {
+		const signals = { openingsByBbl, closingsByBbl, liveByBbl };
+		let vacant = 0;
+		let total = 0;
+		let dofVacant = 0;
+		let reopened = 0;
+		let closed = 0;
+		let evicted = 0;
+		let redev = 0;
+		let filings = 0;
+		for (const lot of [...activeSideA, ...activeSideB]) {
+			const adj = adjustLotForCurrentTruth(lot, signals);
+			vacant += adj.lot.vacantCount;
+			total += adj.lot.vacantCount + adj.lot.occupiedCount;
+			dofVacant += adj.dofVacantCount;
+			if (adj.liveStatus === 'reopened') reopened++;
+			else if (adj.liveStatus === 'evicted') {
+				closed++;
+				evicted++;
+			} else if (adj.liveStatus === 'closed') closed++;
+			else if (adj.liveStatus === 'demolished' || adj.liveStatus === 'redevelopment') redev++;
+			else if (adj.liveStatus === 'filing') filings++;
+		}
+		if (total === 0 && seg.total > 0) {
+			return {
+				vacant: seg.vacant,
+				total: seg.total,
+				rate: seg.rate,
+				dofVacant: seg.vacant,
+				adjusted: false,
+				reopened,
+				closed,
+				evicted,
+				redev,
+				filings
+			};
+		}
+		return {
+			vacant,
+			total,
+			rate: total > 0 ? vacant / total : 0,
+			dofVacant,
+			adjusted: vacant !== dofVacant,
+			reopened,
+			closed,
+			evicted,
+			redev,
+			filings
 		};
-		for (const lot of [...activeSideA, ...activeSideB]) checkLot(lot);
-		return seen.size;
 	});
-	const blockRedevCount = $derived.by(() => {
-		const seen = new Set<string>();
-		const checkLot = (lot: BlockLot) => {
-			if (lot.vacantCount <= 0) return;
-			const bbls = [lot.bbl, ...lot.storefronts.map((sf) => sf.bbl || '')]
-				.map((b) => b.split('.')[0].trim())
-				.filter(Boolean);
-			if (
-				bbls.some(
-					(b) =>
-						liveByBbl[b]?.status === 'demolished' ||
-						liveByBbl[b]?.status === 'redevelopment' ||
-						openingsByBbl[b]?.kind === 'demolished' ||
-						openingsByBbl[b]?.kind === 'redevelopment'
-				)
-			) {
-				seen.add(lot.id);
-			}
-		};
-		for (const lot of [...activeSideA, ...activeSideB]) checkLot(lot);
-		return seen.size;
-	});
-	const blockFilingCount = $derived.by(() => {
-		const seen = new Set<string>();
-		const checkLot = (lot: BlockLot) => {
-			if (lot.vacantCount <= 0) return;
-			const bbls = [lot.bbl, ...lot.storefronts.map((sf) => sf.bbl || '')]
-				.map((b) => b.split('.')[0].trim())
-				.filter(Boolean);
-			if (
-				bbls.some(
-					(b) =>
-						liveByBbl[b]?.status === 'reopened' ||
-						liveByBbl[b]?.status === 'demolished' ||
-						liveByBbl[b]?.status === 'redevelopment' ||
-						openingsByBbl[b]?.kind === 'reopened' ||
-						openingsByBbl[b]?.kind === 'demolished' ||
-						openingsByBbl[b]?.kind === 'redevelopment'
-				)
-			) {
-				return;
-			}
-			if (bbls.some((b) => Boolean(openingsByBbl[b]))) {
-				seen.add(lot.id);
-			}
-		};
-		for (const lot of [...activeSideA, ...activeSideB]) checkLot(lot);
-		return seen.size;
-	});
+	const blockReopenedCount = $derived(blockCurrentStats.reopened);
+	const blockClosedCount = $derived(blockCurrentStats.closed);
+	const blockEvictedCount = $derived(blockCurrentStats.evicted);
+	const blockRedevCount = $derived(blockCurrentStats.redev);
+	const blockFilingCount = $derived(blockCurrentStats.filings);
 	let asyncLots = $state<BlockLotsResponse | null>(null);
 	let loadingLots = $state(false);
 	const lotsData = $derived(
@@ -175,19 +196,27 @@
 			const tenantsSnap = { ...(lotsData?.initialTenants ?? {}), ...tenantsByBbl };
 			const liveSnap = liveByBbl;
 			const openingsSnap = openingsByBbl;
+			const closingsSnap = closingsByBbl;
+			const curStats = blockCurrentStats;
 			const rentStabCount = lots.filter((l) => (l.rentStabUnits ?? 0) > 0).length;
 			const reopenedList: string[] = [];
+			const closedList: string[] = [];
 			const filingList: string[] = [];
 			const chronicList: string[] = [];
 			const notableLots: string[] = [];
 			let chronicCount = 0;
 
 			for (const l of lots) {
+				const adj = adjustLotForCurrentTruth(l, {
+					openingsByBbl: openingsSnap,
+					closingsByBbl: closingsSnap,
+					liveByBbl: liveSnap
+				});
 				const bbls = [l.bbl, ...l.storefronts.map((sf) => sf.bbl || '')]
 					.map((b) => b.split('.')[0].trim())
 					.filter(Boolean);
 				const tInfo = bbls.map((b) => tenantsSnap[b]).find(Boolean);
-				if (l.vacantCount > 0 && (tInfo?.vacantYears ?? 0) >= 3) {
+				if (adj.lot.vacantCount > 0 && adj.liveStatus !== 'closed' && adj.liveStatus !== 'evicted' && (tInfo?.vacantYears ?? 0) >= 3) {
 					chronicCount++;
 					if (chronicList.length < 3) {
 						const tenantName = tInfo?.tenants?.[0]?.name;
@@ -196,12 +225,12 @@
 						);
 					}
 				}
-				const rec = bbls.map((b) => liveSnap[b]).find(Boolean);
-				const sig = bbls.map((b) => openingsSnap[b]).find(Boolean);
-				if (rec?.status === 'reopened' && reopenedList.length < 4) {
-					reopenedList.push(`${l.address}: ${rec.businessName}`);
-				} else if (sig && l.vacantCount > 0 && filingList.length < 4) {
-					filingList.push(`${l.address}: ${sig.label}`);
+				if (adj.liveStatus === 'reopened' && adj.openingSignal && reopenedList.length < 4) {
+					reopenedList.push(`${l.address}: ${adj.openingSignal.label}`);
+				} else if ((adj.liveStatus === 'evicted' || adj.liveStatus === 'closed') && adj.closingSignal && closedList.length < 4) {
+					closedList.push(`${l.address}: ${adj.closingSignal.label}`);
+				} else if (adj.liveStatus === 'filing' && adj.openingSignal && filingList.length < 4) {
+					filingList.push(`${l.address}: ${adj.openingSignal.label}`);
 				}
 				if (
 					notableLots.length < 8 &&
@@ -221,9 +250,10 @@
 				borough: cluster.borough,
 				clusterName: cluster.name,
 				clusterRate: cluster.vacancy_rate,
-				rate: seg.rate,
-				vacant: seg.vacant,
-				total: seg.total,
+				rate: curStats.rate,
+				vacant: curStats.vacant,
+				total: curStats.total,
+				dofVacant: curStats.dofVacant,
 				vacantDelta: seg.vacantDelta ?? null,
 				lengthFt: Math.round(seg.lengthM * 3.28084),
 				lotCount: lots.length,
@@ -231,8 +261,19 @@
 				chronicCount,
 				chronicList,
 				reopenedList,
+				closedList,
 				filingList,
-				notableLots
+				notableLots,
+				safetyCorridor: vzCorridorName
+					? {
+							name: vzCorridorName,
+							from: vzCorridorMeta?.from || '',
+							to: vzCorridorMeta?.to || '',
+							priorSips: vzCorridorMeta?.priorSips ?? 0,
+							latestSipYear: vzCorridorMeta?.latestSipYear ?? null
+						}
+					: null,
+				priorityCorner: vzPriorityCorner
 			};
 		});
 
@@ -481,7 +522,7 @@
 		block={{
 			id: seg.id,
 			label: `${seg.streetName} (${seg.between})`,
-			rate: seg.rate
+			rate: blockCurrentStats.rate
 		}}
 	/>
 
@@ -494,57 +535,80 @@
 						{seg.streetName}
 						<span class="between-sub">{displayBetween}</span>
 					</h1>
-					<span class="rate-pill {rateTone(seg.rate)}">
-						{pct(seg.rate, 1)} · {seg.vacant}/{seg.total} vacant
+					<span
+						class="rate-pill {rateTone(blockCurrentStats.rate)}"
+						title={blockCurrentStats.adjusted
+							? `Current view incorporating ${blockReopenedCount} reopened & ${blockClosedCount} closed since DOF ${dofYear} (DOF ${dofYear} baseline: ${blockCurrentStats.dofVacant}/${blockCurrentStats.total} vacant)`
+							: `NYC DOF ${dofYear} storefront vacancy`}
+					>
+						{pct(blockCurrentStats.rate, 1)} · {blockCurrentStats.vacant}/{blockCurrentStats.total} vacant
 					</span>
-					{#if seg.vacantDelta !== null && seg.vacantDelta !== undefined}
-						<span
-							class="delta-pill"
-							class:worse={seg.vacantDelta > 0}
-							class:better={seg.vacantDelta < 0}
-							title="2024 baseline: {seg.prevVacant ?? 0}/{seg.prevTotal ?? 0} vacant"
-						>
-							{#if seg.vacantDelta > 0}
-								↑ {signedNum(seg.vacantDelta)} empty vs 2024
-							{:else if seg.vacantDelta < 0}
-								↓ {Math.abs(seg.vacantDelta)} fewer empty vs 2024
-							{:else}
-								Unchanged vs 2024
-							{/if}
-						</span>
-					{/if}
-					{#if seg.isDividing}
-						<span class="div-tag">Border street</span>
-					{/if}
-					{#if blockReopenedCount > 0}
-						<span
-							class="reopened-pill"
-							title="{blockReopenedCount} storefront{blockReopenedCount === 1 ? '' : 's'} filed vacant in DOF {dofYear} {blockReopenedCount === 1 ? 'has' : 'have'} since been verified open"
-						>
-							{blockReopenedCount} reopened since {dofYear}
-						</span>
-					{/if}
-					{#if blockRedevCount > 0}
-						<span
-							class="redev-pill"
-							title="{blockRedevCount} DOF {dofYear} vacant site{blockRedevCount === 1 ? '' : 's'} on this block {blockRedevCount === 1 ? 'is' : 'are'} demolished or slated for redevelopment"
-						>
-							{blockRedevCount} demo / redev
-						</span>
-					{/if}
-					{#if blockFilingCount > 0}
-						<span
-							class="filing-pill"
-							title="{blockFilingCount} vacant storefront{blockFilingCount === 1 ? '' : 's'} on this block {blockFilingCount === 1 ? 'has' : 'have'} verified post-{dofYear} commercial filings (DOB, NY SLA, DOHMH, or DCWP)"
-						>
-							{blockFilingCount} post-{dofYear} {blockFilingCount === 1 ? 'filing' : 'filings'}
-						</span>
-					{/if}
 				</div>
 				<div class="hero-sub">
 					<a href="/cluster/{cluster.id}" class="back-link">← {cluster.name}</a>
 					<span class="dot-sep">·</span>
 					<span>{cluster.borough}</span>
+					{#if seg.vacantDelta !== null && seg.vacantDelta !== undefined && seg.vacantDelta !== 0}
+						<span class="dot-sep">·</span>
+						<span
+							class="sub-chip delta"
+							class:worse={seg.vacantDelta > 0}
+							class:better={seg.vacantDelta < 0}
+							title="2024 baseline: {seg.prevVacant ?? 0}/{seg.prevTotal ?? 0} vacant"
+						>
+							{seg.vacantDelta > 0
+								? `↑ ${signedNum(seg.vacantDelta)} vs '24`
+								: `↓ ${Math.abs(seg.vacantDelta)} vs '24`}
+						</span>
+					{/if}
+					{#if blockReopenedCount > 0}
+						<span class="dot-sep">·</span>
+						<span
+							class="sub-chip reopened"
+							title="{blockReopenedCount} storefront{blockReopenedCount === 1 ? '' : 's'} filed vacant in DOF {dofYear} {blockReopenedCount === 1 ? 'has' : 'have'} since been verified open"
+						>
+							{blockReopenedCount} reopened '26
+						</span>
+					{/if}
+					{#if blockClosedCount > 0}
+						<span class="dot-sep">·</span>
+						<span
+							class="sub-chip closed"
+							title="{blockClosedCount} storefront{blockClosedCount === 1 ? '' : 's'} filed occupied in DOF {dofYear} {blockClosedCount === 1 ? 'has' : 'have'} a post-{dofYear} commercial eviction or closure"
+						>
+							{blockClosedCount} {blockEvictedCount === blockClosedCount ? 'evicted' : 'closed'} '26
+						</span>
+					{/if}
+					{#if blockRedevCount > 0}
+						<span class="dot-sep">·</span>
+						<span class="sub-chip redev">{blockRedevCount} demo/redev</span>
+					{/if}
+					{#if blockFilingCount > 0}
+						<span class="dot-sep">·</span>
+						<span
+							class="sub-chip filing"
+							title="{blockFilingCount} vacant storefront{blockFilingCount === 1 ? '' : 's'} on this block {blockFilingCount === 1 ? 'has' : 'have'} verified post-{dofYear} commercial filings"
+						>
+							{blockFilingCount} {blockFilingCount === 1 ? 'filing' : 'filings'}
+						</span>
+					{/if}
+					{#if vzCorridorName || vzPriorityCorner}
+						<span class="dot-sep">·</span>
+						<a href="/trends#safety-corridors" class="sub-chip safety" title={vzTooltip}>
+							<span class="sp-bar" aria-hidden="true"></span>
+							{#if vzCorridorName && vzPriorityCorner}
+								2029 Safety + Priority Corner
+							{:else if vzCorridorName}
+								2029 Safety Corridor
+							{:else}
+								Priority Corner
+							{/if}
+						</a>
+					{/if}
+					{#if seg.isDividing}
+						<span class="dot-sep">·</span>
+						<span class="sub-chip div">Border street</span>
+					{/if}
 					{#if seg.dividingClusters.length > 0}
 						<span class="dot-sep">·</span>
 						<span>
@@ -588,6 +652,7 @@
 			sideB={activeSideB}
 			{tenantsByBbl}
 			{openingsByBbl}
+			{closingsByBbl}
 			{liveByBbl}
 			{dofYear}
 			{availableYears}
@@ -717,57 +782,55 @@
 		color: var(--ink);
 	}
 
-	.delta-pill {
+	.sub-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
 		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 500;
-		padding: 3px 8px;
-		border-radius: 5px;
-		background: var(--quiet);
+		font-size: 10.5px;
+		font-weight: 600;
 		color: var(--muted);
+		text-decoration: none;
 	}
 
-	.delta-pill.worse {
-		background: var(--red-bg);
+	.sub-chip.delta.worse {
 		color: var(--red);
 	}
 
-	.reopened-pill {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 3px 8px;
-		border-radius: 5px;
-		background: var(--green-bg);
-		border: 1px solid rgba(22, 121, 75, 0.32);
+	.sub-chip.delta.better,
+	.sub-chip.reopened {
 		color: var(--green);
 	}
 
-	.redev-pill {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 3px 8px;
-		border-radius: 5px;
-		background: #eef3f8;
-		border: 1px solid #bfd0e0;
-		color: #354f69;
+	.sub-chip.closed {
+		color: #b42318;
 	}
 
-	.filing-pill {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 500;
-		padding: 3px 8px;
-		border-radius: 5px;
-		background: var(--amber-bg);
-		border: 1px solid #ecc994;
-		color: #7c4a03;
+	.sub-chip.redev {
+		color: #475569;
 	}
 
-	.delta-pill.better {
-		background: var(--green-bg);
-		color: var(--green);
+	.sub-chip.filing {
+		color: #8a4f06;
+	}
+
+	.sub-chip.safety {
+		color: #92400e;
+	}
+
+	.sub-chip.safety:hover {
+		text-decoration: underline;
+	}
+
+	.sub-chip.div {
+		color: var(--accent);
+	}
+
+	.sp-bar {
+		width: 8px;
+		height: 3px;
+		border-radius: 2px;
+		background: #d97706;
 	}
 
 	.rate-pill.hot {
@@ -778,15 +841,6 @@
 	.rate-pill.thriving {
 		background: var(--green-bg);
 		color: var(--green);
-	}
-
-	.div-tag {
-		font-family: var(--font-mono);
-		font-size: 10px;
-		color: var(--accent);
-		background: var(--accent-soft);
-		padding: 2px 7px;
-		border-radius: 4px;
 	}
 
 	.hero-sub {

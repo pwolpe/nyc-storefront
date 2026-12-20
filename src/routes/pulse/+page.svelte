@@ -29,10 +29,12 @@
 	let recentChanges = $state<VerifiedChangeEvent[]>([]);
 	let loading = $state(true);
 
-	type KindFilter = 'all' | 'reopened' | 'redev' | 'opening' | 'buildout';
+	type KindFilter = 'all' | 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
 	type DateFilter = 'all' | '30d' | '90d';
+	type CorridorMode = 'active' | 'up' | 'down';
 	let kindFilter = $state<KindFilter>('all');
 	let dateFilter = $state<DateFilter>('all');
+	let corridorMode = $state<CorridorMode>('active');
 	let boroFilter = $state<string>('All');
 	let search = $state('');
 	let showCount = $state(40);
@@ -74,7 +76,8 @@
 	const allSites = $derived.by(() => {
 		if (!pulse) return [];
 		const prio: Record<PulsePointProps['kind'], number> = {
-			reopened: 4,
+			reopened: 5,
+			closed: 4,
 			redev: 3,
 			opening: 2,
 			buildout: 1
@@ -130,13 +133,27 @@
 
 	const topCorridors = $derived.by(() => {
 		if (!pulse) return [];
-		return Object.entries(pulse.byCluster)
+		const list = Object.entries(pulse.byCluster)
 			.map(([cid, summary]) => ({
 				cid,
 				cluster: clusterById.get(cid),
+				net: summary.reopened - summary.closed,
 				...summary
 			}))
-			.filter((x) => Boolean(x.cluster))
+			.filter((x) => Boolean(x.cluster));
+		if (corridorMode === 'up') {
+			return list
+				.filter((x) => x.net > 0)
+				.sort((a, b) => b.net - a.net || b.reopened - a.reopened || b.total - a.total)
+				.slice(0, 12);
+		}
+		if (corridorMode === 'down') {
+			return list
+				.filter((x) => x.net < 0)
+				.sort((a, b) => a.net - b.net || b.closed - a.closed || b.total - a.total)
+				.slice(0, 12);
+		}
+		return list
 			.sort((a, b) => b.total - a.total || b.reopened - a.reopened)
 			.slice(0, 12);
 	});
@@ -163,10 +180,11 @@
 					<span class="kicker">
 						NYC Live Pulse · Since DOF {dofYear}{updatedLabel ? ` · Updated ${updatedLabel}` : ''}
 					</span>
-					<h1>What’s opening, reopening &amp; redeveloping right now</h1>
+					<h1>What’s opening, closing &amp; redeveloping right now</h1>
 					<p class="ph-sub">
-						Every DOF-vacant storefront showing post-{dofYear} life — verified reopenings, active
-						liquor/restaurant openings, commercial buildouts, and demolition/redevelopment sites.
+						Post-{dofYear} storefront turnover across NYC’s commercial corridors — verified reopenings,
+						City Marshal commercial evictions, restaurant &amp; bar closures, opening filings, and
+						redevelopments.
 					</p>
 				</div>
 			</div>
@@ -181,6 +199,12 @@
 						<strong class="reopened">{numFmt(pulse.totals.reopened)}</strong>
 						<span>Confirmed reopened</span>
 					</div>
+					{#if pulse.totals.closed > 0}
+						<div class="kpi">
+							<strong class="closed">{numFmt(pulse.totals.closed)}</strong>
+							<span>Closed / evicted</span>
+						</div>
+					{/if}
 					{#if pulse.totals.redev > 0}
 						<div class="kpi">
 							<strong class="redev">{numFmt(pulse.totals.redev)}</strong>
@@ -190,10 +214,6 @@
 					<div class="kpi">
 						<strong class="filing">{numFmt(pulse.totals.filings)}</strong>
 						<span>Opening &amp; buildout filings</span>
-					</div>
-					<div class="kpi">
-						<strong>{numFmt(pulse.totals.clusters)}</strong>
-						<span>Active NYC clusters</span>
 					</div>
 				</div>
 			{/if}
@@ -226,6 +246,7 @@
 						{#each [
 							['all', 'All'],
 							...((pulse?.totals.reopened ?? 0) > 0 ? [['reopened', 'Reopened']] : []),
+							...((pulse?.totals.closed ?? 0) > 0 ? [['closed', 'Closed / Evicted']] : []),
 							...((pulse?.totals.redev ?? 0) > 0 ? [['redev', 'Demo / Redev']] : []),
 							['opening', 'Openings & Liquor'],
 							['buildout', 'Buildout Permits']
@@ -277,11 +298,15 @@
 								<span class="badge kind-{s.kind}">
 									{s.kind === 'reopened'
 										? 'Reopened'
-										: s.kind === 'redev'
-											? 'Demo / Redev'
-											: s.kind === 'opening'
-												? 'Opening'
-												: 'Buildout'}
+										: s.kind === 'closed'
+											? /eviction/i.test(s.label)
+												? 'Evicted'
+												: 'Closed'
+											: s.kind === 'redev'
+												? 'Demo / Redev'
+												: s.kind === 'opening'
+													? 'Opening'
+													: 'Buildout'}
 								</span>
 								<div class="sr-main">
 									<a
@@ -333,8 +358,45 @@
 			</section>
 
 			<aside class="side-card surface">
-				<span class="kicker">Most Active Corridors</span>
-				<p class="side-sub">Clusters with the highest count of post-{dofYear} storefront moves.</p>
+				<span class="kicker">2026 Corridor Movers</span>
+				<div class="corr-tabs" role="tablist" aria-label="Rank corridors by 2026 turnover">
+					<button
+						type="button"
+						role="tab"
+						aria-selected={corridorMode === 'active'}
+						class:active={corridorMode === 'active'}
+						onclick={() => (corridorMode = 'active')}
+					>
+						Most Active
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={corridorMode === 'up'}
+						class:active={corridorMode === 'up'}
+						onclick={() => (corridorMode = 'up')}
+					>
+						Filling Up
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={corridorMode === 'down'}
+						class:active={corridorMode === 'down'}
+						onclick={() => (corridorMode = 'down')}
+					>
+						Losing Stores
+					</button>
+				</div>
+				<p class="side-sub">
+					{#if corridorMode === 'up'}
+						Corridors gaining the most confirmed reopenings over closings since DOF {dofYear}.
+					{:else if corridorMode === 'down'}
+						Corridors hit hardest by post-{dofYear} commercial evictions &amp; closures.
+					{:else}
+						Clusters with the highest total post-{dofYear} storefront turnover.
+					{/if}
+				</p>
 				<div class="corr-list">
 					{#each topCorridors as item (item.cid)}
 						{#if item.cluster}
@@ -350,10 +412,26 @@
 									</span>
 								</div>
 								<div class="cr-stat">
-									<b>{item.total}</b>
-									<small>
-										{item.reopened > 0 ? `${item.reopened} open` : 'active'}
-									</small>
+									{#if corridorMode === 'up'}
+										<b class="up">+{item.net} net</b>
+										<small>{item.reopened}↑ · {item.closed}↓</small>
+									{:else if corridorMode === 'down'}
+										<b class="down">{item.net} net</b>
+										<small>{item.closed}↓ · {item.reopened}↑</small>
+									{:else}
+										<b>{item.total}</b>
+										<small>
+											{#if item.reopened > 0 && item.closed > 0}
+												{item.reopened}↑ · {item.closed}↓
+											{:else if item.reopened > 0}
+												{item.reopened} open
+											{:else if item.closed > 0}
+												{item.closed} closed
+											{:else}
+												active
+											{/if}
+										</small>
+									{/if}
 								</div>
 							</a>
 						{/if}
@@ -440,6 +518,10 @@
 
 	.kpi strong.reopened {
 		color: #0e7c4f;
+	}
+
+	.kpi strong.closed {
+		color: #c4281c;
 	}
 
 	.kpi strong.redev {
@@ -639,7 +721,12 @@
 		border: 1px solid rgba(13, 148, 136, 0.22);
 	}
 
-	.badge.kind-closed,
+	.badge.kind-closed {
+		background: #fef2f2;
+		color: #b42318;
+		border: 1px solid rgba(180, 35, 24, 0.28);
+	}
+
 	.badge.kind-for_lease {
 		background: #fff7ed;
 		color: #9a3412;
@@ -782,11 +869,39 @@
 		flex: none;
 	}
 
+	.corr-tabs {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 4px;
+	}
+
+	.corr-tabs button {
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--muted);
+		padding: 4px 6px;
+		border-radius: 5px;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.corr-tabs button.active {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #ffffff;
+	}
+
 	.cr-stat b {
 		display: block;
 		font-family: var(--font-mono);
 		font-size: 13px;
 		color: #0e7c4f;
+	}
+
+	.cr-stat b.down {
+		color: #c4281c;
 	}
 
 	.cr-stat small {

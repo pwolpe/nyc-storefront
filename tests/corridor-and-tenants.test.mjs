@@ -18,12 +18,39 @@ test('nyc-corridor-context.json covers every cluster with BID and MTA subway rec
 	assert.equal(tierClusters, clusters.length, 'transit recovery tiers partition all clusters');
 
 	let withSubway = 0;
+	let withVz = 0;
+	let mappedSafetySegs = 0;
 	for (const f of clusters) {
 		const id = f.properties.id;
 		assert.ok(id in ctx.byCluster, `corridor context missing cluster ${id}`);
 		if (ctx.byCluster[id].subway) withSubway++;
+		if (ctx.byCluster[id].visionZero) {
+			withVz++;
+			mappedSafetySegs += Object.keys(ctx.byCluster[id].visionZero.segmentCorridor || {}).length;
+		}
 	}
 	assert.ok(withSubway >= 200, 'most NYC clusters have a subway complex within 800m');
+	assert.ok(withVz >= 200, 'most NYC clusters touch a Vision Zero Priority Corridor');
+	assert.ok(mappedSafetySegs >= 3000, `expected >=3000 safety corridor blocks, got ${mappedSafetySegs}`);
+
+	assert.ok(ctx.visionZeroSummary, 'includes Vision Zero Priority Corridors summary');
+	assert.equal(ctx.visionZeroSummary.corridorCount, 195);
+	assert.ok(ctx.visionZeroSummary.totalMiles > 550 && ctx.visionZeroSummary.totalMiles < 560);
+	assert.equal(ctx.visionZeroSummary.boroughs.length, 5);
+	assert.ok(ctx.visionZeroSummary.onCorridorTotal > 20000);
+	assert.ok(ctx.visionZeroSummary.topHighVacancyCorridors.length >= 8);
+});
+
+test('nyc-vz-corridors.json contains all 195 named Vision Zero Priority Corridors', () => {
+	const vz = JSON.parse(fs.readFileSync('static/data/nyc-vz-corridors.json', 'utf8'));
+	assert.equal(vz.type, 'FeatureCollection');
+	assert.equal(vz.features.length, 195);
+	for (const f of vz.features) {
+		assert.ok(f.properties.id && f.properties.name && f.properties.borough);
+		assert.ok(!f.properties.name.startsWith('Priority Corridor '), `unmatched corridor: ${f.properties.id}`);
+		assert.ok(f.properties.from && f.properties.to, `missing limits on ${f.properties.name}`);
+		assert.ok(f.geometry.type === 'LineString' || f.geometry.type === 'MultiLineString');
+	}
 });
 
 test('nyc-tenants-index.json includes DOHMH, DCWP, Dining Out NYC, NYS Retail Food, and OCM', () => {

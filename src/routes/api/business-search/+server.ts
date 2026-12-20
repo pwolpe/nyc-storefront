@@ -4,6 +4,8 @@ import type { RequestHandler } from './$types';
 import { PersistentCache } from '$lib/server/cache';
 import { getAllLiveReconciliations } from '$lib/server/liveLedger';
 import { getOpeningsIndex } from '$lib/server/openingsIndex';
+import { getClosingsIndex } from '$lib/server/closingsIndex';
+import { isConfirmedOperatingOpening } from '$lib/currentVacancy';
 import {
 	callOpenRouter,
 	extractJsonObject,
@@ -21,7 +23,7 @@ export interface BusinessSearchHit {
 	name: string;
 	address: string;
 	category: string;
-	status: 'reopened' | 'opening' | 'active' | 'recent' | 'former' | 'redev';
+	status: 'reopened' | 'closed' | 'evicted' | 'opening' | 'active' | 'recent' | 'former' | 'redev';
 	source: string;
 	bbl: string;
 	cid: string;
@@ -180,12 +182,29 @@ function getStaticBizIndex(): IndexedBiz[] {
 			continue;
 		}
 		const status: BusinessSearchHit['status'] =
-			sig.kind === 'reopened'
+			isConfirmedOperatingOpening(sig)
 				? 'reopened'
 				: sig.kind === 'demolished' || sig.kind === 'redevelopment'
 					? 'redev'
 					: 'opening';
 		push(sig.label, sig.detail || sig.sources.join('+'), status, sig.sources.join('+'), bbl);
+	}
+
+	// 1b. Post-DOF commercial evictions & closures (City Marshal, DOHMH, SLA) with named businesses
+	const closings = getClosingsIndex()?.byBbl ?? {};
+	for (const [bbl, sig] of Object.entries(closings)) {
+		if (!sig?.label) continue;
+		const cleanTitle = sig.label
+			.replace(/\s*·\s*(Commercial eviction|Closed|License inactive)\s*$/i, '')
+			.trim();
+		if (!cleanTitle || /^commercial eviction executed$/i.test(cleanTitle)) continue;
+		push(
+			cleanTitle,
+			sig.detail || sig.sources.join('+'),
+			sig.kind === 'evicted' ? 'evicted' : 'closed',
+			sig.sources.join('+'),
+			bbl
+		);
 	}
 
 	// 2. Prebaked NYC DOHMH + DCWP tenants across 11,600+ commercial BBLs
@@ -196,7 +215,16 @@ function getStaticBizIndex(): IndexedBiz[] {
 		f: 'former'
 	};
 	for (const [bbl, rows] of Object.entries(tenants)) {
+		const closing = closings[bbl];
 		for (const [name, cat, src, st] of rows) {
+			// If this BBL already has a 2026 closing/eviction matching this tenant name, skip stale 'active' duplicate
+			if (closing && closing.label) {
+				const nClean = normBiz(name);
+				const cClean = normBiz(closing.label);
+				if (nClean.length >= 4 && (cClean.includes(nClean) || nClean.includes(cClean.split(' ')[0]))) {
+					continue;
+				}
+			}
 			push(name, cat || '', stMap[st] || 'active', src === 'R' ? 'DOHMH' : 'DCWP', bbl);
 		}
 	}

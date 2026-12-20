@@ -42,7 +42,8 @@ if (!process.env.OPENROUTER_API_KEY || !process.env.GOOGLE_MAPS_API_KEY) {
 }
 
 const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || '').trim();
-const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-lite').trim();
+const OPENROUTER_MODEL = (process.env.OPENROUTER_FAST_MODEL || process.env.OPENROUTER_MODEL || 'openai/gpt-6-luna').trim();
+const OPENROUTER_DECISION_MODEL = (process.env.OPENROUTER_DECISION_MODEL || 'google/gemini-decision-2').trim();
 const GOOGLE_MAPS_API_KEY = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
 
 const BORO_UPPER = {
@@ -730,11 +731,63 @@ async function main() {
 		`Incremental cache: ${Object.keys(finalByBbl).length} kept + ${Object.keys(finalRejected).length} rejected reused; ${toClassify.length} candidates to classify`
 	);
 
-	// 4. Classify new/changed candidates via OpenRouter (batched 20 at a time, concurrency 4)
+	// 4. Optional Gemini Decision 2 pre-filter on DOB-only candidates (fast ~200ms, $0 output tokens)
+	//    to drop upstairs apartment / boiler / roof / mechanical noise before generative summarization
+	let filteredToClassify = toClassify;
 	if (toClassify.length > 0 && OPENROUTER_API_KEY) {
+		const dobOnly = toClassify.filter((c) => c.raw.every((r) => r.src === 'DOB'));
+		if (dobOnly.length > 0) {
+			let d2Rejected = 0;
+			const droppedBbls = new Set();
+			await runPool(dobOnly, 8, async (cand) => {
+				try {
+					const res = await fetch('https://openrouter.ai/api/v1/decisions', {
+						method: 'POST',
+						signal: AbortSignal.timeout(6000),
+						headers: {
+							Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+							'Content-Type': 'application/json'
+						},
+						body: JSON.stringify({
+							model: OPENROUTER_DECISION_MODEL,
+							state: `${cand.address}, ${cand.borough}, NY\n${cand.raw.map((r) => `[DOB ${r.date}] ${r.text}`).join('\n')}`,
+							questions: {
+								is_storefront_or_redev: {
+									type: 'noul',
+									instructions:
+										'Do these NYC DOB filings indicate a ground-floor commercial storefront buildout/sign/opening, full building demolition, or new building construction?',
+									criteria: {
+										true: 'Ground-floor retail/restaurant buildout, storefront sign, full demolition, or new building',
+										false: 'Residential apartment work, upper-floor office, boiler/HVAC/plumbing/roof/facade maintenance only'
+									}
+								}
+							}
+						})
+					});
+					if (!res.ok) return;
+					const data = await res.json();
+					const prob = data?.answers?.is_storefront_or_redev?.noul;
+					if (typeof prob === 'number' && prob < 0.3) {
+						finalRejected[cand.bbl] = cand.sig;
+						droppedBbls.add(cand.bbl);
+						d2Rejected++;
+					}
+				} catch {
+					// Fail open to generative classifier
+				}
+			});
+			if (d2Rejected > 0) {
+				console.log(`Gemini Decision 2 pre-filter rejected ${d2Rejected}/${dobOnly.length} non-retail DOB filings.`);
+				filteredToClassify = toClassify.filter((c) => !droppedBbls.has(c.bbl));
+			}
+		}
+	}
+
+	// 5. Classify remaining new/changed candidates via OpenRouter (batched 20 at a time, concurrency 4)
+	if (filteredToClassify.length > 0 && OPENROUTER_API_KEY) {
 		const batches = [];
-		for (let i = 0; i < toClassify.length; i += 20) {
-			batches.push(toClassify.slice(i, i + 20));
+		for (let i = 0; i < filteredToClassify.length; i += 20) {
+			batches.push(filteredToClassify.slice(i, i + 20));
 		}
 		console.log(`Running OpenRouter (${OPENROUTER_MODEL}) on ${batches.length} batches...`);
 		let llmKept = 0;
@@ -786,7 +839,7 @@ async function main() {
 			}
 		});
 		console.log(`OpenRouter classification complete: ${llmKept} kept, ${llmRejected} filtered out`);
-	} else if (toClassify.length > 0) {
+	} else if (!OPENROUTER_API_KEY && toClassify.length > 0) {
 		console.log('OPENROUTER_API_KEY not set — using deterministic fallback for new candidates');
 		for (const cand of toClassify) {
 			const fb = deterministicFallback(cand);

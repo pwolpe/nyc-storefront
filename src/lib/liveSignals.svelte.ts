@@ -1,21 +1,23 @@
 import { browser } from '$app/environment';
-import type { LiveReconciliation, OpeningsIndexFile } from '$lib/types';
+import type { ClosingsIndexFile, LiveReconciliation, OpeningsIndexFile } from '$lib/types';
 
 /**
- * Shared non-blocking client store for post-DOF openings filings and live
+ * Shared non-blocking client store for post-DOF openings/closings filings and live
  * verified reconciliations (reopened / demolished / redevelopment / closed).
  *
- * Loading these lazily off the root +layout.ts critical path cuts initial
- * blocking JSON download by ~43% (~665 KB saved on first paint) while keeping
- * every page (City Map, Cluster, Block, Building) reactively in sync.
+ * Loading these lazily off the root +layout.ts critical path keeps first paint fast
+ * while keeping every page (City Map, Cluster, Block, Building) reactively in sync.
  */
 class LiveSignalsStore {
 	openings = $state<OpeningsIndexFile | null>(null);
+	closings = $state<ClosingsIndexFile | null>(null);
 	liveReconciliations = $state<Record<string, LiveReconciliation>>({});
 	loadedOpenings = $state(false);
+	loadedClosings = $state(false);
 	loadedLive = $state(false);
 
 	private openingsPromise: Promise<void> | null = null;
+	private closingsPromise: Promise<void> | null = null;
 	private livePromise: Promise<void> | null = null;
 	private liveFetchedAt = 0;
 
@@ -77,9 +79,33 @@ class LiveSignalsStore {
 		return this.livePromise;
 	}
 
+	ensureClosings(fetchFn: typeof fetch = fetch): Promise<void> {
+		if (!browser) return Promise.resolve();
+		if (this.loadedClosings) return Promise.resolve();
+		if (this.closingsPromise) return this.closingsPromise;
+
+		this.closingsPromise = fetchFn('/data/nyc-closings-index.json', {
+			priority: 'low' as RequestPriority
+		})
+			.then((r) => (r.ok ? (r.json() as Promise<ClosingsIndexFile>) : null))
+			.then((data) => {
+				if (data) this.closings = data;
+				this.loadedClosings = true;
+			})
+			.catch(() => {
+				this.loadedClosings = true;
+			})
+			.finally(() => {
+				this.closingsPromise = null;
+			});
+
+		return this.closingsPromise;
+	}
+
 	ensureAll(fetchFn: typeof fetch = fetch): void {
 		if (!browser) return;
 		void this.ensureOpenings(fetchFn);
+		void this.ensureClosings(fetchFn);
 		void this.ensureLiveReconciliations(fetchFn);
 	}
 

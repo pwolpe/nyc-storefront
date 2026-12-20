@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	computeLl33Grade,
 	detectActiveSidewalkShed,
+	extractNotableBuildingSignals,
 	parseBedbugRow,
 	parseEnergyRow,
 	parseEvictionRows,
@@ -186,4 +187,35 @@ test('parseEvictionRows summarizes residential and commercial City Marshal evict
 		}
 	);
 	assert.equal(parseEvictionRows([]), null);
+});
+
+test('extractNotableBuildingSignals stays silent on clean buildings and prioritizes true exceptions', () => {
+	const clean = extractNotableBuildingSignals({
+		facadeSafety: { status: 'SAFE', label: 'Safe', cycle: '9', filingDate: '2025-01-01' },
+		energyGrade: { reportYear: '2024', score: 88, grade: 'A', ghgTons: 50, siteEui: 40 },
+		bedbugInfested: 0,
+		hpdClassC: 1,
+		lastSale: { date: '2016-05-01', amount: 4500000 }
+	});
+	assert.deepEqual(clean, []);
+
+	const notable = extractNotableBuildingSignals({
+		facadeSafety: { status: 'UNSAFE', label: 'Unsafe', cycle: '9', filingDate: '2025-06-01' },
+		taxLien: { month: '2025-06-01', cycle: 'Final Sale', waterDebtOnly: false },
+		marshalEvictions: { total: 4, commercial: 2, residential: 2, latestDate: '2026-04-01' },
+		hpdClassC: 7,
+		lastSale: { date: '2024-09-12', amount: 12400000 },
+		builtFar: 2.0,
+		maxAllowedFar: 6.0,
+		unusedFarRatio: 0.67,
+		safetyCorridorName: 'Steinway Street'
+	});
+	assert.equal(notable.length, 5, 'caps signals to keep hero scannable');
+	assert.equal(notable[0].key, 'll11-unsafe');
+	assert.equal(notable[1].key, 'tax-lien');
+	assert.equal(notable[2].key, 'evictions-comm');
+	assert.equal(notable[3].key, 'hpd-c');
+	assert.equal(notable[4].key, 'acris-sale');
+	assert.equal(notable[4].label, 'Sold $12.4M (2024)');
+	assert.equal(notable[4].action, 'acris');
 });

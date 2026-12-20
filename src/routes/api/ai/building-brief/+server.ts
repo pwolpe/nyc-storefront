@@ -22,12 +22,16 @@ import {
 } from '$lib/server/aiGuard';
 import { clearLiveReconciliation, recordLiveReconciliation } from '$lib/server/liveLedger';
 import { lookupOpeningSignal } from '$lib/server/openingsIndex';
+import { lookupClosingSignal } from '$lib/server/closingsIndex';
 import {
 	callOpenRouter,
+	callOpenRouterDecision,
+	getDecisionModel,
 	getDefaultModel,
 	getFastModel,
 	getOpenRouterKey,
 	streamOpenRouter,
+	type DecisionNoulAnswer,
 	type OpenRouterCitation
 } from '$lib/server/openrouter';
 import { isRealGroundFloorPlace } from '$lib/stackingPlan';
@@ -552,7 +556,11 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		lookupOpeningSignal(bbl) ??
 		aliasBbls.map((a) => lookupOpeningSignal(a)).find((s): s is NonNullable<typeof s> => Boolean(s)) ??
 		null;
-	const hasPostDofSignal = Boolean(postDofFiling);
+	const postDofClosing =
+		lookupClosingSignal(bbl) ??
+		aliasBbls.map((a) => lookupClosingSignal(a)).find((s): s is NonNullable<typeof s> => Boolean(s)) ??
+		null;
+	const hasPostDofSignal = Boolean(postDofFiling || postDofClosing);
 
 	const recordReconciliationWithAliases = (rec: LiveReconciliation | null | undefined) => {
 		if (!rec) {
@@ -759,6 +767,16 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						raw: postDofFiling.raw
 					}
 				: null,
+			postDofClosing: postDofClosing
+				? {
+						kind: postDofClosing.kind,
+						label: postDofClosing.label,
+						detail: postDofClosing.detail,
+						sources: postDofClosing.sources,
+						date: postDofClosing.date,
+						raw: postDofClosing.raw
+					}
+				: null,
 			dofYears: (payload.dofYears || []).slice(0, 7),
 			tenants: (payload.tenants || []).slice(0, 6),
 			permits: (payload.permits || []).slice(0, 4),
@@ -845,7 +863,7 @@ ${JSON.stringify(compactFacts)}`;
 				isRealGroundFloorPlace(p) &&
 				(p.reviewCount ?? 0) >= 5
 		);
-		const useOnlineSearch = !(
+		let useOnlineSearch = !(
 			!isResidentialOnly &&
 			latestDofRow &&
 			latestDofRow.vacant === 0 &&
@@ -854,6 +872,47 @@ ${JSON.stringify(compactFacts)}`;
 			!payload.droppedFiling &&
 			hasStrongLiveOpenPlace
 		);
+
+		// Fast ~250ms Gemini Decision 2 gate: skip slow :online web search when DOF + Places already clearly settle a steady open storefront
+		if (
+			useOnlineSearch &&
+			!isResidentialOnly &&
+			latestDofRow &&
+			latestDofRow.vacant === 0 &&
+			livePlaces.length > 0 &&
+			!hasPostDofSignal
+		) {
+			try {
+				const gate = await callOpenRouterDecision({
+					apiKey,
+					model: getDecisionModel(platform),
+					timeoutMs: 2500,
+					state: JSON.stringify({
+						address: payload.address,
+						dofLatest: latestDofRow,
+						livePlaces: compactFacts.liveGooglePlaces,
+						recentPermits: (payload.permits || []).slice(0, 2)
+					}),
+					questions: {
+						needs_web_search: {
+							type: 'noul',
+							instructions:
+								'Does this NYC storefront need live web search to resolve an ambiguity, closing, renovation, or missing tenant, or do the DOF + Google Places records already clearly show a steady operating storefront?',
+							criteria: {
+								true: 'Ambiguous status, conflicting signals, notable recent permit, or likely closing/turnover that needs web verification',
+								false: 'Steady, clearly operating ground-floor storefront already confirmed by DOF and Google Places'
+							}
+						}
+					}
+				});
+				const ans = gate.answers.needs_web_search as DecisionNoulAnswer | undefined;
+				if (ans && ans.noul < 0.25) {
+					useOnlineSearch = false;
+				}
+			} catch {
+				// Fail open to default heuristic
+			}
+		}
 
 		let data: BuildingBriefResponse;
 

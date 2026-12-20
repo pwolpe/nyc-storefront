@@ -1,0 +1,1375 @@
+{
+  "source": "NYC Mayor's Office / NYC DOT — Vision Zero Priority Corridors (2021–2025 KSI)",
+  "announcedAt": "2026-12-18",
+  "url": "https://www.nyc.gov/mayors-office/news/2026/12/mayor-mamdani-announces-safety-upgrades-for-new-york-city-s-most",
+  "targetCompletionYear": 2029,
+  "totalCorridors": 195,
+  "totalMiles": 553.9,
+  "corridors": [
+    {
+      "borough": "Bronx",
+      "name": "138th Street",
+      "from": "Exterior Street",
+      "to": "Locust Avenue",
+      "miles": 1.6
+    },
+    {
+      "borough": "Bronx",
+      "name": "149th Street",
+      "from": "145th Street Bridge",
+      "to": "Oak Point Avenue",
+      "miles": 2
+    },
+    {
+      "borough": "Bronx",
+      "name": "161st Street",
+      "from": "Elton Avenue",
+      "to": "Jerome Avenue",
+      "miles": 1.1
+    },
+    {
+      "borough": "Bronx",
+      "name": "167th Street",
+      "from": "Jerome Avenue",
+      "to": "Boston Road",
+      "miles": 1.2
+    },
+    {
+      "borough": "Bronx",
+      "name": "170th Street",
+      "from": "University Avenue",
+      "to": "Clay Avenue",
+      "miles": 1.2
+    },
+    {
+      "borough": "Bronx",
+      "name": "180th Street",
+      "from": "Webster Avenue",
+      "to": "Bronx River Avenue",
+      "miles": 1.7
+    },
+    {
+      "borough": "Bronx",
+      "name": "184th Street",
+      "from": "Aqueduct Avenue East",
+      "to": "Arthur Avenue",
+      "miles": 1.1
+    },
+    {
+      "borough": "Bronx",
+      "name": "Bailey Avenue",
+      "from": "Sedgwick Avenue",
+      "to": "Van Cortlandt Park South",
+      "miles": 1.8
+    },
+    {
+      "borough": "Bronx",
+      "name": "Bainbridge Avenue",
+      "from": "East Fordham Road",
+      "to": "Jerome Avenue",
+      "miles": 2.1
+    },
+    {
+      "borough": "Bronx",
+      "name": "Boston Road",
+      "from": "Bronx Park South",
+      "to": "Third Avenue",
+      "miles": 2.3
+    },
+    {
+      "borough": "Bronx",
+      "name": "Broadway",
+      "from": "Westchester County Line",
+      "to": "West 230th Street",
+      "miles": 2.5
+    },
+    {
+      "borough": "Bronx",
+      "name": "Bronx River Avenue",
+      "from": "Story Avenue",
+      "to": "East 177th Street",
+      "miles": 1.3
+    },
+    {
+      "borough": "Bronx",
+      "name": "Fordham Road",
+      "from": "University Heights Bridge",
+      "to": "Pelham Parkway",
+      "miles": 2.3
+    },
+    {
+      "borough": "Bronx",
+      "name": "Grand Concourse",
+      "from": "East 138th Street",
+      "to": "Mosholu Parkway",
+      "miles": 5.3
+    },
+    {
+      "borough": "Bronx",
+      "name": "Gun Hill Road",
+      "from": "Mosholu Parkway",
+      "to": "Stillwell Avenue",
+      "miles": 3.5
+    },
+    {
+      "borough": "Bronx",
+      "name": "Hunts Point Avenue",
+      "from": "Southern Boulevard",
+      "to": "East Bay Avenue",
+      "miles": 1
+    },
+    {
+      "borough": "Bronx",
+      "name": "Jerome Avenue",
+      "from": "Macombs Dam Bridge",
+      "to": "East 233rd Street",
+      "miles": 5.8
+    },
+    {
+      "borough": "Bronx",
+      "name": "Kingsbridge Road",
+      "from": "Exterior Street",
+      "to": "East Fordham Road",
+      "miles": 1.2
+    },
+    {
+      "borough": "Bronx",
+      "name": "Morris Avenue",
+      "from": "East 161st Street",
+      "to": "East 175th Street",
+      "miles": 1.6
+    },
+    {
+      "borough": "Bronx",
+      "name": "Prospect Avenue",
+      "from": "Southern Boulevard",
+      "to": "Crotona Park South",
+      "miles": 1.6
+    },
+    {
+      "borough": "Bronx",
+      "name": "Southern Boulevard",
+      "from": "Bronx Park East",
+      "to": "Bruckner Boulevard",
+      "miles": 5.6
+    },
+    {
+      "borough": "Bronx",
+      "name": "St Anns Avenue",
+      "from": "East 132nd Street",
+      "to": "East 161st Street",
+      "miles": 1.5
+    },
+    {
+      "borough": "Bronx",
+      "name": "Third Avenue",
+      "from": "East 138th Street",
+      "to": "East Fordham Road",
+      "miles": 4.3
+    },
+    {
+      "borough": "Bronx",
+      "name": "Tremont Avenue",
+      "from": "Sedgwick Avenue",
+      "to": "Schurz Avenue",
+      "miles": 7.1
+    },
+    {
+      "borough": "Bronx",
+      "name": "University Avenue",
+      "from": "Washington Bridge",
+      "to": "Reservoir Avenue",
+      "miles": 2.4
+    },
+    {
+      "borough": "Bronx",
+      "name": "Webster Avenue",
+      "from": "East 165th Street",
+      "to": "Nereid Avenue",
+      "miles": 6
+    },
+    {
+      "borough": "Bronx",
+      "name": "Westchester Avenue",
+      "from": "Bronx River Avenue",
+      "to": "Hugh J Grant Circle",
+      "miles": 1.2
+    },
+    {
+      "borough": "Bronx",
+      "name": "Westchester Avenue",
+      "from": "Third Avenue",
+      "to": "Westchester Avenue Bridge",
+      "miles": 2
+    },
+    {
+      "borough": "Bronx",
+      "name": "White Plains Road",
+      "from": "East 243rd Street",
+      "to": "Boston Road",
+      "miles": 3.5
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Albany Avenue",
+      "from": "Snyder Avenue",
+      "to": "Decatur Street",
+      "miles": 2.2
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Atlantic Avenue",
+      "from": "Bridge Park Drive",
+      "to": "Eldert Lane",
+      "miles": 7.3
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Avenue D",
+      "from": "Flatbush Avenue",
+      "to": "East 57th Street",
+      "miles": 1.7
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Avenue H",
+      "from": "Campus Road",
+      "to": "Paerdegat Avenue South",
+      "miles": 1.5
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Avenue J",
+      "from": "Dahill Road",
+      "to": "Ralph Avenue",
+      "miles": 3.1
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Avenue J",
+      "from": "East 80th Street",
+      "to": "East 108th Street",
+      "miles": 1.4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Avenue P",
+      "from": "Bay Parkway",
+      "to": "East 21st Street",
+      "miles": 1.9
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Bedford Avenue",
+      "from": "Emmons Avenue",
+      "to": "Manhattan Avenue",
+      "miles": 10.2
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Beverley Road",
+      "from": "Church Avenue",
+      "to": "Flatbush Avenue",
+      "miles": 1.1
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Broadway",
+      "from": "Bedford Avenue",
+      "to": "Jamaica Avenue",
+      "miles": 4.1
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Bushwick Avenue",
+      "from": "Maspeth Avenue",
+      "to": "Jamaica Avenue",
+      "miles": 3.6
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Caton Avenue",
+      "from": "Fort Hamilton Parkway",
+      "to": "Bedford Avenue",
+      "miles": 1.5
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Church Avenue",
+      "from": "East 98th Street",
+      "to": "37th Street",
+      "miles": 4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Coney Island Avenue",
+      "from": "Coney Island Boardwalk",
+      "to": "Park Circle",
+      "miles": 5.6
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Eastern Parkway",
+      "from": "Plaza St East",
+      "to": "Bushwick Avenue",
+      "miles": 3.9
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Empire Boulevard",
+      "from": "Flatbush Avenue",
+      "to": "East New York Avenue",
+      "miles": 1.7
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Flatbush Avenue",
+      "from": "Marine Parkway Bridge",
+      "to": "Grand Army Plaza",
+      "miles": 8
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Flatbush Avenue",
+      "from": "Fulton Street",
+      "to": "Grand Army Plaza",
+      "miles": 1.1
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Flushing Avenue",
+      "from": "Navy Street",
+      "to": "Seneca Avenue",
+      "miles": 3.4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Fourth Avenue",
+      "from": "Shore Road",
+      "to": "Flatbush Avenue",
+      "miles": 6
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Fulton Street",
+      "from": "Adams Street",
+      "to": "Broadway",
+      "miles": 5
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Glenwood Road",
+      "from": "Avenue H",
+      "to": "Louisiana Avenue",
+      "miles": 2
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Grand Street",
+      "from": "Rodney Street",
+      "to": "Metropolitan Avenue",
+      "miles": 1.2
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Howard Avenue",
+      "from": "East 98th Street",
+      "to": "Broadway",
+      "miles": 2
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Jamaica Avenue",
+      "from": "Broadway",
+      "to": "Eldert Lane",
+      "miles": 2
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Linden Boulevard",
+      "from": "Flatbush Avenue",
+      "to": "78th Street",
+      "miles": 5.7
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Malcolm X Boulevard",
+      "from": "Fulton Street",
+      "to": "Broadway",
+      "miles": 1.1
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Marcus Garvey Boulevard",
+      "from": "Fulton Street",
+      "to": "Broadway",
+      "miles": 1.4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Marcy Avenue",
+      "from": "Fulton Street",
+      "to": "Flushing Avenue",
+      "miles": 1.4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Morgan Avenue",
+      "from": "Flushing Avenue",
+      "to": "Norman Avenue",
+      "miles": 1.8
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Myrtle Avenue",
+      "from": "Duffield Street",
+      "to": "Wyckoff Avenue",
+      "miles": 3.9
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Neptune Avenue",
+      "from": "West 37th Street",
+      "to": "Shore Boulevard",
+      "miles": 2.6
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "New Lots Avenue",
+      "from": "Hegeman Avenue",
+      "to": "Montauk Avenue",
+      "miles": 1.7
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Ocean Avenue",
+      "from": "Emmons Avenue",
+      "to": "Flatbush Avenue",
+      "miles": 5.5
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Ocean Parkway",
+      "from": "Surf Avenue",
+      "to": "Church Avenue",
+      "miles": 4.9
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Parkside Avenue",
+      "from": "Park Circle",
+      "to": "New York Avenue",
+      "miles": 1.4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Pennsylvania Avenue",
+      "from": "Jamaica Avenue",
+      "to": "Belt Parkway",
+      "miles": 2.8
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Pitkin Avenue",
+      "from": "75th Street",
+      "to": "Eastern Parkway",
+      "miles": 3.2
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Quentin Road",
+      "from": "West Seventh Street",
+      "to": "East 13th Street",
+      "miles": 1.1
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Ralph Avenue",
+      "from": "East 98th Street",
+      "to": "Broadway",
+      "miles": 1.9
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Remsen Avenue",
+      "from": "East New York Avenue",
+      "to": "Seaview Avenue",
+      "miles": 2.9
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Rochester Avenue",
+      "from": "East New York Avenue",
+      "to": "Fulton Street",
+      "miles": 1
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Rockaway Avenue",
+      "from": "Broadway",
+      "to": "Rockaway Parkway",
+      "miles": 2.5
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Rockaway Parkway",
+      "from": "Avenue D",
+      "to": "Belt Parkway",
+      "miles": 1.8
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Rockaway Parkway",
+      "from": "East New York Avenue",
+      "to": "Ditmas Avenue",
+      "miles": 1.4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Saratoga Avenue",
+      "from": "Broadway",
+      "to": "East New York Avenue",
+      "miles": 1.2
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Schenectady Avenue",
+      "from": "Winthrop Street",
+      "to": "Fulton Street",
+      "miles": 1.5
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Seaview Avenue",
+      "from": "Paerdegat Avenue North",
+      "to": "East 108th Street",
+      "miles": 1.4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "St Johns Place",
+      "from": "Plaza St East",
+      "to": "East New York Avenue",
+      "miles": 2.8
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Sutter Avenue",
+      "from": "East 98th Street",
+      "to": "South Conduit Avenue",
+      "miles": 3.3
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Third Avenue",
+      "from": "Shore Road",
+      "to": "Schermerhorn Street",
+      "miles": 6.3
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Tompkins Avenue",
+      "from": "Fulton Street",
+      "to": "Flushing Avenue",
+      "miles": 1.4
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Troy Avenue",
+      "from": "Winthrop Street",
+      "to": "Fulton Street",
+      "miles": 1.5
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Union Avenue",
+      "from": "Flushing Avenue",
+      "to": "North 12th Street",
+      "miles": 1.3
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Union Street",
+      "from": "Union St Bridge",
+      "to": "Plaza St West",
+      "miles": 1
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Utica Avenue",
+      "from": "Fulton Street",
+      "to": "Avenue S",
+      "miles": 4.6
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Vanderbilt Avenue",
+      "from": "Flushing Avenue",
+      "to": "Grand Army Plaza",
+      "miles": 1.7
+    },
+    {
+      "borough": "Brooklyn",
+      "name": "Washington Avenue",
+      "from": "Lincoln Road",
+      "to": "Flushing Avenue",
+      "miles": 2.6
+    },
+    {
+      "borough": "Manhattan",
+      "name": "116th Street",
+      "from": "Morningside Avenue",
+      "to": "Franklin D Roosevelt Drive",
+      "miles": 1.6
+    },
+    {
+      "borough": "Manhattan",
+      "name": "11th Avenue",
+      "from": "West 14th Street",
+      "to": "West 59th Street",
+      "miles": 2.3
+    },
+    {
+      "borough": "Manhattan",
+      "name": "125th Street",
+      "from": "Henry Hudson Parkway",
+      "to": "First Avenue",
+      "miles": 2.1
+    },
+    {
+      "borough": "Manhattan",
+      "name": "12th Avenue",
+      "from": "West 22nd Street",
+      "to": "West 59th Street",
+      "miles": 1.9
+    },
+    {
+      "borough": "Manhattan",
+      "name": "145th Street",
+      "from": "145th Street Bridge",
+      "to": "Riverside Drive",
+      "miles": 1.2
+    },
+    {
+      "borough": "Manhattan",
+      "name": "34th Street",
+      "from": "12th Avenue",
+      "to": "Franklin D Roosevelt Drive",
+      "miles": 2
+    },
+    {
+      "borough": "Manhattan",
+      "name": "42nd Street",
+      "from": "12th Avenue",
+      "to": "Franklin D Roosevelt Drive",
+      "miles": 2
+    },
+    {
+      "borough": "Manhattan",
+      "name": "57th Street",
+      "from": "12th Avenue",
+      "to": "Sutton Place",
+      "miles": 2
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Adam Clayton Powell Jr Boulevard",
+      "from": "Central Park North",
+      "to": "West 155th Street",
+      "miles": 2.3
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Audubon Avenue",
+      "from": "West 165th Street",
+      "to": "Fort George Avenue",
+      "miles": 1.5
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Broadway",
+      "from": "Columbus Circle",
+      "to": "Broadway Bridge",
+      "miles": 8.5
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Canal Street",
+      "from": "West Street",
+      "to": "Manhattan Bridge",
+      "miles": 1.1
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Central Park West",
+      "from": "Columbus Circle",
+      "to": "Frederick Douglass Circle",
+      "miles": 2.5
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Eighth Avenue",
+      "from": "Hudson Street",
+      "to": "Columbus Circle",
+      "miles": 2.5
+    },
+    {
+      "borough": "Manhattan",
+      "name": "First Avenue",
+      "from": "East Houston Street",
+      "to": "East 127th Street",
+      "miles": 6.4
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Frederick Douglass Boulevard",
+      "from": "Frederick Douglass Circle",
+      "to": "Harlem River Drive",
+      "miles": 2.5
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Houston Street",
+      "from": "West Street",
+      "to": "Franklin D Roosevelt Drive",
+      "miles": 2.1
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Lenox Avenue",
+      "from": "Central Park North",
+      "to": "West 145th Street",
+      "miles": 1.8
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Ninth Avenue",
+      "from": "West 59th Street",
+      "to": "West 14th Street",
+      "miles": 2.2
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Second Avenue",
+      "from": "East Houston Street",
+      "to": "Harlem River Drive",
+      "miles": 6.4
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Seventh Avenue",
+      "from": "West 11th Street",
+      "to": "Central Park South",
+      "miles": 2.4
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Sixth Avenue",
+      "from": "Franklin Street",
+      "to": "Central Park South",
+      "miles": 3.7
+    },
+    {
+      "borough": "Manhattan",
+      "name": "St Nicholas Avenue",
+      "from": "West 162nd Street",
+      "to": "Fort George Hill",
+      "miles": 1.7
+    },
+    {
+      "borough": "Manhattan",
+      "name": "Third Avenue",
+      "from": "St Marks Place",
+      "to": "East 128th Street",
+      "miles": 6
+    },
+    {
+      "borough": "Queens",
+      "name": "103rd Avenue",
+      "from": "133rd Street",
+      "to": "Liberty Avenue",
+      "miles": 2.3
+    },
+    {
+      "borough": "Queens",
+      "name": "107th Avenue",
+      "from": "104th Street",
+      "to": "Van Wyck Expressway",
+      "miles": 1.5
+    },
+    {
+      "borough": "Queens",
+      "name": "108th Street",
+      "from": "Astoria Boulevard",
+      "to": "71st Avenue",
+      "miles": 2.9
+    },
+    {
+      "borough": "Queens",
+      "name": "109th Avenue",
+      "from": "142nd Street",
+      "to": "Rockaway Boulevard",
+      "miles": 1.7
+    },
+    {
+      "borough": "Queens",
+      "name": "111th Street",
+      "from": "Corona Avenue",
+      "to": "37th Avenue",
+      "miles": 1
+    },
+    {
+      "borough": "Queens",
+      "name": "135th Avenue",
+      "from": "114th Street",
+      "to": "131st Street",
+      "miles": 1
+    },
+    {
+      "borough": "Queens",
+      "name": "150th Street",
+      "from": "Sutphin Boulevard",
+      "to": "Grand Central Parkway",
+      "miles": 1.6
+    },
+    {
+      "borough": "Queens",
+      "name": "164th Street",
+      "from": "Hillside Avenue",
+      "to": "Pidgeon Meadow Road",
+      "miles": 2.9
+    },
+    {
+      "borough": "Queens",
+      "name": "21st Street",
+      "from": "20th Avenue",
+      "to": "50th Avenue",
+      "miles": 3.5
+    },
+    {
+      "borough": "Queens",
+      "name": "30th Avenue",
+      "from": "Eighth Street",
+      "to": "57th Street",
+      "miles": 1.7
+    },
+    {
+      "borough": "Queens",
+      "name": "31st Street",
+      "from": "Northern Boulevard",
+      "to": "20th Avenue",
+      "miles": 2.4
+    },
+    {
+      "borough": "Queens",
+      "name": "31st Avenue",
+      "from": "Vernon Boulevard",
+      "to": "Astoria Boulevard",
+      "miles": 3.9
+    },
+    {
+      "borough": "Queens",
+      "name": "32nd Avenue",
+      "from": "51st Street",
+      "to": "108th Street",
+      "miles": 2.5
+    },
+    {
+      "borough": "Queens",
+      "name": "34th Avenue",
+      "from": "94th Street",
+      "to": "114th Street",
+      "miles": 1
+    },
+    {
+      "borough": "Queens",
+      "name": "34th Avenue",
+      "from": "Vernon Boulevard",
+      "to": "Northern Boulevard",
+      "miles": 1.6
+    },
+    {
+      "borough": "Queens",
+      "name": "37th Avenue",
+      "from": "Woodside Avenue",
+      "to": "114th Street",
+      "miles": 3
+    },
+    {
+      "borough": "Queens",
+      "name": "39th Street",
+      "from": "51st Avenue",
+      "to": "Northern Boulevard",
+      "miles": 1.1
+    },
+    {
+      "borough": "Queens",
+      "name": "48th Street",
+      "from": "Northern Boulevard",
+      "to": "Brooklyn-queens Expressway",
+      "miles": 1
+    },
+    {
+      "borough": "Queens",
+      "name": "69th Street",
+      "from": "Metropolitan Avenue",
+      "to": "Broadway",
+      "miles": 2.7
+    },
+    {
+      "borough": "Queens",
+      "name": "74th Street",
+      "from": "30th Avenue",
+      "to": "Woodside Avenue",
+      "miles": 1.2
+    },
+    {
+      "borough": "Queens",
+      "name": "82nd Street",
+      "from": "Grand Central Parkway",
+      "to": "Baxter Avenue",
+      "miles": 1.5
+    },
+    {
+      "borough": "Queens",
+      "name": "Archer Avenue",
+      "from": "Van Wyck Expressway",
+      "to": "168th Street",
+      "miles": 1.3
+    },
+    {
+      "borough": "Queens",
+      "name": "Astoria Boulevard North",
+      "from": "31st Street",
+      "to": "80th Street",
+      "miles": 1.6
+    },
+    {
+      "borough": "Queens",
+      "name": "Astoria Boulevard South",
+      "from": "32nd Street",
+      "to": "80th Street",
+      "miles": 1.5
+    },
+    {
+      "borough": "Queens",
+      "name": "Astoria Boulevard",
+      "from": "114th Street",
+      "to": "80th Street",
+      "miles": 1.9
+    },
+    {
+      "borough": "Queens",
+      "name": "Beach Channel Drive",
+      "from": "Beach 79th Street",
+      "to": "Nassau County Line",
+      "miles": 3.5
+    },
+    {
+      "borough": "Queens",
+      "name": "Bowne Street",
+      "from": "Northern Boulevard",
+      "to": "Rose Avenue",
+      "miles": 1.4
+    },
+    {
+      "borough": "Queens",
+      "name": "Broadway",
+      "from": "Queens Boulevard",
+      "to": "Vernon Boulevard",
+      "miles": 3.9
+    },
+    {
+      "borough": "Queens",
+      "name": "College Point Boulevard",
+      "from": "Fifth Avenue",
+      "to": "Horace Harding Expressway",
+      "miles": 4.1
+    },
+    {
+      "borough": "Queens",
+      "name": "Conduit Avenue",
+      "from": "Albert Road",
+      "to": "135th Street",
+      "miles": 1.7
+    },
+    {
+      "borough": "Queens",
+      "name": "Conduit Avenue",
+      "from": "75th Street",
+      "to": "Raleigh Street",
+      "miles": 1.4
+    },
+    {
+      "borough": "Queens",
+      "name": "Conduit Avenue",
+      "from": "75th Street",
+      "to": "Cross Bay Boulevard",
+      "miles": 1.1
+    },
+    {
+      "borough": "Queens",
+      "name": "Cypress Avenue",
+      "from": "Flushing Avenue",
+      "to": "Cypress Hills Street",
+      "miles": 2.5
+    },
+    {
+      "borough": "Queens",
+      "name": "Eliot Avenue",
+      "from": "Metropolitan Avenue",
+      "to": "Woodhaven Boulevard",
+      "miles": 2.1
+    },
+    {
+      "borough": "Queens",
+      "name": "Forest Avenue",
+      "from": "Metropolitan Avenue",
+      "to": "75th Avenue",
+      "miles": 1.2
+    },
+    {
+      "borough": "Queens",
+      "name": "Fresh Pond Road",
+      "from": "Flushing Avenue",
+      "to": "Myrtle Avenue",
+      "miles": 1.5
+    },
+    {
+      "borough": "Queens",
+      "name": "Grand Avenue",
+      "from": "Grand Street Bridge",
+      "to": "Queens Boulevard",
+      "miles": 2.8
+    },
+    {
+      "borough": "Queens",
+      "name": "Guy R Brewer Boulevard",
+      "from": "Rockaway Boulevard",
+      "to": "Jamaica Avenue",
+      "miles": 3.7
+    },
+    {
+      "borough": "Queens",
+      "name": "Hempstead Avenue",
+      "from": "Cross Island Parkway",
+      "to": "Jamaica Avenue",
+      "miles": 1.1
+    },
+    {
+      "borough": "Queens",
+      "name": "Hillside Avenue",
+      "from": "Myrtle Avenue",
+      "to": "Nassau County Line",
+      "miles": 7.7
+    },
+    {
+      "borough": "Queens",
+      "name": "Jackson Avenue",
+      "from": "Vernon Boulevard",
+      "to": "Queens Boulevard",
+      "miles": 1
+    },
+    {
+      "borough": "Queens",
+      "name": "Jamaica Avenue",
+      "from": "Cross Island Parkway",
+      "to": "Eldert Lane",
+      "miles": 8.2
+    },
+    {
+      "borough": "Queens",
+      "name": "Junction Boulevard",
+      "from": "32nd Avenue",
+      "to": "Queens Boulevard",
+      "miles": 2.1
+    },
+    {
+      "borough": "Queens",
+      "name": "Kissena Boulevard",
+      "from": "41st Avenue",
+      "to": "75th Avenue",
+      "miles": 2.8
+    },
+    {
+      "borough": "Queens",
+      "name": "Lefferts Boulevard",
+      "from": "Rockaway Boulevard",
+      "to": "Kew Gardens Road",
+      "miles": 2.6
+    },
+    {
+      "borough": "Queens",
+      "name": "Lefferts Boulevard",
+      "from": "Rockaway Boulevard",
+      "to": "Nassau Expressway",
+      "miles": 1.3
+    },
+    {
+      "borough": "Queens",
+      "name": "Liberty Avenue",
+      "from": "Drew Street",
+      "to": "Farmers Boulevard",
+      "miles": 5.7
+    },
+    {
+      "borough": "Queens",
+      "name": "Linden Boulevard",
+      "from": "Rockaway Boulevard",
+      "to": "Cross Island Parkway",
+      "miles": 5.6
+    },
+    {
+      "borough": "Queens",
+      "name": "Linden Place",
+      "from": "23rd Avenue",
+      "to": "Northern Boulevard",
+      "miles": 1.1
+    },
+    {
+      "borough": "Queens",
+      "name": "Main Street",
+      "from": "Northern Boulevard",
+      "to": "Queens Boulevard",
+      "miles": 4.1
+    },
+    {
+      "borough": "Queens",
+      "name": "Merrick Boulevard",
+      "from": "Hillside Avenue",
+      "to": "Hook Creek Boulevard",
+      "miles": 4.9
+    },
+    {
+      "borough": "Queens",
+      "name": "Northern Boulevard",
+      "from": "Flushing Bridge",
+      "to": "41st Avenue",
+      "miles": 5.5
+    },
+    {
+      "borough": "Queens",
+      "name": "Northern Boulevard",
+      "from": "Flushing Bridge",
+      "to": "Little Neck Bridge",
+      "miles": 4.7
+    },
+    {
+      "borough": "Queens",
+      "name": "Parsons Boulevard",
+      "from": "Archer Avenue",
+      "to": "Horace Harding Expressway",
+      "miles": 2.6
+    },
+    {
+      "borough": "Queens",
+      "name": "Queens Boulevard",
+      "from": "Jamaica Avenue",
+      "to": "Jackson Avenue",
+      "miles": 7.8
+    },
+    {
+      "borough": "Queens",
+      "name": "Queens Plaza",
+      "from": "Vernon Boulevard",
+      "to": "Northern Boulevard",
+      "miles": 1.5
+    },
+    {
+      "borough": "Queens",
+      "name": "Rockaway Boulevard",
+      "from": "Third Street",
+      "to": "90th Avenue",
+      "miles": 8.2
+    },
+    {
+      "borough": "Queens",
+      "name": "Roosevelt Avenue",
+      "from": "Queens Boulevard",
+      "to": "Van Wyck Expressway",
+      "miles": 4.2
+    },
+    {
+      "borough": "Queens",
+      "name": "Steinway Street",
+      "from": "Northern Boulevard",
+      "to": "Berrian Boulevard",
+      "miles": 2.5
+    },
+    {
+      "borough": "Queens",
+      "name": "Sutphin Boulevard",
+      "from": "Hillside Avenue",
+      "to": "Rockaway Boulevard",
+      "miles": 2.7
+    },
+    {
+      "borough": "Queens",
+      "name": "Union Street",
+      "from": "Franklin Avenue",
+      "to": "25th Road",
+      "miles": 1.4
+    },
+    {
+      "borough": "Queens",
+      "name": "Van Wyck Expressway",
+      "from": "North Conduit Avenue",
+      "to": "138th Street",
+      "miles": 2.8
+    },
+    {
+      "borough": "Queens",
+      "name": "Woodhaven Boulevard",
+      "from": "Queens Boulevard",
+      "to": "Rockaway Boulevard",
+      "miles": 4.1
+    },
+    {
+      "borough": "Queens",
+      "name": "Woodside Avenue",
+      "from": "Northern Boulevard",
+      "to": "80th Street",
+      "miles": 1.8
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Arden Avenue",
+      "from": "West Shore Expressway",
+      "to": "Mayberry Promenade",
+      "miles": 3.2
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Bay Street",
+      "from": "Hyatt Street",
+      "to": "North Road",
+      "miles": 2.9
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Broadway",
+      "from": "Clove Road",
+      "to": "Richmond Terrace",
+      "miles": 1.2
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Castleton Avenue",
+      "from": "Nicholas Avenue",
+      "to": "Brook Street",
+      "miles": 3.2
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Forest Avenue",
+      "from": "Gulf Avenue",
+      "to": "Victory Boulevard",
+      "miles": 5.2
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Goethals Road North",
+      "from": "Western Avenue",
+      "to": "Richmond Avenue",
+      "miles": 1.9
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Hylan Boulevard",
+      "from": "Edgewater Street",
+      "to": "Olga Place",
+      "miles": 1.2
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Hylan Boulevard",
+      "from": "Satterlee Street",
+      "to": "Narrows Road South",
+      "miles": 13.1
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Jewett Avenue",
+      "from": "Victory Boulevard",
+      "to": "Richmond Terrace",
+      "miles": 1.7
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Narrows Road North",
+      "from": "Little Clove Road",
+      "to": "Lincoln Place",
+      "miles": 2
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Narrows Road South",
+      "from": "Richmond Road",
+      "to": "Lily Pond Avenue",
+      "miles": 1.6
+    },
+    {
+      "borough": "Staten Island",
+      "name": "New Dorp Lane",
+      "from": "Richmond Road",
+      "to": "Cedar Grove Avenue",
+      "miles": 1.5
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Page Avenue",
+      "from": "South Bridge Street",
+      "to": "Ottavio Promenade",
+      "miles": 1.6
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Richmond Avenue",
+      "from": "Tennyson Drive",
+      "to": "Willow Road West",
+      "miles": 7.2
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Richmond Hill Road",
+      "from": "Richmond Avenue",
+      "to": "Arthur Kill Road",
+      "miles": 1.7
+    },
+    {
+      "borough": "Staten Island",
+      "name": "South Avenue",
+      "from": "Meredith Avenue",
+      "to": "Richmond Terrace",
+      "miles": 3.5
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Targee Street",
+      "from": "Sparkill Avenue",
+      "to": "Van Duzer Street",
+      "miles": 2.1
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Van Duzer Street",
+      "from": "Richmond Road",
+      "to": "Victory Boulevard",
+      "miles": 2
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Victory Boulevard",
+      "from": "Minthorne Street",
+      "to": "Wild Avenue",
+      "miles": 8.1
+    },
+    {
+      "borough": "Staten Island",
+      "name": "Willow Road East",
+      "from": "Victory Boulevard",
+      "to": "Forest Avenue",
+      "miles": 1.2
+    }
+  ]
+}

@@ -46,7 +46,7 @@
 		name: string;
 		address: string;
 		category: string;
-		status: 'reopened' | 'opening' | 'active' | 'recent' | 'former' | 'redev';
+		status: 'reopened' | 'closed' | 'evicted' | 'opening' | 'active' | 'recent' | 'former' | 'redev';
 		source: string;
 		bbl: string;
 		cid: string;
@@ -82,9 +82,9 @@
 	let bizAbort: AbortController | null = null;
 
 	const EXAMPLE_PROMPTS = [
-		'Where in Brooklyn is vacancy getting worse?',
-		'Where are the fullest retail streets in Queens?',
-		'Which Manhattan avenues have the highest vacancy right now?'
+		'Where are 2026 commercial evictions & closings spiking?',
+		'Which Queens corridors have 2029 safety upgrades & high vacancy?',
+		'Where did subway ridership rebound past 90% yet stores stay empty?'
 	];
 
 	function pointInRing(lng: number, lat: number, ring: number[][]): boolean {
@@ -160,7 +160,7 @@
 		}
 		if (s.split(/\s+/).length >= 4) {
 			if (
-				/\b(where|which|what|who|show|find|most|emptiest|worst|best|lively|busy|rebound|bounce|improv|worsen|used to|formerly|empty|vacant|trend|getting)\b/.test(
+				/\b(where|which|what|who|show|find|most|emptiest|worst|best|lively|busy|rebound|bounce|improv|worsen|used to|formerly|empty|vacant|trend|getting|safety|dangerous|corridor|subway|ridership|transit|bid|reopen|evict|eviction|closing|closed|2026|2029)\b/.test(
 					s
 				)
 			) {
@@ -1003,6 +1003,10 @@
 												↵
 											{:else if hit.status === 'reopened'}
 												Reopened
+											{:else if hit.status === 'evicted'}
+												Evicted
+											{:else if hit.status === 'closed'}
+												Closed
 											{:else if hit.status === 'opening'}
 												Opening
 											{:else if hit.status === 'former'}
@@ -1586,6 +1590,13 @@
 		background: #ecfdf5;
 		border-color: rgba(14, 124, 79, 0.28);
 		color: #0e7c4f;
+	}
+
+	.dr-badge.biz-closed,
+	.dr-badge.biz-evicted {
+		background: #fef2f2;
+		border-color: rgba(180, 35, 24, 0.28);
+		color: #b42318;
 	}
 
 	.dr-badge.biz-opening {

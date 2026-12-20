@@ -2,7 +2,9 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ClusterShard } from '$lib/types';
 import { sanitizePulseAddress } from '$lib/buildingSignals';
+import { isConfirmedOperatingOpening } from '$lib/currentVacancy';
 import { getOpeningsIndex } from './openingsIndex';
+import { getClosingsIndex } from './closingsIndex';
 import { getAllLiveReconciliations } from './liveLedger';
 import { lookupCondoBillingBbl } from './condoUnitsIndex';
 
@@ -18,10 +20,11 @@ export interface BblLocation {
 export interface ClusterPulseSummary {
 	total: number;
 	reopened: number;
+	closed: number;
 	redev: number;
 	filings: number;
 	topLabel: string;
-	topKind: 'reopened' | 'redev' | 'opening' | 'buildout';
+	topKind: 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
 }
 
 export interface PulsePointProps {
@@ -30,7 +33,7 @@ export interface PulsePointProps {
 	sid: string;
 	address: string;
 	label: string;
-	kind: 'reopened' | 'redev' | 'opening' | 'buildout';
+	kind: 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
 	detail: string;
 	date?: string;
 }
@@ -42,6 +45,7 @@ export interface LivePulseResponse {
 		clusters: number;
 		totalBuildings: number;
 		reopened: number;
+		closed: number;
 		redev: number;
 		filings: number;
 	};
@@ -250,6 +254,8 @@ export function buildLivePulsePayload(): LivePulseResponse {
 	const locMap = getBblLocationMap();
 	const openingsIdx = getOpeningsIndex();
 	const openings = openingsIdx?.byBbl ?? {};
+	const closingsIdx = getClosingsIndex();
+	const closings = closingsIdx?.byBbl ?? {};
 	const live = getAllLiveReconciliations();
 
 	const byCluster: Record<string, ClusterPulseSummary> = {};
@@ -258,6 +264,7 @@ export function buildLivePulsePayload(): LivePulseResponse {
 	// Deduplicate by physical location (cid + address/coord) so condo alias BBLs don't double-count
 	const seenPlace = new Set<string>();
 	let totalReopened = 0;
+	let totalClosed = 0;
 	let totalRedev = 0;
 	let totalFilings = 0;
 
@@ -266,6 +273,7 @@ export function buildLivePulsePayload(): LivePulseResponse {
 			byCluster[cid] = {
 				total: 0,
 				reopened: 0,
+				closed: 0,
 				redev: 0,
 				filings: 0,
 				topLabel: '',
@@ -276,7 +284,8 @@ export function buildLivePulsePayload(): LivePulseResponse {
 	};
 
 	const kindPriority: Record<PulsePointProps['kind'], number> = {
-		reopened: 4,
+		reopened: 5,
+		closed: 4,
 		redev: 3,
 		opening: 2,
 		buildout: 1
@@ -299,6 +308,9 @@ export function buildLivePulsePayload(): LivePulseResponse {
 		if (kind === 'reopened') {
 			c.reopened++;
 			totalReopened++;
+		} else if (kind === 'closed') {
+			c.closed++;
+			totalClosed++;
 		} else if (kind === 'redev') {
 			c.redev++;
 			totalRedev++;
@@ -353,6 +365,15 @@ export function buildLivePulsePayload(): LivePulseResponse {
 				`Confirmed reopened since DOF ${rec.dofYear}${ratingBit}`,
 				rec.verifiedAt
 			);
+		} else if (rec.status === 'closed') {
+			addSignal(
+				bbl,
+				loc,
+				'closed',
+				rec.businessName ? `${rec.businessName} · Closed` : 'Confirmed closed',
+				`Confirmed closed since DOF ${rec.dofYear}`,
+				rec.verifiedAt
+			);
 		} else if (rec.status === 'demolished' || rec.status === 'redevelopment') {
 			addSignal(
 				bbl,
@@ -370,7 +391,7 @@ export function buildLivePulsePayload(): LivePulseResponse {
 		const loc = locMap.get(bbl);
 		if (!loc || !loc.vacant) continue;
 		const kind: PulsePointProps['kind'] =
-			sig.kind === 'reopened'
+			isConfirmedOperatingOpening(sig)
 				? 'reopened'
 				: sig.kind === 'demolished' || sig.kind === 'redevelopment'
 					? 'redev'
@@ -387,13 +408,31 @@ export function buildLivePulsePayload(): LivePulseResponse {
 		);
 	}
 
+	// 3. Prebuilt post-DOF commercial closings (City Marshal evictions, unreopened DOHMH closures, unreplaced SLA expirations)
+	for (const [bbl, sig] of Object.entries(closings)) {
+		const loc = locMap.get(bbl);
+		if (!loc || loc.vacant) continue;
+		addSignal(
+			bbl,
+			loc,
+			'closed',
+			sig.label,
+			sig.detail || sig.sources.join(' + '),
+			sig.date
+		);
+	}
+
+	const latestIndexUpdatedAt =
+		[openingsIdx?.generatedAt, closingsIdx?.generatedAt].filter(Boolean).sort().pop() || undefined;
+
 	return {
 		generatedAt: new Date().toISOString(),
-		indexUpdatedAt: openingsIdx?.generatedAt,
+		indexUpdatedAt: latestIndexUpdatedAt,
 		totals: {
 			clusters: Object.keys(byCluster).length,
 			totalBuildings: features.length,
 			reopened: totalReopened,
+			closed: totalClosed,
 			redev: totalRedev,
 			filings: totalFilings
 		},

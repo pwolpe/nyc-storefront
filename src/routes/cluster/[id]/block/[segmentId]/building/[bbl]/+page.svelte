@@ -13,7 +13,8 @@
 		BuildingStoryBeat,
 		LandlordXrayResponse,
 		LiveReconciliation,
-		ResidentialProfile
+		ResidentialProfile,
+		StreetViewAuditResult
 	} from '$lib/types';
 	import {
 		buildTenantEras,
@@ -24,6 +25,10 @@
 		type TimelineEventKind
 	} from '$lib/buildingTimeline';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
+	import {
+		extractNotableBuildingSignals,
+		type NotableBuildingSignal
+	} from '$lib/buildingSignals';
 	import {
 		explainBldgClass,
 		explainPermitType,
@@ -40,10 +45,12 @@
 		getMergedLiveReconciliations,
 		recordClientReconciliation,
 		residentialClientCache,
+		visionAuditClientCache,
 		warmBuilding,
 		xrayClientCache
 	} from '$lib/clientCache';
 	import { liveSignals } from '$lib/liveSignals.svelte';
+	import { isConfirmedOperatingOpening } from '$lib/currentVacancy';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
@@ -66,6 +73,21 @@
 	const nextBuilding = $derived(
 		data.nextBuilding ?? (asyncNeighbors?.key === navKey ? asyncNeighbors.next : null)
 	);
+	function currentDoorKind(neighbor: DoorNeighbor): string {
+		const b = (neighbor.bbl || '').split('.')[0].trim();
+		if (!b) return neighbor.kind;
+		const rec = liveSignals.liveReconciliations[b];
+		const op = liveSignals.openings?.byBbl[b];
+		const cl = liveSignals.closings?.byBbl[b];
+		if (neighbor.kind === 'vacant' && (rec?.status === 'reopened' || isConfirmedOperatingOpening(op))) {
+			return 'occupied';
+		}
+		if (neighbor.kind === 'occupied' && (rec?.status === 'closed' || cl)) {
+			return 'vacant';
+		}
+		return neighbor.kind;
+	}
+
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
 
 	let dossier = $state.raw<BuildingDossier | null>(null);
@@ -1227,6 +1249,18 @@
 		return null;
 	});
 
+	const closingSignal = $derived.by(() => {
+		const cleanBbl = (dossier?.bbl || '').split('.')[0].trim();
+		if (!cleanBbl) return null;
+		const map = liveSignals.closings?.byBbl;
+		if (!map) return null;
+		if (map[cleanBbl]) return map[cleanBbl];
+		for (const a of data.initialAliases || []) {
+			if (map[a]) return map[a];
+		}
+		return null;
+	});
+
 	const activeLivePlaces = $derived.by<BuildingLivePlace[]>(() => {
 		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.livePlaces?.length) {
 			return aiFieldNote.livePlaces;
@@ -1266,6 +1300,16 @@
 					reviewCount: openingSignal.reviewCount ?? null,
 					source: openingSignal.kind === 'reopened' ? 'google_places' : 'dob_permit',
 					verifiedAt: openingSignal.placesCheckedAt || openingSignal.date || '',
+					dofYear: latestDofYear
+				};
+			}
+			if (closingSignal) {
+				return {
+					bbl: cleanBbl,
+					status: 'closed',
+					businessName: closingSignal.label,
+					source: 'live_web',
+					verifiedAt: closingSignal.date || '',
 					dofYear: latestDofYear
 				};
 			}
@@ -1309,7 +1353,7 @@
 	const hasLive2026Column = $derived(
 		Boolean(
 			latestDofYear < 2026 &&
-				(liveReconciliation || openingSignal || liveOperationalRetail.length > 0)
+				(liveReconciliation || openingSignal || closingSignal || liveOperationalRetail.length > 0)
 		)
 	);
 
@@ -1373,11 +1417,11 @@
 				sub = 'Redev.';
 				ratio = 'Work';
 				liveDetail = openingSignal?.label || 'Active redevelopment filing since DOF 2025.';
-			} else if (liveReconciliation?.status === 'closed') {
+			} else if (liveReconciliation?.status === 'closed' || closingSignal) {
 				state = 'live-closed';
-				sub = 'Closed';
-				ratio = 'Closed';
-				liveDetail = 'Confirmed closed since DOF 2025.';
+				sub = closingSignal?.kind === 'evicted' ? 'Evicted' : 'Closed';
+				ratio = closingSignal?.kind === 'evicted' ? 'Evicted' : 'Closed';
+				liveDetail = closingSignal?.detail || 'Confirmed closed since DOF 2025.';
 			} else if (liveReconciliation?.status === 'reopened') {
 				state = 'live-open';
 				sub = liveReconciliation.businessName || 'Reopened';
@@ -1667,6 +1711,94 @@
 			detail: `Consistently open (${first.year}–${latest.year})`
 		};
 	});
+	let healthSectionEl: HTMLElement | undefined = $state();
+	let visionAudit = $state<StreetViewAuditResult | null>(null);
+
+	// Non-blocking Gemini Decision 2 visual Street View audit (commercial storefronts only, 14d server cache + client cache)
+	$effect(() => {
+		const d = dossier;
+		const resOnly = isResidentialOnly;
+		const isClosed2026 = Boolean(closingSignal || liveReconciliation?.status === 'closed');
+		if (!d || resOnly || !d.streetViewAvailable) {
+			visionAudit = null;
+			return;
+		}
+		const cacheKey = `${d.bbl}${isClosed2026 ? ':c26' : ''}`;
+		const cached = visionAuditClientCache.get(cacheKey);
+		if (cached) {
+			visionAudit = cached;
+			return;
+		}
+		visionAudit = null;
+		const controller = new AbortController();
+		const latestDof = d.dofHistory?.[0];
+		fetch('/api/ai/vision-audit', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				bbl: d.bbl,
+				address: d.address,
+				borough: d.borough,
+				lat: d.lat,
+				lng: d.lng,
+				dofVacant: latestDof?.vacant ?? 0,
+				dofTotal: latestDof?.total ?? 0,
+				closed2026: isClosed2026,
+				captureDate: d.streetViewDate
+			}),
+			signal: controller.signal
+		})
+			.then((r) => (r.ok ? (r.json() as Promise<StreetViewAuditResult>) : null))
+			.then((res) => {
+				if (!controller.signal.aborted && res && res.bbl === d.bbl) {
+					visionAudit = res;
+					visionAuditClientCache.set(cacheKey, res);
+				}
+			})
+			.catch(() => {});
+		return () => controller.abort();
+	});
+
+	const vzCluster = $derived(data.corridorContext?.byCluster?.[cluster.id]?.visionZero ?? null);
+	const vzBlockCorridor = $derived(vzCluster?.segmentCorridor?.[seg.id] ?? null);
+	const vzBlockCorner = $derived(vzCluster?.segmentCorner?.[seg.id] ?? null);
+
+	const notableSignals = $derived.by(() => {
+		if (!dossier) return [] as NotableBuildingSignal[];
+		return extractNotableBuildingSignals({
+			facadeSafety: residentialProfile?.facadeSafety ?? null,
+			taxLien: residentialProfile?.taxLien ?? null,
+			marshalEvictions: residentialProfile?.marshalEvictions ?? null,
+			hpdClassC: residentialProfile?.hpdViolations?.openClassC ?? null,
+			energyGrade: residentialProfile?.energyGrade ?? null,
+			bedbugInfested: residentialProfile?.bedbugReport?.infestedUnits ?? null,
+			rentStabUnits: residentialProfile?.rentStabilization?.latestUnits ?? null,
+			lastSale: activeLastSale,
+			builtFar: dossier.builtFar,
+			maxAllowedFar: dossier.maxAllowedFar,
+			unusedFarRatio: dossier.unusedFarRatio,
+			historicLabel: dossier.historicDistrict || dossier.landmarkName || null,
+			safetyCorridorName: vzBlockCorridor,
+			priorityCorner: vzBlockCorner
+		});
+	});
+
+	function handleSignalClick(sig: NotableBuildingSignal) {
+		if (sig.action === 'acris') {
+			activeTab = 'acris';
+			showAllRows = false;
+			evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		} else if (sig.action === 'health') {
+			healthSectionEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		}
+	}
+
+	const hasLinkableOwner = $derived(
+		Boolean(
+			dossier?.ownerName &&
+				!/^(unknown|unlisted|n\/a|none|-|city of new york)$/i.test(dossier.ownerName.trim())
+		)
+	);
 </script>
 
 <svelte:head>
@@ -1750,7 +1882,7 @@
 									onmouseenter={() => prefetchDoor(prevBuilding.bbl)}
 								>
 									<span class="dl-arr">←</span>
-									<i class="dl-dot kind-{prevBuilding.kind}"></i>
+									<i class="dl-dot kind-{currentDoorKind(prevBuilding)}"></i>
 									<span>{prevBuilding.label}</span>
 								</a>
 							{/if}
@@ -1765,7 +1897,7 @@
 									onmouseenter={() => prefetchDoor(nextBuilding.bbl)}
 								>
 									<span>{nextBuilding.label}</span>
-									<i class="dl-dot kind-{nextBuilding.kind}"></i>
+									<i class="dl-dot kind-{currentDoorKind(nextBuilding)}"></i>
 									<span class="dl-arr">→</span>
 								</a>
 							{/if}
@@ -1874,7 +2006,20 @@
 					<div class="sub-meta">
 						<span>{dossier.borough}{dossier.zipcode ? ` ${dossier.zipcode}` : ''}</span>
 						<span class="sep">·</span>
-						<span>Owner: <strong>{dossier.ownerName}</strong></span>
+						<span>
+							Owner:
+							{#if hasLinkableOwner}
+								<a
+									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
+									class="owner-link"
+									title="Open full NYC landlord scorecard for {dossier.ownerName}"
+								>
+									<strong>{dossier.ownerName}</strong> ↗
+								</a>
+							{:else}
+								<strong>{dossier.ownerName}</strong>
+							{/if}
+						</span>
 						{#if hasInterestingXray && xray}
 							<button
 								type="button"
@@ -1894,6 +2039,30 @@
 							</button>
 						{/if}
 					</div>
+					{#if notableSignals.length > 0}
+						<div class="notable-strip" aria-label="Notable building signals">
+							{#each notableSignals as sig (sig.key)}
+								{#if sig.action === 'safety'}
+									<a href="/trends#safety-corridors" class="ns-pill tone-{sig.tone}" title={sig.detail}>
+										{sig.label}
+									</a>
+								{:else if sig.action}
+									<button
+										type="button"
+										class="ns-pill tone-{sig.tone} clickable"
+										title={sig.detail}
+										onclick={() => handleSignalClick(sig)}
+									>
+										{sig.label}
+									</button>
+								{:else}
+									<span class="ns-pill tone-{sig.tone}" title={sig.detail}>
+										{sig.label}
+									</span>
+								{/if}
+							{/each}
+						</div>
+					{/if}
 					{#if blockShareNote}
 						<p class="block-context-note tone-{blockShareNote.tone}">
 							<span class="bc-dot" aria-hidden="true"></span>
@@ -2002,6 +2171,33 @@
 								{#if openingSignal.raw && openingSignal.raw.length > 0}
 									<ul class="fl-raw">
 										{#each openingSignal.raw as r}
+											<li>
+												<code>{r.src}{r.date ? ` · ${r.date}` : ''}</code>
+												<span>{r.text}</span>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</details>
+						{/if}
+
+						{#if closingSignal}
+							<details class="filing-line is-closing">
+								<summary class="fl-summary">
+									<span class="fl-dot closing" aria-hidden="true"></span>
+									<span class="fl-src closing">
+										{closingSignal.sources.join('+')}{closingSignal.date ? ` ${closingSignal.date.slice(0, 7)}` : ''}
+									</span>
+									<span class="fl-text">
+										<strong>{closingSignal.label}</strong>{#if closingSignal.detail} · {closingSignal.detail}{/if}
+									</span>
+									{#if closingSignal.raw && closingSignal.raw.length > 0}
+										<span class="fl-toggle">Record</span>
+									{/if}
+								</summary>
+								{#if closingSignal.raw && closingSignal.raw.length > 0}
+									<ul class="fl-raw">
+										{#each closingSignal.raw as r}
 											<li>
 												<code>{r.src}{r.date ? ` · ${r.date}` : ''}</code>
 												<span>{r.text}</span>
@@ -2208,6 +2404,7 @@
 						{dossier}
 						{liveReconciliation}
 						livePlaces={activeLivePlaces}
+						{visionAudit}
 					/>
 				</div>
 			</section>
@@ -2577,11 +2774,13 @@
 
 			<!-- 2b. Condo / Co-op Stacking Plan, Commercial Compliance, Energy, LL11 & Unit Intelligence -->
 			{#if residentialProfile || (hasResidentialComponent && residentialLoading)}
-				<ResidentialStackingPlan
-					profile={residentialProfile}
-					loading={residentialLoading}
-					buildingAddress={dossier.address}
-				/>
+				<div bind:this={healthSectionEl}>
+					<ResidentialStackingPlan
+						profile={residentialProfile}
+						loading={residentialLoading}
+						buildingAddress={dossier.address}
+					/>
+				</div>
 			{/if}
 
 			<!-- 3. Single Compact Tabbed Evidence Panel (replaces 4 giant scrolling lists) -->
@@ -3856,6 +4055,10 @@
 		transform: translateY(-1px);
 	}
 
+	.fl-dot.closing {
+		background: #c4281c;
+	}
+
 	.fl-src {
 		flex: none;
 		font-family: var(--font-mono);
@@ -3863,6 +4066,10 @@
 		font-weight: 600;
 		color: #8a4f06;
 		letter-spacing: 0.02em;
+	}
+
+	.fl-src.closing {
+		color: #b42318;
 	}
 
 	.fl-text {
@@ -5504,6 +5711,76 @@
 			flex-direction: column;
 			gap: 3px;
 		}
+	}
+
+	.owner-link {
+		color: inherit;
+		text-decoration: none;
+		border-bottom: 1px dotted var(--line);
+		transition: color 0.12s ease, border-color 0.12s ease;
+	}
+
+	.owner-link:hover {
+		color: var(--accent);
+		border-bottom-color: var(--accent);
+	}
+
+	.notable-strip {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		margin-top: 8px;
+	}
+
+	.ns-pill {
+		display: inline-flex;
+		align-items: center;
+		padding: 2px 8px;
+		border-radius: 5px;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		line-height: 1.45;
+		text-decoration: none;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink-soft);
+	}
+
+	.ns-pill.clickable,
+	a.ns-pill {
+		cursor: pointer;
+		transition: filter 0.12s ease, border-color 0.12s ease;
+	}
+
+	.ns-pill.clickable:hover,
+	a.ns-pill:hover {
+		filter: brightness(0.96);
+	}
+
+	.ns-pill.tone-danger {
+		background: var(--red-bg);
+		border-color: rgba(196, 40, 28, 0.32);
+		color: var(--red);
+	}
+
+	.ns-pill.tone-warn {
+		background: #fffbeb;
+		border-color: rgba(217, 119, 6, 0.34);
+		color: #92400e;
+	}
+
+	.ns-pill.tone-accent {
+		background: #eef6ff;
+		border-color: rgba(37, 99, 235, 0.28);
+		color: #1d4ed8;
+	}
+
+	.ns-pill.tone-info {
+		background: var(--quiet);
+		border-color: var(--line);
+		color: var(--ink-soft);
 	}
 
 	@media (max-width: 640px) {

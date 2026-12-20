@@ -7,18 +7,16 @@
 		SegmentSummary,
 		ContextStreetLine
 	} from '$lib/types';
+	import type { AdjustedSegmentResult } from '$lib/currentVacancy';
 	import { pct } from '$lib/format';
-
-	interface SegmentFilingSummary {
-		count: number;
-		topLabel: string;
-		topSources: string;
-	}
 
 	interface Props {
 		shard: ClusterShard;
 		clustersData: ClustersFile;
-		filingBySegId?: Map<string, SegmentFilingSummary>;
+		adjustedBySegId?: Map<string, AdjustedSegmentResult>;
+		safetyCorridorBySegId?: Record<string, string>;
+		safetyCornerBySegId?: Record<string, string>;
+		highlightSafety?: boolean;
 		highlightedStreetSlug?: string | null;
 		highlightedSegId?: string | null;
 		highlightedNeighborId?: string | null;
@@ -30,7 +28,10 @@
 	let {
 		shard,
 		clustersData,
-		filingBySegId = new Map(),
+		adjustedBySegId = new Map(),
+		safetyCorridorBySegId = {},
+		safetyCornerBySegId = {},
+		highlightSafety = false,
 		highlightedStreetSlug = null,
 		highlightedSegId = null,
 		highlightedNeighborId = null,
@@ -39,9 +40,29 @@
 		onHoverNeighbor = () => {}
 	}: Props = $props();
 
+	function effSeg(seg: SegmentSummary): {
+		rate: number;
+		vacant: number;
+		total: number;
+		adj: AdjustedSegmentResult | null;
+	} {
+		const adj = adjustedBySegId.get(seg.id) ?? null;
+		if (!adj) {
+			return { rate: seg.rate, vacant: seg.vacant, total: seg.total, adj: null };
+		}
+		return { rate: adj.rate, vacant: adj.vacant, total: adj.total, adj };
+	}
+
 	let hoveredSeg = $state<SegmentSummary | null>(null);
 	let hoveredContext = $state<ContextStreetLine | null>(null);
 	let hoveredNeighborId = $state<string | null>(null);
+	let safetyLegendHover = $state(false);
+	let safetyPinned = $state(false);
+
+	const safetySegCount = $derived(Object.keys(safetyCorridorBySegId).length);
+	const safetySpotlight = $derived(
+		safetySegCount > 0 && (highlightSafety || safetyLegendHover || safetyPinned)
+	);
 
 	const activeNeighborId = $derived(hoveredNeighborId ?? highlightedNeighborId);
 
@@ -94,6 +115,7 @@
 	let stageEl = $state<HTMLDivElement | null>(null);
 	$effect(() => {
 		void shard.cluster.id;
+		safetyPinned = false;
 		stageEl?.scrollTo(0, 0);
 	});
 	const FRAME_L = MARGIN_LEFT - 4;
@@ -699,11 +721,12 @@
 		const sameStreet: ProjectedSeg[] = [];
 		const active: ProjectedSeg[] = [];
 		for (const item of blueprint.segments) {
+			const rate = effSeg(item.seg).rate;
 			if (activeSeg && item.seg.id === activeSeg.id) {
 				active.push(item);
 			} else if (activeStreetSlug && item.seg.streetSlug === activeStreetSlug) {
 				sameStreet.push(item);
-			} else if (item.seg.rate > 0) {
+			} else if (rate > 0) {
 				vacant.push(item);
 			} else {
 				clear.push(item);
@@ -748,13 +771,19 @@
 			<span class="lg-item"><i style="background:#d9381e"></i>16–24%</span>
 			<span class="lg-item"><i style="background:#8f1422"></i>25%+</span>
 			<span class="lg-item quiet"><i style="background:#e5e5e0"></i>Res</span>
-			{#if filingBySegId.size > 0}
-				<span
-					class="lg-item filing-lg"
-					title="Block where a DOF-vacant storefront has a newer commercial filing (DOB, NY SLA, DOHMH, or DCWP)"
+			{#if safetySegCount > 0}
+				<button
+					type="button"
+					class="lg-item safety-lg"
+					class:active={safetyPinned || highlightSafety}
+					aria-pressed={safetyPinned}
+					onmouseenter={() => (safetyLegendHover = true)}
+					onmouseleave={() => (safetyLegendHover = false)}
+					onclick={() => (safetyPinned = !safetyPinned)}
+					title="NYC DOT 2029 Vision Zero Priority Corridors ({safetySegCount} blocks here). Hover to preview or click to spotlight."
 				>
-					<i class="lg-dot"></i>New filing
-				</span>
+					<i class="lg-safety-line"></i>2029 Safety
+				</button>
 			{/if}
 		</div>
 	</div>
@@ -970,14 +999,19 @@
 				{/each}
 			</g>
 
-			<!-- Commercial 1-Block Stretches -->
+			<!-- Commercial 1-Block Stretches (colored by our single best current vacancy view) -->
 			<g class="segments-layer">
 				{#each orderedSegments as item (item.seg.id)}
+					{@const eff = effSeg(item.seg)}
 					{@const isActive = activeSeg?.id === item.seg.id}
 					{@const isSameStreet = !isActive && activeStreetSlug === item.seg.streetSlug}
-					{@const isDimmed = Boolean(activeStreetSlug && !isActive && !isSameStreet)}
-					{@const color = isActive && item.seg.rate === 0 ? '#3f3f3c' : segColor(item.seg.rate)}
-					{@const sw = segWidth(item.seg.rate, isActive, isSameStreet)}
+					{@const isSafetySeg = Boolean(safetyCorridorBySegId[item.seg.id])}
+					{@const isDimmed = Boolean(
+						(activeStreetSlug && !isActive && !isSameStreet) ||
+							(safetySpotlight && !isSafetySeg && !isActive)
+					)}
+					{@const color = isActive && eff.rate === 0 ? '#3f3f3c' : segColor(eff.rate)}
+					{@const sw = segWidth(eff.rate, isActive, isSameStreet)}
 					<g
 						class="seg-group"
 						class:is-active={isActive}
@@ -985,7 +1019,7 @@
 						class:is-dimmed={isDimmed}
 						role="link"
 						tabindex="0"
-						aria-label="{item.seg.streetName}, {item.seg.between}, {pct(item.seg.rate, 1)} vacant, {item.seg.vacant} of {item.seg.total} storefronts"
+						aria-label="{item.seg.streetName}, {item.seg.between}, {pct(eff.rate, 1)} vacant, {eff.vacant} of {eff.total} storefronts{isSafetySeg ? ', 2029 DOT Safety Corridor' : ''}"
 						onmouseenter={() => handleSegEnter(item.seg)}
 						onmouseleave={handleSegLeave}
 						onfocus={() => handleSegEnter(item.seg)}
@@ -998,6 +1032,19 @@
 							}
 						}}
 					>
+						{#if isSafetySeg && !isActive}
+							<!-- Whisper-quiet architectural amber underlay marking 2029 Vision Zero Priority Corridor blocks -->
+							<path
+								d={item.d}
+								fill="none"
+								stroke="#f59e0b"
+								stroke-opacity={safetySpotlight ? 0.48 : 0.2}
+								stroke-width={safetySpotlight ? sw + 7 : sw + 5}
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								class="vz-underlay"
+							/>
+						{/if}
 						{#if isActive}
 							<!-- Rounded architectural focus pill when magnified on hover -->
 							<path
@@ -1049,35 +1096,6 @@
 					</g>
 				{/each}
 			</g>
-
-			<!-- Crisp Emerald Dots on Blocks with Verified Post-DOF Commercial Filings -->
-			{#if filingBySegId.size > 0}
-				<g class="filing-dots-layer" pointer-events="none">
-					{#each orderedSegments as item (item.seg.id)}
-						{#if filingBySegId.has(item.seg.id)}
-							{@const isActive = activeSeg?.id === item.seg.id}
-							{@const isSameStreet = !isActive && activeStreetSlug === item.seg.streetSlug}
-							{@const isDimmed = Boolean(activeStreetSlug && !isActive && !isSameStreet)}
-							<g opacity={isDimmed ? 0.28 : 1}>
-								<circle
-									cx={item.mid[0]}
-									cy={item.mid[1]}
-									r={isActive ? 10 : 8}
-									fill="rgba(18, 161, 98, 0.18)"
-								/>
-								<circle
-									cx={item.mid[0]}
-									cy={item.mid[1]}
-									r={isActive ? 5.6 : 4.7}
-									fill="#12a162"
-									stroke="#ffffff"
-									stroke-width={isActive ? 2.2 : 2}
-								/>
-							</g>
-						{/if}
-					{/each}
-				</g>
-			{/if}
 
 			<!-- Clickable Neighbor Territory Pills (painted ABOVE street context lines so stubs never slice through pill text) -->
 			<g class="neighbor-pills-layer" clip-path="url(#map-frame-clip)">
@@ -1143,22 +1161,38 @@
 			<g class="active-tooltip-layer" pointer-events="none">
 				{#each orderedSegments as item (item.seg.id)}
 					{#if activeSeg?.id === item.seg.id}
+						{@const eff = effSeg(item.seg)}
+						{@const adj = eff.adj}
 						{@const deltaTag =
-							item.seg.vacantDelta !== null && item.seg.vacantDelta !== undefined && item.seg.vacantDelta !== 0
+							!adj?.adjusted &&
+							item.seg.vacantDelta !== null &&
+							item.seg.vacantDelta !== undefined &&
+							item.seg.vacantDelta !== 0
 								? ` · ${item.seg.vacantDelta > 0 ? `+${item.seg.vacantDelta}` : item.seg.vacantDelta} vs '24`
 								: ''}
-						{@const fInfo = filingBySegId.get(item.seg.id)}
-						{@const shortFLabel = fInfo
-							? fInfo.topLabel.length > 26
-								? `${fInfo.topLabel.slice(0, 25)}…`
-								: fInfo.topLabel
-							: ''}
-						{@const filingTag = fInfo
-							? fInfo.count > 1
-								? ` · ${fInfo.count} filings (${shortFLabel})`
-								: ` · Filing: ${shortFLabel}`
-							: ''}
-						{@const pillText = `${item.seg.streetName} (${item.seg.between}) · ${item.seg.vacant}/${item.seg.total} empty (${pct(item.seg.rate, 1)})${deltaTag}${filingTag} →`}
+						{@const liveBits = [
+							adj && adj.reopenedCount > 0 ? `${adj.reopenedCount} reopened '26` : '',
+							adj && adj.evictedCount > 0
+								? `${adj.evictedCount} evicted '26`
+								: adj && adj.closedCount > 0
+									? `${adj.closedCount} closed '26`
+									: '',
+							adj && adj.redevCount > 0 ? `${adj.redevCount} demo/redev` : '',
+							adj && adj.filingCount > 0 && adj.reopenedCount === 0 && adj.closedCount === 0
+								? adj.filingCount > 1
+									? `${adj.filingCount} filings`
+									: `Filing: ${adj.topLabel.length > 22 ? `${adj.topLabel.slice(0, 21)}…` : adj.topLabel}`
+								: ''
+						].filter(Boolean)}
+						{@const liveTag = liveBits.length > 0 ? ` · ${liveBits.join(', ')}` : ''}
+						{@const safetyTag = safetyCorridorBySegId[item.seg.id]
+							? safetyCornerBySegId[item.seg.id]
+								? ' · 2029 Safety + Priority Corner'
+								: ' · 2029 Safety'
+							: safetyCornerBySegId[item.seg.id]
+								? ' · Priority Intersection'
+								: ''}
+						{@const pillText = `${item.seg.streetName} (${item.seg.between}) · ${eff.vacant}/${eff.total} empty (${pct(eff.rate, 1)})${deltaTag}${liveTag}${safetyTag} →`}
 						{@const pillW = Math.max(170, Math.min(SVG_W - MARGIN_LEFT - 24, pillText.length * 6.6 + 28))}
 						{@const pillX = Math.max(MARGIN_LEFT + pillW / 2, Math.min(SVG_W - 16 - pillW / 2, item.mid[0]))}
 						{@const pillY = item.mid[1] < MARGIN_TOP + 34 ? item.mid[1] + 24 : item.mid[1] - 24}
@@ -1406,18 +1440,35 @@
 		display: inline-block;
 	}
 
-	.lg-item.filing-lg {
-		color: #0e7a4d;
-		padding-left: 4px;
-		border-left: 1px solid var(--rule);
+	.lg-item.safety-lg {
+		border: 1px solid transparent;
+		background: transparent;
+		font-family: inherit;
+		font-size: inherit;
+		color: #b45309;
+		padding: 1px 6px 1px 6px;
+		margin: -1px 0;
+		border-radius: 4px;
+		cursor: pointer;
+		transition: background 0.12s ease, border-color 0.12s ease;
 	}
 
-	.lg-item i.lg-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: #12a162;
-		box-shadow: 0 0 0 2px rgba(18, 161, 98, 0.2);
+	.lg-item.safety-lg:hover,
+	.lg-item.safety-lg.active {
+		background: #fffbeb;
+		border-color: rgba(217, 119, 6, 0.4);
+	}
+
+	.lg-item i.lg-safety-line {
+		width: 11px;
+		height: 5px;
+		border-radius: 2px;
+		background: rgba(245, 158, 11, 0.42);
+		border: 1px solid #d97706;
+	}
+
+	.vz-underlay {
+		transition: stroke-opacity 0.16s ease, stroke-width 0.16s ease;
 	}
 
 	.svg-stage {

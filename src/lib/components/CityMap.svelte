@@ -1,16 +1,6 @@
 <script lang="ts" module>
-	import {
-		hoverGridToGeoJSON,
-		type CompactHoverGrid,
-		type HoverSegmentProps
-	} from '$lib/hoverHeatmap';
 	import type { LivePulseResponse, PulsePointProps } from '$lib/server/pulseIndex';
 
-	let hoverGridGeoCache: GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null =
-		null;
-	let hoverGridPromise: Promise<
-		GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null
-	> | null = null;
 	let livePulseCache: LivePulseResponse | null = null;
 	let livePulsePromise: Promise<LivePulseResponse | null> | null = null;
 
@@ -35,23 +25,6 @@
 		}
 		return livePulsePromise;
 	}
-
-	function loadCitywideHoverGrid(): Promise<
-		GeoJSON.FeatureCollection<GeoJSON.LineString, HoverSegmentProps> | null
-	> {
-		if (hoverGridGeoCache) return Promise.resolve(hoverGridGeoCache);
-		if (!hoverGridPromise) {
-			hoverGridPromise = fetch('/data/nyc-hover-grid.json')
-				.then((r) => (r.ok ? (r.json() as Promise<CompactHoverGrid>) : null))
-				.then((grid) => {
-					if (!grid) return null;
-					hoverGridGeoCache = hoverGridToGeoJSON(grid);
-					return hoverGridGeoCache;
-				})
-				.catch(() => null);
-		}
-		return hoverGridPromise;
-	}
 </script>
 
 <script lang="ts">
@@ -63,15 +36,12 @@
 	import { pct, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import Sparkline from '$lib/components/Sparkline.svelte';
 	import { warmBuilding, warmClusterShard } from '$lib/clientCache';
-	import { EMPTY_HOVER_SEGMENTS } from '$lib/hoverHeatmap';
 	import {
 		BASEMAP_STYLE,
 		VACANCY_COLOR_EXPR,
 		VACANCY_OPACITY_EXPR,
 		TREND_COLOR_EXPR,
 		TREND_OPACITY_EXPR,
-		HOVER_CLEAR_SEGMENTS_PAINT,
-		HOVER_HOT_SEGMENTS_PAINT,
 		hoverBorderColorExpr,
 		spotlightOpacityExpr,
 		prepareStreetGridBasemap
@@ -97,18 +67,49 @@
 	type TrendFilter = 'all' | 'improving' | 'worsening' | 'stuck';
 
 	const hoveredPulse = $derived(hovered && livePulse ? livePulse.byCluster[hovered.id] ?? null : null);
+	const hoveredCurrent = $derived.by(() => {
+		if (!hovered) return null;
+		const p = hoveredPulse;
+		const vacant = p
+			? Math.max(0, Math.min(hovered.total_storefronts, hovered.vacant_storefronts - p.reopened + p.closed))
+			: hovered.vacant_storefronts;
+		const rate = hovered.total_storefronts > 0 ? vacant / hovered.total_storefronts : hovered.vacancy_rate;
+		return {
+			vacant,
+			rate,
+			adjusted: vacant !== hovered.vacant_storefronts
+		};
+	});
 
 	function buildEnrichedClustersGeo(pulse: LivePulseResponse | null) {
 		if (!pulse) return clustersData.clusters;
 		return {
 			...clustersData.clusters,
-			features: clustersData.clusters.features.map((f) => ({
-				...f,
-				properties: {
-					...f.properties,
-					pulse_count: pulse.byCluster[f.properties.id]?.total ?? 0
-				}
-			}))
+			features: clustersData.clusters.features.map((f) => {
+				const p = pulse.byCluster[f.properties.id];
+				const adjVacant = p
+					? Math.max(
+							0,
+							Math.min(
+								f.properties.total_storefronts,
+								f.properties.vacant_storefronts - p.reopened + p.closed
+							)
+						)
+					: f.properties.vacant_storefronts;
+				const adjRate =
+					f.properties.total_storefronts > 0
+						? adjVacant / f.properties.total_storefronts
+						: f.properties.vacancy_rate;
+				return {
+					...f,
+					properties: {
+						...f.properties,
+						vacant_storefronts: adjVacant,
+						vacancy_rate: adjRate,
+						pulse_count: p?.total ?? 0
+					}
+				};
+			})
 		};
 	}
 
@@ -119,7 +120,6 @@
 	let edgeMarkers: maplibregl.Marker[] = [];
 	let previewTimer: ReturnType<typeof setTimeout> | null = null;
 	let previewingChipId = $state<string | null>(null);
-	let hoverGridReady = false;
 	let shardWarmTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function shortClusterLabel(name: string): string {
@@ -492,16 +492,12 @@
 			map.setPaintProperty('clusters-hover-outline', 'line-color', hoverBorderColorExpr(mode));
 		}
 		if (activeId) {
-			map.setPaintProperty(
-				'clusters-fill',
-				'fill-opacity',
-				spotlightOpacityExpr(activeId, mode, hoverGridReady)
-			);
+			map.setPaintProperty('clusters-fill', 'fill-opacity', spotlightOpacityExpr(activeId, mode));
 			if (map.getLayer('clusters-chronic-hatch') && mode === 'trend') {
 				map.setPaintProperty('clusters-chronic-hatch', 'fill-opacity', [
 					'case',
 					['==', ['get', 'id'], activeId],
-					hoverGridReady ? 0.2 : 1.0,
+					1.0,
 					0.35
 				]);
 			}
@@ -529,13 +525,13 @@
 			map.setPaintProperty(
 				'clusters-fill',
 				'fill-opacity',
-				spotlightOpacityExpr(activeId, colorMode, hoverGridReady)
+				spotlightOpacityExpr(activeId, colorMode)
 			);
 			if (map.getLayer('clusters-chronic-hatch') && colorMode === 'trend') {
 				map.setPaintProperty('clusters-chronic-hatch', 'fill-opacity', [
 					'case',
 					['==', ['get', 'id'], activeId],
-					hoverGridReady ? 0.2 : 1.0,
+					1.0,
 					0.35
 				]);
 			}
@@ -545,38 +541,17 @@
 			if (map.getLayer('clusters-hover-outline')) {
 				map.setFilter('clusters-hover-outline', ['==', ['get', 'id'], activeId]);
 			}
-			if (map.getLayer('hover-clear-segments')) {
-				map.setFilter('hover-clear-segments', [
-					'all',
-					['==', ['get', 'cid'], activeId],
-					['==', ['get', 'rate'], 0]
-				]);
-			}
-			if (map.getLayer('hover-hot-segments')) {
-				map.setFilter('hover-hot-segments', [
-					'all',
-					['==', ['get', 'cid'], activeId],
-					['>', ['get', 'rate'], 0]
-				]);
-			}
 		} else {
 			map.setFilter('clusters-hover-casing', ['==', ['get', 'id'], '__none__']);
 			if (map.getLayer('clusters-hover-outline')) {
 				map.setFilter('clusters-hover-outline', ['==', ['get', 'id'], '__none__']);
-			}
-			if (map.getLayer('hover-clear-segments')) {
-				map.setFilter('hover-clear-segments', ['==', ['get', 'cid'], '__none__']);
-			}
-			if (map.getLayer('hover-hot-segments')) {
-				map.setFilter('hover-hot-segments', ['==', ['get', 'cid'], '__none__']);
 			}
 			applyTrendLens(trendFilter);
 		}
 	}
 
 	onMount(() => {
-		// Kick off compact citywide street-grid + live post-DOF pulse fetches in parallel with basemap load
-		const hoverGridReq = loadCitywideHoverGrid();
+		// Kick off live post-DOF pulse fetch in parallel with basemap load
 		const livePulseReq = loadLivePulse();
 
 		map = new maplibregl.Map({
@@ -624,24 +599,6 @@
 				if (ptsSrc) ptsSrc.setData(pulse.points);
 			});
 
-			hoverGridReady = hoverGridGeoCache !== null;
-			map.addSource('hover-grid-segments', {
-				type: 'geojson',
-				data: hoverGridGeoCache ?? EMPTY_HOVER_SEGMENTS
-			});
-
-			if (!hoverGridReady) {
-				hoverGridReq.then((geo) => {
-					if (!geo || !map) return;
-					const src = map.getSource('hover-grid-segments') as maplibregl.GeoJSONSource | undefined;
-					if (!src) return;
-					src.setData(geo);
-					hoverGridReady = true;
-					const activeId = hovered?.id ?? previewingChipId ?? null;
-					if (activeId) setSpotlight(activeId);
-				});
-			}
-
 			map.addLayer(
 				{
 					id: 'clusters-fill',
@@ -688,38 +645,6 @@
 						'line-color': 'rgba(17, 17, 17, 0.24)',
 						'line-width': 0.85
 					}
-				},
-				underLabelsId
-			);
-
-			// Crisp clear commercial street grid inside the hovered cluster (GPU-filtered at 0ms)
-			map.addLayer(
-				{
-					id: 'hover-clear-segments',
-					type: 'line',
-					source: 'hover-grid-segments',
-					filter: ['==', ['get', 'cid'], '__none__'],
-					layout: {
-						'line-cap': 'butt',
-						'line-join': 'round'
-					},
-					paint: HOVER_CLEAR_SEGMENTS_PAINT
-				},
-				underLabelsId
-			);
-
-			// Crisp street-fitted vacancy corridors inside the hovered cluster (GPU-filtered at 0ms)
-			map.addLayer(
-				{
-					id: 'hover-hot-segments',
-					type: 'line',
-					source: 'hover-grid-segments',
-					filter: ['==', ['get', 'cid'], '__none__'],
-					layout: {
-						'line-cap': 'butt',
-						'line-join': 'round'
-					},
-					paint: HOVER_HOT_SEGMENTS_PAINT
 				},
 				underLabelsId
 			);
@@ -774,17 +699,19 @@
 						['linear'],
 						['zoom'],
 						10,
-						['match', ['get', 'kind'], 'reopened', 4.4, 'redev', 4.0, 2.6],
+						['match', ['get', 'kind'], 'reopened', 4.4, 'closed', 4.4, 'redev', 4.0, 2.6],
 						13,
-						['match', ['get', 'kind'], 'reopened', 6.2, 'redev', 5.4, 3.8],
+						['match', ['get', 'kind'], 'reopened', 6.2, 'closed', 6.2, 'redev', 5.4, 3.8],
 						16,
-						['match', ['get', 'kind'], 'reopened', 8.0, 'redev', 7.0, 5.5]
+						['match', ['get', 'kind'], 'reopened', 8.0, 'closed', 8.0, 'redev', 7.0, 5.5]
 					],
 					'circle-color': [
 						'match',
 						['get', 'kind'],
 						'reopened',
 						'#0e7c4f',
+						'closed',
+						'#c4281c',
 						'redev',
 						'#d97706',
 						'opening',
@@ -792,7 +719,7 @@
 						'#14b8a6'
 					],
 					'circle-stroke-color': '#ffffff',
-					'circle-stroke-width': ['match', ['get', 'kind'], 'reopened', 1.9, 'redev', 1.6, 1.1],
+					'circle-stroke-width': ['match', ['get', 'kind'], 'reopened', 1.9, 'closed', 1.9, 'redev', 1.6, 1.1],
 					'circle-opacity': 0.94
 				}
 			});
@@ -887,6 +814,8 @@
 					<span class="ro-borough pin-kicker kind-{hoveredPin.kind}">
 						{#if hoveredPin.kind === 'reopened'}
 							LIVE · REOPENED SINCE DOF {dofYear}
+						{:else if hoveredPin.kind === 'closed'}
+							LIVE · CLOSED / EVICTED SINCE DOF {dofYear}
 						{:else if hoveredPin.kind === 'redev'}
 							LIVE · DEMO / REDEVELOPMENT
 						{:else if hoveredPin.kind === 'opening'}
@@ -907,19 +836,21 @@
 			</div>
 			<div class="ro-pin-cta">Click pin to open building dossier →</div>
 		</div>
-	{:else if hovered}
+	{:else if hovered && hoveredCurrent}
 		<div class="readout surface-float">
 			<div class="ro-top">
 				<div class="ro-title">
-					<span class="ro-borough">{hovered.borough} · DOF {dofYear}</span>
+					<span class="ro-borough">
+						{hovered.borough} · {hoveredCurrent.adjusted ? 'CURRENT VIEW' : `DOF ${dofYear}`}
+					</span>
 					<strong>{hovered.name}</strong>
 				</div>
 				<div class="ro-rate-col">
-					<div class="ro-rate {rateTone(hovered.vacancy_rate)}">
-						{pct(hovered.vacancy_rate, 1)}
+					<div class="ro-rate {rateTone(hoveredCurrent.rate)}">
+						{pct(hoveredCurrent.rate, 1)}
 					</div>
 					{#if hovered.yoy_change !== null && hovered.yoy_change !== undefined}
-						{@const isStuck = hovered.vacancy_rate >= 0.16 && Math.abs(hovered.yoy_change) < 0.015}
+						{@const isStuck = hoveredCurrent.rate >= 0.16 && Math.abs(hovered.yoy_change) < 0.015}
 						<span class="ro-delta {isStuck ? 'stuck' : deltaTone(hovered.yoy_change, 0.01)}">
 							{isStuck ? 'Stuck high' : `${deltaPts(hovered.yoy_change, 1)} YoY`}
 						</span>
@@ -929,7 +860,7 @@
 
 			<div class="ro-meta-row">
 				<div class="ro-meta">
-					<span>{numFmt(hovered.vacant_storefronts)} vacant of {numFmt(hovered.total_storefronts)} storefronts</span>
+					<span>{numFmt(hoveredCurrent.vacant)} vacant of {numFmt(hovered.total_storefronts)} storefronts</span>
 					<span class="ro-sep">·</span>
 					<span>Click to open</span>
 				</div>
@@ -949,7 +880,10 @@
 					<span class="rp-text">
 						Since DOF {dofYear}:
 						{#if hoveredPulse.reopened > 0}
-							<b>{hoveredPulse.reopened} reopened</b>{#if hoveredPulse.redev > 0 || hoveredPulse.filings > 0} · {/if}
+							<b>{hoveredPulse.reopened} reopened</b>{#if hoveredPulse.closed > 0 || hoveredPulse.redev > 0 || hoveredPulse.filings > 0} · {/if}
+						{/if}
+						{#if hoveredPulse.closed > 0}
+							<b class="rp-closed">{hoveredPulse.closed} closed</b>{#if hoveredPulse.redev > 0 || hoveredPulse.filings > 0} · {/if}
 						{/if}
 						{#if hoveredPulse.redev > 0}
 							<b>{hoveredPulse.redev} demo/redev</b>{#if hoveredPulse.filings > 0} · {/if}
@@ -1177,6 +1111,7 @@
 			{#if showLivePins}
 				<span class="lg-sep" aria-hidden="true">·</span>
 				<span class="lg-step"><i class="lg-dot" style="background:#0e7c4f"></i>Reopened</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#c4281c"></i>Closed</span>
 				<span class="lg-step"><i class="lg-dot" style="background:#0d9488"></i>Buildout</span>
 				<span class="lg-step"><i class="lg-dot" style="background:#d97706"></i>Demo</span>
 			{/if}
@@ -1811,12 +1746,20 @@
 		font-weight: 700;
 	}
 
+	.rp-text b.rp-closed {
+		color: #b42318;
+	}
+
 	.pin-readout {
 		border-left: 3px solid #0e7c4f;
 	}
 
 	.pin-kicker.kind-reopened {
 		color: #0e7c4f;
+	}
+
+	.pin-kicker.kind-closed {
+		color: #b42318;
 	}
 
 	.pin-kicker.kind-redev {

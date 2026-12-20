@@ -88,6 +88,33 @@ export interface OpeningsIndexFile {
 	rejected?: Record<string, string>;
 }
 
+export interface ClosingRawFiling {
+	src: 'MARSHAL' | 'DOHMH' | 'SLA';
+	date: string;
+	text: string;
+}
+
+export interface ClosingSignal {
+	label: string;
+	detail: string;
+	kind: 'evicted' | 'closed';
+	sources: Array<'MARSHAL' | 'DOHMH' | 'SLA'>;
+	date: string;
+	raw: ClosingRawFiling[];
+}
+
+export interface ClosingsIndexFile {
+	generatedAt: string;
+	dofYear: number;
+	sinceDate: string;
+	count: number;
+	counts?: {
+		evicted: number;
+		closed: number;
+	};
+	byBbl: Record<string, ClosingSignal>;
+}
+
 export interface ClustersFile {
 	syncedAt: string;
 	meta: {
@@ -378,9 +405,106 @@ export interface ClusterSubwayInfo {
 	yoyPct: number | null;
 }
 
+export interface VisionZeroCorridorMeta {
+	from: string;
+	to: string;
+	miles: number;
+	priorSips: number;
+	latestSipYear: number | null;
+}
+
+export interface ClusterVisionZeroInfo {
+	storefrontPct: number;
+	onCorridorCount: number;
+	corridors: string[];
+	corridorMeta?: Record<string, VisionZeroCorridorMeta>;
+	segmentCorridor?: Record<string, string>;
+	segmentCorner?: Record<string, string>;
+	priorityIntersections: number;
+	priorSipCount: number;
+	latestSipYear: number | null;
+}
+
 export interface ClusterCorridorContext {
 	bid?: ClusterBidInfo;
 	subway?: ClusterSubwayInfo;
+	visionZero?: ClusterVisionZeroInfo;
+}
+
+export interface VisionZeroBoroughSummary {
+	borough: string;
+	corridors: number;
+	miles: number;
+	onTotal: number;
+	onVacant: number;
+	onRate: number;
+	offTotal: number;
+	offVacant: number;
+	offRate: number;
+	sharePct: number;
+}
+
+export interface VisionZeroCorridorItem {
+	id: string;
+	name: string;
+	borough: string;
+	from: string;
+	to: string;
+	miles: number;
+	total: number;
+	vacant: number;
+	rate: number;
+	priorSipCount: number;
+	latestSipYear: number | null;
+	priorityIntersections: number;
+	primaryClusterId: string;
+	primaryClusterName: string;
+}
+
+export interface VisionZeroCorridorOverlayProps {
+	id: string;
+	name: string;
+	borough: string;
+	from: string;
+	to: string;
+	miles: number;
+	total: number;
+	vacant: number;
+	rate: number;
+	intersections: number;
+	priorSips: number;
+	latestSipYear: number | null;
+	primaryClusterId: string | null;
+	primaryClusterName: string | null;
+}
+
+export interface VisionZeroCorridorsGeoJSON
+	extends GeoJSON.FeatureCollection<
+		GeoJSON.LineString | GeoJSON.MultiLineString,
+		VisionZeroCorridorOverlayProps
+	> {
+	generatedAt: string;
+	announcedAt: string;
+	targetYear: number;
+	sourceUrl: string;
+}
+
+export interface VisionZeroSummary {
+	corridorCount: number;
+	totalMiles: number;
+	intersectionCount: number;
+	announcedAt: string;
+	targetYear: number;
+	sourceUrl: string;
+	onCorridorTotal: number;
+	onCorridorVacant: number;
+	onCorridorRate: number;
+	offCorridorTotal: number;
+	offCorridorVacant: number;
+	offCorridorRate: number;
+	clustersExposed: number;
+	boroughs: VisionZeroBoroughSummary[];
+	topHighVacancyCorridors: VisionZeroCorridorItem[];
 }
 
 export interface BidLeaderboardItem {
@@ -419,6 +543,7 @@ export interface CorridorContextFile {
 		topBids: BidLeaderboardItem[];
 	};
 	transitRecoveryTiers: TransitRecoveryTier[];
+	visionZeroSummary?: VisionZeroSummary;
 	byCluster: Record<string, ClusterCorridorContext>;
 }
 
@@ -475,6 +600,7 @@ export interface StreetViewAuditResult {
 	configured: boolean;
 	bbl: string;
 	visualStatus: 'open' | 'vacant' | 'construction' | 'unclear';
+	confidence?: number;
 	signageText: string | null;
 	signals: string[];
 	summary: string;
