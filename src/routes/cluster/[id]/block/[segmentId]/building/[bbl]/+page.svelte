@@ -132,6 +132,7 @@
 	let timelineFilter = $state<'all' | TimelineEventKind>('all');
 	let showRawDofTable = $state(false);
 	let showAllRows = $state(false);
+	let showCollapsedStorefrontHistory = $state(false);
 	let unitDrawer = $state<{ year: number; unitIdx: number | null; filter: 'all' | 'vacant' } | null>(null);
 	let evidenceEl = $state<HTMLElement | null>(null);
 
@@ -333,6 +334,7 @@
 			timelineView = 'highlights';
 			timelineFilter = 'all';
 			showRawDofTable = false;
+			showCollapsedStorefrontHistory = false;
 			activeTab = 'timeline';
 		}
 	});
@@ -2461,6 +2463,21 @@
 	const vzBlockCorridor = $derived(vzCluster?.segmentCorridor?.[seg.id] ?? null);
 	const vzBlockCorner = $derived(vzCluster?.segmentCorner?.[seg.id] ?? null);
 
+	const isResidentialDominant = $derived.by(() => {
+		if (isResidentialOnly) return true;
+		if (!dossier) return false;
+		const rp = residentialProfile;
+		const resCount = rp?.residentialUnitCount ?? dossier.unitsRes ?? 0;
+		const isCondoOrCoop = rp?.ownershipKind === 'condo' || rp?.ownershipKind === 'coop';
+		const latestDof = dossier.dofHistory[0];
+		const tinyAlwaysOpenCommercial =
+			Boolean(latestDof && latestDof.total <= 2) &&
+			dossier.dofHistory.every((y) => y.vacant === 0) &&
+			!closingSignal &&
+			!openingSignal;
+		return resCount >= 20 && isCondoOrCoop && tinyAlwaysOpenCommercial;
+	});
+
 	const notableSignals = $derived.by(() => {
 		if (!dossier) return [] as NotableBuildingSignal[];
 		return extractNotableBuildingSignals({
@@ -2468,7 +2485,8 @@
 			taxLien: residentialProfile?.taxLien ?? null,
 			marshalEvictions: residentialProfile?.marshalEvictions ?? null,
 			hpdClassC: residentialProfile?.hpdViolations?.openClassC ?? null,
-			energyGrade: residentialProfile?.energyGrade ?? null,
+			// Hero already displays the official NYC LL33 Energy Grade plaque directly above
+			energyGrade: null,
 			bedbugInfested: residentialProfile?.bedbugReport?.infestedUnits ?? null,
 			rentStabUnits: residentialProfile?.rentStabilization?.latestUnits ?? null,
 			lastSale: activeLastSale,
@@ -3443,6 +3461,28 @@
 						Walk this block →
 					</a>
 				</section>
+			{:else if isResidentialDominant && !showCollapsedStorefrontHistory}
+				<section class="res-strip surface" aria-label="Commercial storefront summary">
+					<div class="rs-left">
+						<span class="rs-tag">Commercial Space</span>
+						<span class="rs-copy">
+							<strong>
+								{dossier.dofHistory[0]?.total ?? 1}/{dossier.dofHistory[0]?.total ?? 1} open
+							</strong>
+							across 2019–{timelineEndYear} DOF filings{#if activeTenantsList.length > 0}{' '}· {activeTenantsList
+									.slice(0, 2)
+									.map((t) => t.name)
+									.join(', ')}{/if}.
+						</span>
+					</div>
+					<button
+						type="button"
+						class="rs-link rs-btn"
+						onclick={() => (showCollapsedStorefrontHistory = true)}
+					>
+						Show 7-yr retail history ▾
+					</button>
+				</section>
 			{:else}
 			<section class="timeline-card compact-strip surface">
 				<div class="tl-head">
@@ -3689,13 +3729,14 @@
 			</section>
 			{/if}
 
-			<!-- For Residential-Only Lots, showcase the Stacking Plan directly above the tabs -->
-			{#if isResidentialOnly && (residentialProfile || (hasResidentialComponent && residentialLoading))}
+			<!-- For Residential-Only and Residential-Dominant Condo/Co-op Towers, showcase the Stacking Plan directly above the tabs -->
+			{#if isResidentialDominant && (residentialProfile || (hasResidentialComponent && residentialLoading))}
 				<div bind:this={healthSectionEl}>
 					<ResidentialStackingPlan
 						profile={residentialProfile}
 						loading={residentialLoading}
 						buildingAddress={dossier.address}
+						storefrontSummary={dossier.dofHistory[0] ? { total: dossier.dofHistory[0].total, vacant: dossier.dofHistory[0].vacant } : null}
 					/>
 				</div>
 			{/if}
@@ -4009,7 +4050,7 @@
 							</div>
 
 							<!-- 3. Condo / Co-op Stacking Plan, Unit Sales & Taxes (for mixed/commercial buildings) -->
-							{#if !isResidentialOnly && (residentialProfile || (hasResidentialComponent && residentialLoading))}
+							{#if !isResidentialDominant && (residentialProfile || (hasResidentialComponent && residentialLoading))}
 								<div class="tab-group" bind:this={healthSectionEl}>
 									<ResidentialStackingPlan
 										profile={residentialProfile}
@@ -4724,6 +4765,13 @@
 
 	.rs-link:hover {
 		color: var(--accent);
+	}
+
+	.rs-btn {
+		background: none;
+		border: none;
+		padding: 0;
+		cursor: pointer;
 	}
 
 	.status-pill.tone-listing {

@@ -77,7 +77,10 @@ function cleanOwnerName(raw: string | null | undefined): string | null {
 		.replace(/\bCorp\b(?!\.)/g, 'Corp.')
 		.replace(/\bLp\b/g, 'LP')
 		.replace(/\bLlp\b/g, 'LLP')
-		.replace(/\bLtd\b(?!\.)/g, 'Ltd.');
+		.replace(/\bLtd\b(?!\.)/g, 'Ltd.')
+		.replace(/\bNy\b/g, 'NY')
+		.replace(/\bNj\b/g, 'NJ')
+		.replace(/\bCt\b/g, 'CT');
 }
 
 async function fetchJsonSafe<T>(url: string, timeoutMs = 8500, retries = 1): Promise<T[]> {
@@ -1348,7 +1351,7 @@ async function fetchFreshResidential(
 		if (top && top.count >= (ownershipKind === 'coop' ? 3 : 2)) {
 			const denom = ownershipKind === 'coop' ? Math.max(coopApts, resUnits.length) : resUnits.length;
 			const pct = Math.round((top.count / denom) * 100);
-			if (pct >= 10 || top.count >= 3) {
+			if (pct >= 10 || (top.count >= 10 && pct >= 5)) {
 				sponsorConcentration = {
 					topOwner: top.display,
 					unitCount: top.count,
@@ -1498,7 +1501,7 @@ export const GET: RequestHandler = async ({ url }) => {
 	const hintUnitsRes = parseInt(url.searchParams.get('unitsRes') || '0', 10) || 0;
 	const hintStories = parseInt(url.searchParams.get('stories') || '0', 10) || null;
 
-	const cacheKey = `v18:${rawBbl}:${hintBldgClass || 'x'}`;
+	const cacheKey = `v19:${rawBbl}:${hintBldgClass || 'x'}`;
 	const cached = residentialCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {

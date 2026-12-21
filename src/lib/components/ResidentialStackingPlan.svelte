@@ -2,7 +2,6 @@
 	import type { ResidentialProfile, ResidentialUnit, StackingPlanFloor } from '$lib/types';
 	import { managingAgentHref } from '$lib/managingAgent';
 	import { architectHref } from '$lib/architect';
-	import NycGradePlacard from '$lib/components/NycGradePlacard.svelte';
 
 	let {
 		profile,
@@ -24,6 +23,8 @@
 	let lens = $state<ColorLens>('price');
 	let selectedUnitId = $state<string | null>(null);
 	let tableQuery = $state('');
+	let stackQuery = $state('');
+	let showAllFloors = $state(false);
 	let sortCol = $state<SortCol>('unit');
 	let sortDir = $state<'asc' | 'desc'>('asc');
 	let showAllSales = $state(false);
@@ -36,6 +37,8 @@
 			lastBbl = b;
 			selectedUnitId = null;
 			tableQuery = '';
+			stackQuery = '';
+			showAllFloors = false;
 			showAllSales = false;
 			viewMode = profile && profile.units.length > 0 ? 'stack' : 'sales';
 			// Default to ownership or size if condo has no recorded sales yet
@@ -219,6 +222,38 @@
 		}
 	}
 
+	const isMegaStack = $derived(
+		Boolean(profile && profile.units.length > 80 && profile.stackingFloors.length > 9)
+	);
+
+	const visibleStackFloors = $derived.by(() => {
+		if (!profile) return [] as StackingPlanFloor[];
+		const q = stackQuery.trim().toLowerCase();
+		if (q) {
+			return profile.stackingFloors
+				.map((fl) => ({
+					...fl,
+					units: fl.units.filter(
+						(u) =>
+							u.unitNumber.toLowerCase().includes(q) ||
+							(u.owner || '').toLowerCase().includes(q) ||
+							fl.floorLabel.toLowerCase().includes(q)
+					)
+				}))
+				.filter((fl) => fl.units.length > 0);
+		}
+		if (isMegaStack && !showAllFloors) {
+			return profile.stackingFloors.slice(0, 7);
+		}
+		return profile.stackingFloors;
+	});
+
+	const hiddenFloorCount = $derived(
+		isMegaStack && !showAllFloors && !stackQuery.trim() && profile
+			? Math.max(0, profile.stackingFloors.length - visibleStackFloors.length)
+			: 0
+	);
+
 	const filteredSortedUnits = $derived.by(() => {
 		if (!profile) return [];
 		const q = tableQuery.trim().toLowerCase();
@@ -312,39 +347,6 @@
 					{:else if !profile.isTaxExempt && profile.taxClass}
 						<span class="res-badge subtle">Tax Class {profile.taxClass}</span>
 					{/if}
-					{#if profile.hpdViolations}
-						{#if profile.hpdViolations.openClassC > 0}
-							<span class="res-badge warn" title="NYC HPD Class C immediately hazardous open violations">
-								HPD: {profile.hpdViolations.openClassC} hazardous ({profile.hpdViolations.openTotal} open)
-							</span>
-						{:else if profile.hpdViolations.openTotal > 0}
-							<span class="res-badge mild" title="NYC HPD open housing maintenance violations">
-								HPD: {profile.hpdViolations.openTotal} open (0 hazardous)
-							</span>
-						{:else}
-							<span class="res-badge good" title="Zero open NYC HPD housing maintenance violations">
-								HPD: 0 open violations
-							</span>
-						{/if}
-					{/if}
-					{#if profile.energyGrade?.grade}
-						{@const eg = profile.energyGrade}
-						<NycGradePlacard
-							kind="energy"
-							grade={eg.grade!}
-							score={eg.score}
-							date={eg.reportYear}
-						/>
-					{/if}
-					{#if profile.bedbugReport && profile.bedbugReport.infestedUnits > 0}
-						{@const bb = profile.bedbugReport}
-						<span
-							class="res-badge warn"
-							title="NYC HPD Annual Bedbug Filing ({formatShortDate(bb.filingDate)}){bb.totalUnits ? ` · ${bb.totalUnits} dwelling units` : ''}{bb.eradicatedUnits > 0 ? ` · ${bb.eradicatedUnits} eradicated` : ''}"
-						>
-							Bedbugs: {bb.infestedUnits} {bb.infestedUnits === 1 ? 'unit' : 'units'} · {bb.filingDate.slice(0, 4)}
-						</span>
-					{/if}
 					{#if profile.taxAbatements && profile.taxAbatements.length > 0}
 						{#each profile.taxAbatements as ab}
 							<span
@@ -363,89 +365,9 @@
 							Tax Lien Sale · {formatShortDate(profile.taxLien.month)}
 						</span>
 					{/if}
-					{#if profile.facadeSafety && profile.facadeSafety.status !== 'SAFE'}
-						{@const fs = profile.facadeSafety}
-						<span
-							class="res-badge"
-							class:mild={fs.status === 'SWARMP' || fs.status === 'NO_REPORT'}
-							class:warn={fs.status === 'UNSAFE'}
-							title="NYC DOB Local Law 11 (FISP) Façade Safety Inspection{fs.cycle ? ` · Cycle ${fs.cycle}` : ''}{fs.filingDate ? ` · Filed ${formatShortDate(fs.filingDate)}` : ''}"
-						>
-							Façade (LL11): {fs.label}
-						</span>
-					{/if}
-					{#if profile.marshalEvictions && profile.marshalEvictions.total > 0}
-						{@const ev = profile.marshalEvictions}
-						<span
-							class="res-badge subtle"
-							title="NYC Dept. of Investigation City Marshal executed evictions (2017–2026){ev.latestDate ? ` · Latest ${formatShortDate(ev.latestDate)}` : ''}"
-						>
-							Marshal Evictions: {ev.commercial > 0 && ev.residential > 0
-								? `${ev.commercial} comm · ${ev.residential} res`
-								: ev.commercial > 0
-									? `${ev.commercial} commercial`
-									: `${ev.residential} res`}
-						</span>
-					{/if}
 					{#if profile.coopIntel?.hasGroundLease}
 						<span class="res-badge warn" title="Recorded ground lease detected in ACRIS for this co-op lot">
 							Land-Lease Co-op
-						</span>
-					{/if}
-					{#if profile.hpdLitigation && profile.hpdLitigation.open > 0}
-						<span
-							class="res-badge warn"
-							title="{profile.hpdLitigation.open} open NYC HPD Housing Court cases ({profile.hpdLitigation.total} total, {profile.hpdLitigation.judgements} judgments)"
-						>
-							HPD Litigation: {profile.hpdLitigation.open} open
-						</span>
-					{/if}
-					{#if profile.dobComplaints && (profile.dobComplaints.stopWorkOrders > 0 || profile.dobComplaints.active >= 2)}
-						<span
-							class="res-badge"
-							class:warn={profile.dobComplaints.stopWorkOrders > 0}
-							class:mild={profile.dobComplaints.stopWorkOrders === 0}
-							title="{profile.dobComplaints.active} active DOB complaints ({profile.dobComplaints.total} recent total)"
-						>
-							{profile.dobComplaints.stopWorkOrders > 0
-								? 'DOB Stop Work Order'
-								: `DOB Complaints: ${profile.dobComplaints.active} active`}
-						</span>
-					{/if}
-					{#if profile.elevators}
-						<span
-							class="res-badge"
-							class:warn={profile.elevators.outOfService > 0}
-							class:subtle={profile.elevators.outOfService === 0}
-							title="{profile.elevators.total} DOB registered elevators ({profile.elevators.active} active, {profile.elevators.outOfService} out of service)"
-						>
-							{profile.elevators.outOfService > 0
-								? `Elevators: ${profile.elevators.outOfService}/${profile.elevators.total} out of service`
-								: `${profile.elevators.total} ${profile.elevators.total === 1 ? 'Elevator' : 'Elevators'} · Active`}
-						</span>
-					{/if}
-					{#if profile.boilers && profile.boilers.defects > 0}
-						<span
-							class="res-badge warn"
-							title="{profile.boilers.defects} boiler inspection defect(s) filed with NYC DOB{profile.boilers.latestInspection ? ` (${formatShortDate(profile.boilers.latestInspection)})` : ''}"
-						>
-							Boiler Defect ({profile.boilers.defects})
-						</span>
-					{/if}
-					{#if profile.certificateOfOccupancy?.issuedDate}
-						<span
-							class="res-badge subtle"
-							title="NYC DOB Certificate of Occupancy {profile.certificateOfOccupancy.number || ''} · {profile.certificateOfOccupancy.status || 'Issued'} ({formatShortDate(profile.certificateOfOccupancy.issuedDate)})"
-						>
-							CO Issued · {profile.certificateOfOccupancy.issuedDate.slice(0, 4)}
-						</span>
-					{/if}
-					{#if profile.cannabisEnforcement}
-						<span
-							class="res-badge warn"
-							title="{profile.cannabisEnforcement.count} {profile.cannabisEnforcement.agency || 'NYC Sheriff'} enforcement record(s){profile.cannabisEnforcement.latestDate ? ` · Latest ${formatShortDate(profile.cannabisEnforcement.latestDate)}` : ''}"
-						>
-							Sheriff Enforcement ({profile.cannabisEnforcement.count})
 						</span>
 					{/if}
 					{#if profile.ll97Exposure}
@@ -716,6 +638,15 @@
 
 				{#if viewMode === 'stack'}
 					<div class="lens-bar" role="group" aria-label="Stacking plan color lens">
+						{#if profile.units.length > 30}
+							<input
+								type="search"
+								class="stack-find-input"
+								placeholder="Find unit or owner…"
+								bind:value={stackQuery}
+								aria-label="Filter units in stacking plan"
+							/>
+						{/if}
 						<span class="lens-lbl">Shade by</span>
 						{#if hasAnySales || profile.ownershipKind === 'condo'}
 							<button type="button" class="lens-pill" class:active={lens === 'price'} onclick={() => (lens = 'price')}>
@@ -759,7 +690,7 @@
 
 						<!-- Floor Rows (Top-Down) -->
 						<div class="stack-floors">
-							{#each profile.stackingFloors as fl (fl.floorKey)}
+							{#each visibleStackFloors as fl (fl.floorKey)}
 								<div class="fl-row" class:com-row={fl.isCommercialRow}>
 									<span class="fl-label">{fl.floorLabel}</span>
 									{#if isFlexFloor(fl)}
@@ -818,16 +749,17 @@
 					{:else}
 						<!-- Boutique / Proportional Stack (when DOF doesn't assign numbered floor-lines, e.g. 158 8th Ave) -->
 						<div class="stack-floors">
-							{#each profile.stackingFloors as fl (fl.floorKey)}
+							{#each visibleStackFloors as fl (fl.floorKey)}
 								<div class="fl-row" class:com-row={fl.isCommercialRow}>
 									<span class="fl-label">{fl.floorLabel}</span>
 									<div class="fl-flex-strip">
 										{#each fl.units as u (u.id)}
 											<button
 												type="button"
-												class="unit-cell boutique {unitTone(u)}"
+												class="unit-cell {unitTone(u)}"
+												class:boutique={!isMegaStack}
 												class:selected={selectedUnitId === u.id}
-												style="flex-grow: {Math.max(1, Math.round(u.commonInterestPct || (u.sqft ? u.sqft / 300 : 1)))}"
+												style={!isMegaStack ? `flex-grow: ${Math.max(1, Math.round(u.commonInterestPct || (u.sqft ? u.sqft / 300 : 1)))}` : ''}
 												onclick={() => (selectedUnitId = selectedUnitId === u.id ? null : u.id)}
 											>
 												<span class="uc-top">
@@ -835,9 +767,13 @@
 													<span class="uc-val">{cellPrimaryStat(u)}</span>
 												</span>
 												<span class="uc-sub">
-													{#if u.sqft}{u.sqft.toLocaleString()} sf{/if}
-													{#if u.commonInterestPct} · {u.commonInterestPct}%{/if}
-													{#if u.estMonthlyTax} · {fullMoney(u.estMonthlyTax)}/mo tax{/if}
+													{#if isMegaStack}
+														{cellSubStat(u)}
+													{:else}
+														{#if u.sqft}{u.sqft.toLocaleString()} sf{/if}
+														{#if u.commonInterestPct} · {u.commonInterestPct}%{/if}
+														{#if u.estMonthlyTax} · {fullMoney(u.estMonthlyTax)}/mo tax{/if}
+													{/if}
 												</span>
 											</button>
 										{/each}
@@ -847,6 +783,22 @@
 						</div>
 					{/if}
 				</div>
+				{#if hiddenFloorCount > 0}
+					<div class="stack-expand-bar">
+						<button type="button" class="stack-expand-btn" onclick={() => (showAllFloors = true)}>
+							Show all {profile.stackingFloors.length} floors ({profile.units.length.toLocaleString()} units) ▾
+						</button>
+						<button type="button" class="stack-expand-alt" onclick={() => (viewMode = 'table')}>
+							Or browse searchable table →
+						</button>
+					</div>
+				{:else if isMegaStack && showAllFloors && !stackQuery.trim()}
+					<div class="stack-expand-bar">
+						<button type="button" class="stack-expand-btn" onclick={() => (showAllFloors = false)}>
+							Collapse to top 7 floors ▴
+						</button>
+					</div>
+				{/if}
 
 				<!-- Legend & Reconstructed Note -->
 				<div class="stack-foot">
@@ -1270,6 +1222,58 @@
 		text-decoration: underline;
 		border-color: var(--ink);
 		color: var(--ink);
+	}
+
+	.stack-find-input {
+		height: 26px;
+		width: 148px;
+		padding: 0 8px;
+		border-radius: 6px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink);
+		font-size: 0.76rem;
+	}
+
+	.stack-expand-bar {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 12px;
+		flex-wrap: wrap;
+		margin-top: 10px;
+		padding-top: 8px;
+		border-top: 1px dashed var(--rule);
+	}
+
+	.stack-expand-btn {
+		padding: 6px 14px;
+		border-radius: 999px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.stack-expand-btn:hover {
+		border-color: var(--ink);
+	}
+
+	.stack-expand-alt {
+		background: none;
+		border: none;
+		font-family: var(--font-mono);
+		font-size: 0.73rem;
+		color: var(--muted);
+		cursor: pointer;
+	}
+
+	.stack-expand-alt:hover {
+		color: var(--ink);
+		text-decoration: underline;
 	}
 
 	.kpi-arrow {
