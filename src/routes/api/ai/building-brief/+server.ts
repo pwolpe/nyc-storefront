@@ -169,7 +169,8 @@ function parseStreamingDraft(raw: string): { verdictTag?: string; summary: strin
 		.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
 		.replace(/\s*\[\d+\]/g, '')
 		.replace(/\*\*([^*]+)\*\*/g, '$1')
-		.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
+		.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|tracked\s+via|listed\s+via|per|via)\s*(?=[.,;:]|$)/gi, '')
+		.replace(/\b(?:tracked\s+via|reported\s+by|listed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states)\b)/gi, '')
 		.trimStart();
 	return { verdictTag, summary };
 }
@@ -212,7 +213,8 @@ function cleanWebText(
 		.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
 		.replace(/\s*\[\d+\]/g, '')
 		.replace(/\*\*([^*]+)\*\*/g, '$1')
-		.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
+		.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|tracked\s+via|listed\s+via|per|via)\s*(?=[.,;:]|$)/gi, '')
+		.replace(/\b(?:tracked\s+via|reported\s+by|listed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states)\b)/gi, '')
 		.replace(/\s+([.,;:])/g, '$1')
 		.replace(/,\s*\./g, '.')
 		.replace(/[,;:\s]+$/g, '')
@@ -551,6 +553,15 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	const focusAddress = (payload.focusAddress || '').trim();
 	const focusSlug = (payload.focusSlug || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '');
+	const shortFocusAddress = focusAddress
+		? focusAddress
+				.replace(/\bWest\b/gi, 'W')
+				.replace(/\bEast\b/gi, 'E')
+				.replace(/\bNorth\b/gi, 'N')
+				.replace(/\bSouth\b/gi, 'S')
+				.replace(/\bStreet\b/gi, 'St')
+				.replace(/\bAvenue\b/gi, 'Ave')
+		: '';
 	const cacheKey = focusSlug ? `${bbl}:space:${focusSlug}` : bbl;
 	const targetAddress = focusAddress || payload.address || '';
 
@@ -613,7 +624,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v18/${encodeURIComponent(cacheKey)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v19/${encodeURIComponent(cacheKey)}`
 	);
 	if (edgeCache) {
 		try {
@@ -852,7 +863,7 @@ CRITICAL TEMPORAL & GROUND-TRUTH RULES:
 - When NYC DOF filed the storefront vacant (especially across multiple consecutive years, e.g. consecutiveVacantYears >= 2) while liveGooglePlaces lists active businesses at the address, check via web search whether they actually occupy the street-level storefront or an upper/basement floor. NEVER call them "ground-floor businesses" unless live web evidence confirms street-level retail; instead reconcile clearly (e.g., "NYC DOF has reported the ground-floor storefront vacant since 2019, though X operates in the basement/upstairs" OR "Although DOF 2025 listed the storefront vacant, X has since opened at street level"). Never use the verdict "Mixed ground floor" on a 1-storefront building.
 - Do NOT mistake upper-floor offices (floorHint: "upper-floor/non-retail") for ground-floor storefronts! CLOSED_PERMANENTLY on a confirmed street-level business confirms a closing.
 - City Marshal commercial evictions (postDofClosing with MARSHAL source) NEVER name the evicted tenant — only the locked-out address or unit (e.g., "262 WEST 15TH STREET GROUND FLOOR" on a "100 8 Avenue" corner lot). On corner or multi-storefront buildings, NEVER assume a Marshal lockout evicted an active neighboring storefront (such as a corner deli, coffee shop, or pharmacy with an active license or OPERATIONAL Google Places listing); clearly distinguish the locked-out address/unit from businesses still operating on the lot.
-${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigated to "${focusAddress}" (a distinct street-level space inside corner building "${payload.address || bbl}"). Search the live web specifically for "${focusAddress}" in NYC to identify what business operated in THAT doorway (and any confirmed closure, lockout, or incoming tenant), center the Field Note, VERDICT, TIMELINE, and FORMER lines on "${focusAddress}", and mention "${payload.address || 'the corner frontage'}" only briefly as the shared corner building.` : ''}
+${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigated to "${focusAddress}"${shortFocusAddress && shortFocusAddress !== focusAddress ? ` (also written "${shortFocusAddress}")` : ''} — a distinct street-level space inside corner building "${payload.address || bbl}" (owned by ${payload.ownerName || 'the lot owner'}). Search the live web using BOTH "${focusAddress}" AND "${shortFocusAddress || focusAddress}" in NYC for businesses, shops, smoke shops, cafes, restaurants, or listings at that exact doorway so you capture who operated there (and include any verified former tenant in both the Field Note and a FORMER: line). Never attribute another property's landlord or management company; only mention "${payload.address || 'the corner frontage'}" briefly as the shared corner building.` : ''}
 - Subtle NYC memory: when a space previously housed a memorable restaurant, bar, or neighborhood fixture (from tenants/SLA Archive/Sidewalk Café or verified web memory — e.g., Shukette in the former Co. pizza space), weave in one brief, natural nod where it adds color — keep it light and never turn the note into a laundry list of old names.
 - For vacant storefronts, also check commercial brokerage listings (LoopNet, Crexi, StreetEasy Commercial, Compass, Ripco, Winick, CBRE, Cushman) for an active asking rent ($/mo or $/sf) vs. no active listing.
 - Always compare EVERY article date, season, or opening window (including earlier months and seasons of ${temporal.year}!) against today (${temporal.todayLabel}, ${temporal.seasonLabel}).
