@@ -522,6 +522,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		latestMortgage?: { date: string; amount: number; label: string } | null;
 		acrisHighlights?: Array<{ date: string; label: string; amount: number | null }>;
 		isResidentialOnly?: boolean;
+		focusAddress?: string | null;
+		focusSlug?: string | null;
 	};
 
 	try {
@@ -546,6 +548,11 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			error: 'Missing BBL'
 		} satisfies BuildingBriefResponse);
 	}
+
+	const focusAddress = (payload.focusAddress || '').trim();
+	const focusSlug = (payload.focusSlug || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '');
+	const cacheKey = focusSlug ? `${bbl}:space:${focusSlug}` : bbl;
+	const targetAddress = focusAddress || payload.address || '';
 
 	const aliasSet = new Set(
 		(payload.aliases || [])
@@ -575,6 +582,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const hasPostDofSignal = Boolean(postDofFiling || postDofClosing);
 
 	const recordReconciliationWithAliases = (rec: LiveReconciliation | null | undefined) => {
+		// Never overwrite the whole building's citywide live ledger when viewing a single side-street space
+		if (focusSlug) return;
 		if (!rec) {
 			clearLiveReconciliation(bbl);
 			for (const alias of aliasBbls) clearLiveReconciliation(alias);
@@ -589,7 +598,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const wantsStream = (request.headers.get('accept') || '').includes('application/x-ndjson');
 
 	// 1. Check persistent LRU cache (in-memory + disk-backed on Railway) with self-healing temporal check
-	const memHit = briefCache.get(bbl);
+	const memHit = briefCache.get(cacheKey);
 	if (memHit && isCacheEntryFresh(memHit, hasPostDofSignal)) {
 		recordReconciliationWithAliases(memHit.liveReconciliation);
 		const cleanedHit = { ...memHit, summary: cleanWebText(memHit.summary).summary };
@@ -604,7 +613,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v15/${encodeURIComponent(bbl)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v18/${encodeURIComponent(cacheKey)}`
 	);
 	if (edgeCache) {
 		try {
@@ -612,7 +621,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			if (edgeHit) {
 				const cachedData = (await edgeHit.json()) as BuildingBriefResponse;
 				if (isCacheEntryFresh(cachedData, hasPostDofSignal)) {
-					briefCache.set(bbl, cachedData);
+					briefCache.set(cacheKey, cachedData);
 					recordReconciliationWithAliases(cachedData.liveReconciliation);
 					if (wantsStream) {
 						return new Response(JSON.stringify({ type: 'done', data: cachedData }) + '\n', {
@@ -646,7 +655,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		return json(empty);
 	}
 
-	const inFlightKey = `building-brief:${bbl}`;
+	const inFlightKey = `building-brief:${cacheKey}`;
 	const existingInFlight = getInFlight<BuildingBriefResponse>(inFlightKey);
 	if (existingInFlight) {
 		try {
@@ -703,13 +712,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			mapsKey && !isResidentialOnly
 				? await lookupBuildingPlaces({
 						apiKey: mapsKey,
-						bbl,
-						address: payload.address,
+						bbl: focusSlug ? `${bbl}:${focusSlug}` : bbl,
+						address: targetAddress,
 						borough: payload.borough,
 						zipcode: payload.zipcode,
 						lat: payload.lat,
 						lng: payload.lng,
-						candidateNames: initialCandidateNames
+						candidateNames: focusSlug ? [] : initialCandidateNames
 					})
 				: [];
 
@@ -750,7 +759,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		const temporal = getTemporalContext();
 
 		const compactFacts = {
-			address: payload.address,
+			address: targetAddress || payload.address,
+			...(focusAddress ? { primaryCornerBuilding: payload.address } : {}),
 			borough: payload.borough,
 			zipcode: payload.zipcode,
 			corridor: `${payload.streetName || ''} (${payload.between || ''})`.trim(),
@@ -842,6 +852,7 @@ CRITICAL TEMPORAL & GROUND-TRUTH RULES:
 - When NYC DOF filed the storefront vacant (especially across multiple consecutive years, e.g. consecutiveVacantYears >= 2) while liveGooglePlaces lists active businesses at the address, check via web search whether they actually occupy the street-level storefront or an upper/basement floor. NEVER call them "ground-floor businesses" unless live web evidence confirms street-level retail; instead reconcile clearly (e.g., "NYC DOF has reported the ground-floor storefront vacant since 2019, though X operates in the basement/upstairs" OR "Although DOF 2025 listed the storefront vacant, X has since opened at street level"). Never use the verdict "Mixed ground floor" on a 1-storefront building.
 - Do NOT mistake upper-floor offices (floorHint: "upper-floor/non-retail") for ground-floor storefronts! CLOSED_PERMANENTLY on a confirmed street-level business confirms a closing.
 - City Marshal commercial evictions (postDofClosing with MARSHAL source) NEVER name the evicted tenant — only the locked-out address or unit (e.g., "262 WEST 15TH STREET GROUND FLOOR" on a "100 8 Avenue" corner lot). On corner or multi-storefront buildings, NEVER assume a Marshal lockout evicted an active neighboring storefront (such as a corner deli, coffee shop, or pharmacy with an active license or OPERATIONAL Google Places listing); clearly distinguish the locked-out address/unit from businesses still operating on the lot.
+${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigated to "${focusAddress}" (a distinct street-level space inside corner building "${payload.address || bbl}"). Search the live web specifically for "${focusAddress}" in NYC to identify what business operated in THAT doorway (and any confirmed closure, lockout, or incoming tenant), center the Field Note, VERDICT, TIMELINE, and FORMER lines on "${focusAddress}", and mention "${payload.address || 'the corner frontage'}" only briefly as the shared corner building.` : ''}
 - Subtle NYC memory: when a space previously housed a memorable restaurant, bar, or neighborhood fixture (from tenants/SLA Archive/Sidewalk Café or verified web memory — e.g., Shukette in the former Co. pizza space), weave in one brief, natural nod where it adds color — keep it light and never turn the note into a laundry list of old names.
 - For vacant storefronts, also check commercial brokerage listings (LoopNet, Crexi, StreetEasy Commercial, Compass, Ripco, Winick, CBRE, Cushman) for an active asking rent ($/mo or $/sf) vs. no active listing.
 - Always compare EVERY article date, season, or opening window (including earlier months and seasons of ${temporal.year}!) against today (${temporal.todayLabel}, ${temporal.seasonLabel}).
@@ -861,7 +872,7 @@ TIMELINE: <earliest notable year> | <historical milestone or construction>
 FORMER: <optional — include up to 3 lines ONLY for verified notable former ground-floor businesses at this address not already active today, formatted "YYYY-YYYY | Business Name | Category", e.g. "2009-2019 | Co. | Pizza restaurant">`;
 
 		const user = `Today's date: ${temporal.todayLabel} (${temporal.seasonLabel}).
-NYC storefront: ${payload.address || bbl}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
+NYC storefront: ${focusAddress ? `${focusAddress} (side-street retail space in corner building ${payload.address || bbl})` : payload.address || bbl}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
 Structured NYC public records & live ground truth:
 ${JSON.stringify(compactFacts)}`;
 
@@ -877,7 +888,7 @@ ${JSON.stringify(compactFacts)}`;
 				isRealGroundFloorPlace(p) &&
 				(p.reviewCount ?? 0) >= 5
 		);
-		let useOnlineSearch = !(
+		let useOnlineSearch = Boolean(focusAddress) || !(
 			!isResidentialOnly &&
 			latestDofRow &&
 			latestDofRow.vacant === 0 &&
@@ -983,8 +994,8 @@ ${JSON.stringify(compactFacts)}`;
 					if (mapsKey && draftNames.length > 0) {
 						const namePlaces = await lookupBuildingPlaces({
 							apiKey: mapsKey,
-							bbl,
-							address: payload.address,
+							bbl: focusSlug ? `${bbl}:${focusSlug}` : bbl,
+							address: targetAddress,
 							borough: payload.borough,
 							zipcode: payload.zipcode,
 							lat: payload.lat,
@@ -1150,7 +1161,7 @@ ${parsed.summary}`;
 		}
 
 		if (data.summary) {
-			briefCache.set(bbl, data);
+			briefCache.set(cacheKey, data);
 			if (edgeCache) {
 				const ttlSec =
 					hasPostDofSignal || isFastMovingVerdict(data.verdictTag) ? 60 * 60 * 24 : EDGE_TTL_SEC;

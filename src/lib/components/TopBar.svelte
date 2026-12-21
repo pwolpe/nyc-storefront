@@ -4,6 +4,7 @@
 	import type { ClustersFile, ClusterProps, ClusterShard, SegmentSummary } from '$lib/types';
 	import { pct, rateTone, deltaPts, deltaTone } from '$lib/format';
 	import { getClusterShard, warmAcris, warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
+	import { frontageSlugFromAddress } from '$lib/buildingSpaces';
 
 	interface Props {
 		cityRate: number;
@@ -335,7 +336,8 @@
 		lng: number,
 		lat: number,
 		streetHint = '',
-		preferredBbl = ''
+		preferredBbl = '',
+		searchedAddress = ''
 	): Promise<boolean> {
 		const hitCluster = findClusterForCoord(lng, lat);
 		if (!hitCluster) return false;
@@ -365,7 +367,9 @@
 
 			if (bestSeg && bestScore < 0.0025) {
 				if (/^[1-5]\d{9}$/.test(preferredBbl)) {
-					await goto(`/cluster/${cid}/block/${bestSeg.id}/building/${preferredBbl}`);
+					const spaceSlug = searchedAddress ? frontageSlugFromAddress(searchedAddress) : '';
+					const suffix = spaceSlug ? `?space=${encodeURIComponent(spaceSlug)}` : '';
+					await goto(`/cluster/${cid}/block/${bestSeg.id}/building/${preferredBbl}${suffix}`);
 				} else {
 					await goto(`/cluster/${cid}/block/${bestSeg.id}`);
 				}
@@ -458,7 +462,7 @@
 			searching = true;
 			try {
 				const top = geoHits[0];
-				await jumpToCoord(top.lng, top.lat, top.street, top.bbl);
+				await jumpToCoord(top.lng, top.lat, top.street, top.bbl, top.label);
 			} finally {
 				searching = false;
 			}
@@ -491,7 +495,8 @@
 			if (feat?.geometry?.coordinates && (!Number.isFinite(conf) || conf >= 0.65)) {
 				const [lng, lat] = feat.geometry.coordinates as [number, number];
 				const bbl = String(feat.properties?.addendum?.pad?.bbl || '').replace(/\D/g, '');
-				const ok = await jumpToCoord(lng, lat, String(feat.properties?.street || ''), bbl);
+				const addrLabel = String(feat.properties?.name || feat.properties?.label || '');
+				const ok = await jumpToCoord(lng, lat, String(feat.properties?.street || ''), bbl, addrLabel);
 				if (ok) return;
 			}
 			// GeoSearch didn't find it → seamlessly hand off to AI search!
@@ -552,7 +557,7 @@
 		jumpingLabel = hit.label;
 		error = '';
 		try {
-			const ok = await jumpToCoord(hit.lng, hit.lat, hit.street, hit.bbl);
+			const ok = await jumpToCoord(hit.lng, hit.lat, hit.street, hit.bbl, hit.label);
 			if (!ok) error = 'Address is outside mapped NYC commercial blocks';
 		} catch {
 			error = 'Could not open that address';

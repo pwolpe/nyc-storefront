@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import type { PageData } from './$types';
 	import { _extractDoorNeighbors, type DoorNeighbor } from './+page';
 	import type {
@@ -60,6 +61,11 @@
 		detectPartialMarshalEviction,
 		isConfirmedOperatingOpening
 	} from '$lib/currentVacancy';
+	import {
+		extractBuildingFrontages,
+		normalizeFrontageAddress,
+		resolveFocusedFrontage
+	} from '$lib/buildingSpaces';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
@@ -514,15 +520,18 @@
 				!d.dofUnavailable &&
 				d.dofHistory.length === 0 &&
 				d.tenants.length === 0 &&
-				(d.retailAreaSqft ?? 0) === 0
+				(d.retailAreaSqft ?? 0) === 0,
+			focusAddress: focusedFrontage?.fullDisplay ?? null,
+			focusSlug: focusedFrontage?.slug ?? null
 		};
 	}
 
 	// Auto-run unified web-grounded Field Note / Building Note with 2-phase NDJSON streaming.
-	// IMPORTANT: Depend ONLY on `dossier?.bbl` (untracking all state reads) so streaming updates
-	// to `aiFieldNote` / `aiFieldStreaming` NEVER abort and re-trigger the effect in a loop.
+	// IMPORTANT: Depend ONLY on `dossier?.bbl` and `focusedFrontage?.slug` (untracking all state reads)
+	// so streaming updates to `aiFieldNote` / `aiFieldStreaming` NEVER abort and re-trigger the effect in a loop.
 	$effect(() => {
 		const targetBbl = dossierBbl;
+		const focusSlug = focusedFrontage?.slug ?? '';
 		if (!targetBbl) {
 			aiFieldNote = null;
 			aiFieldLoading = false;
@@ -532,7 +541,8 @@
 			return;
 		}
 
-		const cachedFn = fieldNoteClientCache.get(targetBbl);
+		const cacheKey = focusSlug ? `${targetBbl}:space:${focusSlug}` : targetBbl;
+		const cachedFn = fieldNoteClientCache.get(cacheKey);
 		if (cachedFn) {
 			aiFieldNote = cachedFn;
 			aiFieldLoading = false;
@@ -628,16 +638,18 @@
 						livePlaces: res.livePlaces,
 						listing: res.listing ?? null
 					};
-					fieldNoteClientCache.set(targetBbl, note);
-					if (res.liveReconciliation) {
-						recordClientReconciliation(res.liveReconciliation);
-						for (const a of initialAliases) {
-							recordClientReconciliation({ ...res.liveReconciliation, bbl: a });
-						}
-					} else {
-						clearClientReconciliation(targetBbl);
-						for (const a of initialAliases) {
-							clearClientReconciliation(a);
+					fieldNoteClientCache.set(cacheKey, note);
+					if (!focusSlug) {
+						if (res.liveReconciliation) {
+							recordClientReconciliation(res.liveReconciliation);
+							for (const a of initialAliases) {
+								recordClientReconciliation({ ...res.liveReconciliation, bbl: a });
+							}
+						} else {
+							clearClientReconciliation(targetBbl);
+							for (const a of initialAliases) {
+								clearClientReconciliation(a);
+							}
 						}
 					}
 					aiFieldNote = note;
@@ -912,8 +924,54 @@
 	const ssrDossier = $derived(
 		dossier?.bbl === bbl ? dossier : data.initialDossier?.bbl === bbl ? data.initialDossier : null
 	);
-	const displayTitle = $derived(ssrDossier?.address || instantPreview.address || `BBL ${bbl}`);
-	const ogUrl = $derived(`https://nycstorefront.com/cluster/${cluster.id}/block/${seg.id}/building/${bbl}`);
+	const rawSpaceParam = $derived(page.url.searchParams.get('space') || '');
+	const buildingFrontages = $derived.by(() => {
+		if (!ssrDossier) return [];
+		return extractBuildingFrontages({
+			primaryAddress: ssrDossier.address,
+			dofHistory: ssrDossier.dofHistory,
+			closingSignal,
+			openingSignal
+		});
+	});
+	const focusedFrontage = $derived.by(() => {
+		const resolved = resolveFocusedFrontage(buildingFrontages, rawSpaceParam);
+		if (resolved) return resolved;
+		// During SSR (before client-only closingSignal loads), still resolve a valid non-primary ?space= slug
+		if (rawSpaceParam && ssrDossier) {
+			const normParam = normalizeFrontageAddress(rawSpaceParam.replace(/-/g, ' '));
+			const normPrimary = normalizeFrontageAddress(ssrDossier.address);
+			if (normParam && (!normPrimary || normParam.key !== normPrimary.key)) {
+				return {
+					...normParam,
+					isPrimary: false,
+					dofYearsSeen: [],
+					latestDofVacant: null,
+					hasMarshalEviction: false,
+					marshalDate: null,
+					marshalDetail: null
+				};
+			}
+		}
+		return null;
+	});
+
+	function selectSpaceFrontage(slug: string | null) {
+		const url = new URL(page.url);
+		if (slug) {
+			url.searchParams.set('space', slug);
+		} else {
+			url.searchParams.delete('space');
+		}
+		goto(`${url.pathname}${url.search}`, { replaceState: true, noScroll: true, keepFocus: true });
+	}
+
+	const displayTitle = $derived(
+		focusedFrontage?.fullDisplay || ssrDossier?.address || instantPreview.address || `BBL ${bbl}`
+	);
+	const ogUrl = $derived(
+		`https://nycstorefront.com/cluster/${cluster.id}/block/${seg.id}/building/${bbl}${focusedFrontage ? `?space=${encodeURIComponent(focusedFrontage.slug)}` : ''}`
+	);
 	const ogImageUrl = $derived.by(() => {
 		const addr = ssrDossier?.address || (instantPreview.hasExactAddress ? instantPreview.address : '');
 		const boro = ssrDossier?.borough || cluster.borough;
@@ -946,6 +1004,9 @@
 		const latest = ssrDossier?.dofHistory[0];
 		const boro = ssrDossier?.borough || cluster.borough;
 		const blockCtx = `${seg.streetName} (${seg.between}), ${boro}`;
+		if (focusedFrontage && ssrDossier?.address) {
+			return `${focusedFrontage.fullDisplay} (corner of ${ssrDossier.address}) · ${blockCtx} · Storefront history, former tenants, permits & live status.`;
+		}
 		if (latest && latest.total > 0) {
 			const statusBit =
 				latest.vacant > 0
@@ -1750,7 +1811,7 @@
 	const buildingMapsUrl = $derived(
 		dossier
 			? googleMapsBuildingUrl({
-					address: dossier.address,
+					address: focusedFrontage?.fullDisplay || dossier.address,
 					borough: dossier.borough,
 					zipcode: dossier.zipcode,
 					lat: dossier.lat,
@@ -1986,7 +2047,7 @@
 	function buildAskContext(): string {
 		if (!dossier) return '';
 		const lines: string[] = [
-			`Address: ${dossier.address} (${dossier.borough}, ZIP ${dossier.zipcode || 'n/a'}), BBL ${dossier.bbl}, Block ${seg.streetName} (${seg.between}), Cluster ${cluster.name} (${pct(cluster.vacancy_rate, 1)} vacancy; block ${pct(seg.rate, 1)}).`,
+			`Address: ${focusedFrontage ? `${focusedFrontage.fullDisplay} (corner storefront inside ${dossier.address})` : dossier.address} (${dossier.borough}, ZIP ${dossier.zipcode || 'n/a'}), BBL ${dossier.bbl}, Block ${seg.streetName} (${seg.between}), Cluster ${cluster.name} (${pct(cluster.vacancy_rate, 1)} vacancy; block ${pct(seg.rate, 1)}).`,
 			`Structure: built ${dossier.yearBuilt || 'n/a'}, ${dossier.floors || 'n/a'} floors, class ${dossier.bldgClass || 'n/a'} (${dossier.landUseLabel}), zoning ${dossier.zoning || 'n/a'}, lot ${dossier.lotFrontFt || '?'}x${dossier.lotDepthFt || '?'} ft, retail area ${dossier.retailAreaSqft ? `${numFmt(dossier.retailAreaSqft)} sq ft` : 'unlisted'}, units ${dossier.unitsRes} res / ${Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm, assessed ${moneyFmt(dossier.assessedTotal)}.`,
 			`Owner: ${dossier.ownerName}.`
 		];
@@ -2438,7 +2499,21 @@
 				<div class="hero-header">
 					<div class="title-row">
 						<h1>{displayTitle}</h1>
-						{#if liveReconciliation?.status === 'reopened'}
+						{#if focusedFrontage?.hasMarshalEviction}
+							<span
+								class="status-pill tone-vacant"
+								title={focusedFrontage.marshalDetail || `City Marshal commercial lockout recorded at ${focusedFrontage.fullDisplay}`}
+							>
+								Commercial eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
+							</span>
+							{#if dossier.address}
+								<span class="status-pill tone-baseline">Corner lot · {dossier.address}</span>
+							{/if}
+						{:else if focusedFrontage}
+							{#if dossier.address}
+								<span class="status-pill tone-baseline">Corner lot · {dossier.address}</span>
+							{/if}
+						{:else if liveReconciliation?.status === 'reopened'}
 							<span
 								class="status-pill tone-reopened"
 								title="Verified open since NYC DOF {liveReconciliation.dofYear} filing{liveReconciliation.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}"
@@ -2560,6 +2635,42 @@
 							</span>
 						{/if}
 					</div>
+
+					{#if buildingFrontages.length >= 2 || focusedFrontage}
+						{@const primaryFrontage = buildingFrontages.find((f) => f.isPrimary) ?? null}
+						{@const altFrontages = buildingFrontages.filter((f) => !f.isPrimary)}
+						<div class="frontage-bar" role="group" aria-label="Storefront addresses on this corner lot">
+							<span class="fb-kicker">Spaces on lot</span>
+							<button
+								type="button"
+								class="fb-pill"
+								class:active={!focusedFrontage}
+								onclick={() => selectSpaceFrontage(null)}
+							>
+								{primaryFrontage?.display || dossier.address}
+								<span class="fb-tag">Main lot</span>
+							</button>
+							{#each altFrontages as alt (alt.slug)}
+								<button
+									type="button"
+									class="fb-pill"
+									class:active={focusedFrontage?.slug === alt.slug}
+									onclick={() => selectSpaceFrontage(alt.slug)}
+									title="Focus on {alt.fullDisplay} (shareable URL)"
+								>
+									{#if alt.hasMarshalEviction}
+										<i class="fb-dot" aria-hidden="true"></i>
+									{/if}
+									{alt.display}
+								</button>
+							{/each}
+							{#if focusedFrontage && !altFrontages.some((a) => a.slug === focusedFrontage.slug)}
+								<button type="button" class="fb-pill active" onclick={() => selectSpaceFrontage(focusedFrontage.slug)}>
+									{focusedFrontage.display}
+								</button>
+							{/if}
+						</div>
+					{/if}
 
 					<div class="sub-meta">
 						<span>{dossier.borough}{dossier.zipcode ? ` ${dossier.zipcode}` : ''}</span>
@@ -2883,7 +2994,7 @@
 
 							<StorefrontCheckIn
 								bbl={dossier.bbl}
-								address={dossier.address}
+								address={focusedFrontage?.fullDisplay || dossier.address}
 								borough={dossier.borough}
 								clusterId={cluster.id}
 								segmentId={seg.id}
@@ -2907,7 +3018,7 @@
 					<!-- Community Photo Provenance / Admin Moderation Strip (renders ONLY when community/admin data or moderator session is active) -->
 					<StorefrontCheckIn
 						bbl={dossier.bbl}
-						address={dossier.address}
+						address={focusedFrontage?.fullDisplay || dossier.address}
 						borough={dossier.borough}
 						clusterId={cluster.id}
 						segmentId={seg.id}
@@ -2929,7 +3040,7 @@
 					{#if aiConfigured}
 						<BuildingAskBar
 							bbl={dossier.bbl}
-							address={dossier.address}
+							address={focusedFrontage?.fullDisplay || dossier.address}
 							suggestions={suggestedQuestions}
 							buildContext={buildAskContext}
 							proseTargets={buildingProseTargets}
@@ -4270,6 +4381,69 @@
 		font-size: clamp(22px, 2.5vw, 29px);
 		line-height: 1.15;
 		letter-spacing: -0.025em;
+	}
+
+	.frontage-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		margin-top: -2px;
+	}
+
+	.fb-kicker {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+		color: var(--muted);
+		margin-right: 2px;
+	}
+
+	.fb-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 3px 9px;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--surface);
+		color: var(--ink);
+		cursor: pointer;
+		transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+	}
+
+	.fb-pill:hover {
+		border-color: var(--ink);
+		background: var(--surface-alt);
+	}
+
+	.fb-pill.active {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #fff;
+	}
+
+	.fb-tag {
+		font-size: 9.5px;
+		font-weight: 500;
+		opacity: 0.72;
+	}
+
+	.fb-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #c4281c;
+		flex-shrink: 0;
+	}
+
+	.fb-pill.active .fb-dot {
+		background: #fca5a5;
 	}
 
 	.status-pill {
