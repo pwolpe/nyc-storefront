@@ -93,6 +93,99 @@ const TOO_GENERIC_SINGLE_ROOTS = new Set([
 	'ALL'
 ]);
 
+const TITLECASE_ABBREVS = new Set([
+	'ST',
+	'RD',
+	'DR',
+	'PL',
+	'LN',
+	'CT',
+	'SQ',
+	'BLVD',
+	'PKWY',
+	'HWY',
+	'MGMT',
+	'MGT',
+	'MNGT',
+	'MNGMT',
+	'PROP',
+	'SVCS',
+	'SVC',
+	'GRP',
+	'BLDG',
+	'CTR',
+	'CNTR',
+	'FL',
+	'FLR',
+	'RM',
+	'JR',
+	'SR',
+	'MT',
+	'FT',
+	'PK',
+	'PMB',
+	'STE',
+	'APT',
+	'MR',
+	'MS',
+	'MRS',
+	'BY',
+	'MY',
+	'TH',
+	'ND'
+]);
+
+const KNOWN_ACRONYMS = new Set(['LLC', 'LLP', 'LP', 'PC', 'PLLC', 'NY', 'NYC', 'USA', 'AKAM', 'BHS', 'CBRE', 'JLL', 'WRG']);
+
+const DOMAIN_SPLIT_COMPOUNDS: Array<[RegExp, string]> = [
+	[/propertymanagement/gi, ' property management '],
+	[/realestate/gi, ' real estate ']
+];
+
+const DOMAIN_SPLIT_WORDS = [
+	'residential',
+	'management',
+	'properties',
+	'associates',
+	'development',
+	'enterprises',
+	'consulting',
+	'operations',
+	'commercial',
+	'solutions',
+	'buildings',
+	'advisors',
+	'partners',
+	'holdings',
+	'equities',
+	'services',
+	'building',
+	'property',
+	'rentals',
+	'housing',
+	'estates',
+	'service',
+	'realty',
+	'estate',
+	'living',
+	'homes',
+	'group',
+	'mgmt',
+	'corp'
+];
+
+const PM_INTENT_WORDS = new Set([
+	...GENERIC_PM_WORDS,
+	'MANAGER',
+	'MANAGING',
+	'AGENT',
+	'LANDLORD',
+	'BROKER',
+	'BROKERAGE',
+	'COOP',
+	'CONDO'
+]);
+
 export function managingAgentSlug(name: string): string {
 	return (name || '')
 		.toLowerCase()
@@ -121,7 +214,7 @@ export function managingAgentHref(
 }
 
 export function titleCaseAgentName(raw: string): string {
-	return (raw || '')
+	const base = (raw || '')
 		.trim()
 		.replace(/\s+/g, ' ')
 		.toLowerCase()
@@ -138,6 +231,219 @@ export function titleCaseAgentName(raw: string): string {
 		.replace(/\bBhs\b/g, 'BHS')
 		.replace(/\bFirstservice\b/g, 'FirstService')
 		.replace(/\b(\d+)(St|Nd|Rd|Th)\b/g, (_, n, suf) => `${n}${suf.toLowerCase()}`);
+
+	// Preserve 2-4 letter consonant-only acronyms (e.g. WRG, JLL, MNS, RPM) and known acronyms
+	return base.replace(/\b([A-Za-z]{2,4})\b/g, (word) => {
+		const up = word.toUpperCase();
+		if (KNOWN_ACRONYMS.has(up)) return up;
+		if (up.length >= 2 && up.length <= 4 && !/[AEIOUY]/.test(up) && !TITLECASE_ABBREVS.has(up)) {
+			return up;
+		}
+		return word;
+	});
+}
+
+export interface ParsedManagerSearchQuery {
+	raw: string;
+	cleaned: string;
+	normalized: string;
+	tokens: string[];
+	coreStem: string;
+	distinctive: string[];
+	acronym: string | null;
+	isUrl: boolean;
+	domainHost: string | null;
+	hasPmIntent: boolean;
+	isAddressLike: boolean;
+}
+
+const URL_OR_DOMAIN_RE =
+	/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:nyc|com|net|org|co|io|us|biz|info|realtor|realestate|properties|management))(?:[/?#].*)?$/i;
+
+function splitDomainLabel(label: string): string {
+	let s = label
+		.replace(/[-_.]+/g, ' ')
+		.replace(/^(?:nyc|ny)(?=[a-z]{4,})/i, 'ny ')
+		.replace(/(?<=[a-z]{4,})(?:nyc|ny)$/i, '')
+		.trim();
+	if (!s.includes(' ') && s.length >= 6) {
+		for (const [re, rep] of DOMAIN_SPLIT_COMPOUNDS) {
+			s = s.replace(re, rep);
+		}
+		for (const w of DOMAIN_SPLIT_WORDS) {
+			const re = new RegExp(w, 'gi');
+			s = s.replace(re, ` ${w} `);
+		}
+	}
+	return s.replace(/\s+/g, ' ').trim();
+}
+
+export function parseManagerSearchQuery(raw: string): ParsedManagerSearchQuery {
+	const trimmed = (raw || '').trim();
+	const urlMatch = trimmed.match(URL_OR_DOMAIN_RE);
+	let isUrl = false;
+	let domainHost: string | null = null;
+	let cleaned = trimmed;
+
+	if (urlMatch) {
+		isUrl = true;
+		domainHost = urlMatch[1].toLowerCase();
+		const hostWithoutTld = domainHost.replace(/\.[a-z]{2,}$/i, '').replace(/^www\./i, '');
+		cleaned = splitDomainLabel(hostWithoutTld) || hostWithoutTld;
+	}
+
+	const normalized = normalizeAgentName(cleaned);
+	const tokens = normalized.split(' ').filter(Boolean);
+	const coreStem = extractAgentCoreStem(cleaned);
+	const distinctive = distinctiveTokens(cleaned);
+
+	let acronym: string | null = null;
+	if (tokens.length >= 2 && tokens.length <= 5 && tokens.every((t) => /^[A-Z]/.test(t))) {
+		const cand = tokens.map((t) => t[0]).join('');
+		if (cand.length >= 3 || (cand.length === 2 && distinctive.length >= 1)) {
+			acronym = cand;
+		}
+	}
+
+	const hasPmIntent =
+		isUrl ||
+		tokens.some((t) => PM_INTENT_WORDS.has(t)) ||
+		/\b(managing|manager|management|realty|property|properties|landlord|brokerage)\b/i.test(cleaned);
+
+	const isAddressLike = !isUrl && /^\d+\s+[a-z]/i.test(trimmed);
+
+	return {
+		raw: trimmed,
+		cleaned,
+		normalized,
+		tokens,
+		coreStem,
+		distinctive,
+		acronym,
+		isUrl,
+		domainHost,
+		hasPmIntent,
+		isAddressLike
+	};
+}
+
+export interface ManagerSearchCandidate {
+	rawName: string;
+	registrationCount: number;
+	officeDisplay: string | null;
+	houseNumber: string | null;
+	zip: string | null;
+	contactFirstNames: string[];
+	contactLastNames: string[];
+	matchedViaOffice?: boolean;
+}
+
+export function scoreManagerSearchCandidate(
+	parsed: ParsedManagerSearchQuery,
+	cand: ManagerSearchCandidate
+): {
+	score: number;
+	matchKind: 'exact' | 'prefix' | 'contains' | 'acronym' | 'contact' | 'office' | 'fuzzy';
+} {
+	const qNorm = parsed.normalized;
+	const candNorm = normalizeAgentName(cand.rawName);
+	if (!qNorm || !candNorm) return { score: 0, matchKind: 'fuzzy' };
+
+	const candTokens = candNorm.split(' ').filter(Boolean);
+	const candCore = extractAgentCoreStem(cand.rawName);
+	const firstNames = new Set(cand.contactFirstNames.map((n) => n.trim().toUpperCase()).filter(Boolean));
+	const lastNames = new Set(cand.contactLastNames.map((n) => n.trim().toUpperCase()).filter(Boolean));
+	const volumeBonus = Math.min(8, Math.log10(Math.max(1, cand.registrationCount) + 1) * 3.5);
+
+	if (candNorm === qNorm) {
+		return { score: Math.round(120 + volumeBonus), matchKind: 'exact' };
+	}
+	if (candNorm.startsWith(qNorm)) {
+		return { score: Math.round(106 + volumeBonus), matchKind: 'prefix' };
+	}
+	if (candNorm.includes(qNorm)) {
+		return { score: Math.round(96 + volumeBonus), matchKind: 'contains' };
+	}
+	if (parsed.coreStem.length >= 4 && candCore && candCore === parsed.coreStem) {
+		return { score: Math.round(92 + volumeBonus), matchKind: 'prefix' };
+	}
+
+	// Check acronym match (e.g., "Wright Realty Group" -> acronym "WRG" matching "WRG Property Management")
+	const acronymHit = Boolean(
+		parsed.acronym &&
+			(candNorm === parsed.acronym ||
+				candTokens[0] === parsed.acronym ||
+				(parsed.acronym.length >= 3 && candTokens.includes(parsed.acronym)))
+	);
+	const contactSurnameHit = parsed.distinctive.some((t) => t.length >= 3 && lastNames.has(t));
+
+	if (acronymHit && contactSurnameHit) {
+		return { score: Math.round(98 + volumeBonus), matchKind: 'acronym' };
+	}
+	if (
+		acronymHit &&
+		parsed.acronym &&
+		parsed.acronym.length >= 3 &&
+		(parsed.hasPmIntent || candTokens.some((t) => GENERIC_PM_WORDS.has(t)))
+	) {
+		return { score: Math.round(82 + volumeBonus), matchKind: 'acronym' };
+	}
+
+	// Full person name match (e.g., "Kevin Wright" -> firstname Kevin + lastname Wright)
+	if (parsed.tokens.length === 2) {
+		const [t0, t1] = parsed.tokens;
+		const forwardHit =
+			lastNames.has(t1) && [...firstNames].some((fn) => fn === t0 || fn.startsWith(t0));
+		const reverseHit =
+			lastNames.has(t0) && [...firstNames].some((fn) => fn === t1 || fn.startsWith(t1));
+		if (forwardHit || reverseHit) {
+			return { score: Math.round(88 + volumeBonus), matchKind: 'contact' };
+		}
+	}
+
+	// Token-level match against corporation name
+	if (parsed.tokens.length > 0) {
+		let matched = 0;
+		let fuzzySum = 0;
+		for (const qt of parsed.tokens) {
+			let bestTok = 0;
+			for (const ct of candTokens) {
+				if (ct === qt) {
+					bestTok = 1;
+					break;
+				}
+				if (qt.length >= 2 && ct.startsWith(qt)) {
+					bestTok = Math.max(bestTok, 0.9);
+				} else if (qt.length >= 4 && ct.length >= 4) {
+					const sim = diceSimilarity(qt, ct);
+					if (sim >= 0.72) bestTok = Math.max(bestTok, sim * 0.85);
+				}
+			}
+			if (bestTok > 0) {
+				matched++;
+				fuzzySum += bestTok;
+			}
+		}
+		if (matched === parsed.tokens.length) {
+			return {
+				score: Math.round((fuzzySum / parsed.tokens.length) * 88 + volumeBonus),
+				matchKind: 'contains'
+			};
+		}
+	}
+
+	if (cand.matchedViaOffice) {
+		return { score: Math.round(86 + volumeBonus), matchKind: 'office' };
+	}
+
+	if (qNorm.length >= 5) {
+		const wholeSim = diceSimilarity(qNorm, candNorm);
+		if (wholeSim >= 0.74) {
+			return { score: Math.round(wholeSim * 84 + volumeBonus), matchKind: 'fuzzy' };
+		}
+	}
+
+	return { score: 0, matchKind: 'fuzzy' };
 }
 
 /**

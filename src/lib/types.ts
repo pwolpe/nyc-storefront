@@ -746,6 +746,21 @@ export interface ManagingAgentPortfolioResponse {
 	buildings: ManagingAgentBuilding[];
 }
 
+export interface ManagingAgentSearchHit {
+	name: string;
+	rawName: string;
+	slug: string;
+	href: string;
+	office: string | null;
+	houseNumber: string | null;
+	zip: string | null;
+	contactName: string | null;
+	registrationCount: number;
+	score: number;
+	matchKind: 'exact' | 'prefix' | 'contains' | 'acronym' | 'contact' | 'office' | 'fuzzy';
+	matchedAlias?: string | null;
+}
+
 export interface ArchitectVariantMatch {
 	rawName: string;
 	buildingCount: number;

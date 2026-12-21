@@ -1,10 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import type { ClustersFile, ClusterProps, ClusterShard, SegmentSummary } from '$lib/types';
+	import type {
+		ClustersFile,
+		ClusterProps,
+		ClusterShard,
+		ManagingAgentSearchHit,
+		SegmentSummary
+	} from '$lib/types';
 	import { pct, rateTone, deltaPts, deltaTone } from '$lib/format';
 	import { getClusterShard, warmAcris, warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
 	import { frontageSlugFromAddress } from '$lib/buildingSpaces';
+	import { parseManagerSearchQuery } from '$lib/managingAgent';
 
 	interface Props {
 		cityRate: number;
@@ -65,6 +72,7 @@
 	let error = $state('');
 	let geoHits = $state<GeoSuggestion[]>([]);
 	let bizHits = $state<BizSuggestion[]>([]);
+	let managerHits = $state<ManagingAgentSearchHit[]>([]);
 	let aiLoading = $state(false);
 	let aiAnswer = $state('');
 	let aiResults = $state<AiResultItem[]>([]);
@@ -81,6 +89,8 @@
 	let geoAbort: AbortController | null = null;
 	let bizTimer: ReturnType<typeof setTimeout> | null = null;
 	let bizAbort: AbortController | null = null;
+	let mgrTimer: ReturnType<typeof setTimeout> | null = null;
+	let mgrAbort: AbortController | null = null;
 
 	const EXAMPLE_PROMPTS = [
 		'Where are 2026 commercial evictions & closings spiking?',
@@ -217,7 +227,7 @@
 		if (geoTimer) clearTimeout(geoTimer);
 		if (geoAbort) geoAbort.abort();
 
-		if (q.length < 3 || looksLikeQuestion(q)) {
+		if (q.length < 3 || looksLikeQuestion(q) || parseManagerSearchQuery(q).isUrl) {
 			geoHits = [];
 			return;
 		}
@@ -268,7 +278,7 @@
 		if (bizTimer) clearTimeout(bizTimer);
 		if (bizAbort) bizAbort.abort();
 
-		if (q.length < 2 || /^\d/.test(q) || looksLikeQuestion(q)) {
+		if (q.length < 2 || /^\d/.test(q) || looksLikeQuestion(q) || parseManagerSearchQuery(q).isUrl) {
 			bizHits = [];
 			return;
 		}
@@ -298,6 +308,48 @@
 			if (bizTimer) clearTimeout(bizTimer);
 			if (bizAbort) bizAbort.abort();
 		};
+	});
+
+	// Debounced live NYC HPD Managing Agent search (/api/manager-search)
+	$effect(() => {
+		const q = query.trim();
+		if (mgrTimer) clearTimeout(mgrTimer);
+		if (mgrAbort) mgrAbort.abort();
+
+		if (q.length < 2 || /^\d/.test(q) || looksLikeQuestion(q)) {
+			managerHits = [];
+			return;
+		}
+
+		mgrTimer = setTimeout(async () => {
+			mgrAbort = new AbortController();
+			try {
+				const res = await fetch(`/api/manager-search?q=${encodeURIComponent(q)}`, {
+					signal: mgrAbort.signal
+				});
+				if (!res.ok) return;
+				const parsed = (await res.json()) as { hits?: ManagingAgentSearchHit[] };
+				if (!mgrAbort.signal.aborted) {
+					managerHits = Array.isArray(parsed.hits) ? parsed.hits : [];
+				}
+			} catch {
+				// ignore aborted or network error
+			}
+		}, 180);
+
+		return () => {
+			if (mgrTimer) clearTimeout(mgrTimer);
+			if (mgrAbort) mgrAbort.abort();
+		};
+	});
+
+	const prioritizeManagers = $derived.by(() => {
+		if (managerHits.length === 0) return false;
+		const parsed = parseManagerSearchQuery(query.trim());
+		if (parsed.isUrl || parsed.hasPmIntent) return true;
+		const topMgr = managerHits[0]?.score ?? 0;
+		const topBiz = bizHits[0]?.score ?? 0;
+		return topMgr >= 95 && topMgr >= topBiz;
 	});
 
 	function findClusterForCoord(lng: number, lat: number) {
@@ -469,6 +521,41 @@
 			return;
 		}
 
+		// Strong managing agent match (or pasted management company URL / PM name)
+		const parsedMgr = parseManagerSearchQuery(q);
+		if (
+			!/^\d/.test(q) &&
+			managerHits.length > 0 &&
+			((parsedMgr.isUrl || parsedMgr.hasPmIntent) && managerHits[0].score >= 70 ||
+				(managerHits[0].score >= 88 && bizHits.length === 0 && localClusters.length === 0))
+		) {
+			const targetHref = managerHits[0].href;
+			closeSearch();
+			await goto(targetHref);
+			return;
+		}
+
+		// If user pasted a URL or typed a PM company name and hit Enter before debounce resolved, query manager-search inline
+		if (!/^\d/.test(q) && (parsedMgr.isUrl || parsedMgr.hasPmIntent) && managerHits.length === 0) {
+			searching = true;
+			try {
+				const mRes = await fetch(`/api/manager-search?q=${encodeURIComponent(q)}`);
+				if (mRes.ok) {
+					const mData = (await mRes.json()) as { hits?: ManagingAgentSearchHit[] };
+					const topMgr = mData.hits?.[0];
+					if (topMgr && topMgr.score >= 70) {
+						closeSearch();
+						await goto(topMgr.href);
+						return;
+					}
+				}
+			} catch {
+				// fall through to standard lookup
+			} finally {
+				searching = false;
+			}
+		}
+
 		// Strong business / former-bar match when query isn't a street address
 		if (!/^\d/.test(q) && bizHits.length > 0 && bizHits[0].score >= 68) {
 			await selectBizHit(bizHits[0], 'biz:0');
@@ -517,6 +604,7 @@
 		jumpingLabel = '';
 		geoHits = [];
 		bizHits = [];
+		managerHits = [];
 		aiAnswer = '';
 		aiResults = [];
 		aiError = '';
@@ -574,6 +662,13 @@
 		const q = query.trim();
 		if (q.length === 0) {
 			items.push({ id: 'gps', run: () => jumpToMyBlock() });
+			items.push({
+				id: 'managers-dir',
+				run: async () => {
+					closeSearch();
+					await goto('/manager');
+				}
+			});
 			for (let i = 0; i < EXAMPLE_PROMPTS.length; i++) {
 				const ex = EXAMPLE_PROMPTS[i];
 				items.push({ id: `ex:${i}`, run: () => runAiSearch(ex) });
@@ -592,10 +687,31 @@
 				});
 			}
 		}
-		for (let i = 0; i < bizHits.length; i++) {
-			const hit = bizHits[i];
-			const navId = `biz:${i}`;
-			items.push({ id: navId, run: () => selectBizHit(hit, navId) });
+		const pushManagers = () => {
+			for (let i = 0; i < managerHits.length; i++) {
+				const hit = managerHits[i];
+				items.push({
+					id: `mgr:${i}`,
+					run: async () => {
+						closeSearch();
+						await goto(hit.href);
+					}
+				});
+			}
+		};
+		const pushBusinesses = () => {
+			for (let i = 0; i < bizHits.length; i++) {
+				const hit = bizHits[i];
+				const navId = `biz:${i}`;
+				items.push({ id: navId, run: () => selectBizHit(hit, navId) });
+			}
+		};
+		if (prioritizeManagers) {
+			pushManagers();
+			pushBusinesses();
+		} else {
+			pushBusinesses();
+			pushManagers();
 		}
 		for (let i = 0; i < geoHits.length; i++) {
 			const hit = geoHits[i];
@@ -723,6 +839,7 @@
 	const showDropdown = $derived(
 		open &&
 			(query.trim().length === 0 ||
+				managerHits.length > 0 ||
 				bizHits.length > 0 ||
 				localClusters.length > 0 ||
 				geoHits.length > 0 ||
@@ -827,9 +944,9 @@
 						}
 					}}
 					onkeydown={onInputKeydown}
-					placeholder="Address, area, or ask anything…"
+					placeholder="Address, business, manager, or ask…"
 					role="combobox"
-					aria-label="Search NYC addresses, neighborhoods, or ask a question"
+					aria-label="Search NYC addresses, businesses, managing agents, or ask a question"
 					aria-expanded={showDropdown}
 					aria-controls="topbar-search-listbox"
 					aria-autocomplete="list"
@@ -897,6 +1014,23 @@
 								</div>
 								<span class="dr-go">{activeNavId === 'gps' ? '↵' : '→'}</span>
 							</button>
+							<a
+								href="/manager"
+								role="option"
+								aria-selected={activeNavId === 'managers-dir'}
+								data-nav-id="managers-dir"
+								class="drop-row"
+								class:active={activeNavId === 'managers-dir'}
+								onmouseenter={() => setActiveById('managers-dir')}
+								onclick={() => closeSearch()}
+							>
+								<span class="dr-badge mgr-badge">HPD</span>
+								<div class="dr-copy">
+									<strong>Find a NYC management company</strong>
+									<span>Search managing agents by firm name, principal, or website</span>
+								</div>
+								<span class="dr-go">{activeNavId === 'managers-dir' ? '↵' : '→'}</span>
+							</a>
 						</div>
 
 						<div class="drop-sec">
@@ -968,6 +1102,36 @@
 							</div>
 						{/if}
 
+						<!-- Live NYC HPD Managing Agents (prioritized when query looks like a PM firm or URL) -->
+						{#if managerHits.length > 0 && prioritizeManagers}
+							<div class="drop-sec">
+								<div class="drop-kicker">Managing Agents · NYC HPD</div>
+								{#each managerHits as hit, i}
+									{@const navId = `mgr:${i}`}
+									<a
+										href={hit.href}
+										role="option"
+										aria-selected={activeNavId === navId}
+										data-nav-id={navId}
+										class="drop-row"
+										class:active={activeNavId === navId}
+										onmouseenter={() => setActiveById(navId)}
+										onclick={() => closeSearch()}
+									>
+										<div class="dr-copy">
+											<strong>{hit.name}</strong>
+											<span>
+												{hit.registrationCount} HPD {hit.registrationCount === 1 ? 'filing' : 'filings'}{#if hit.contactName}{' · '}{hit.contactName}{/if}{#if hit.office}{' · '}{hit.office}{/if}
+											</span>
+										</div>
+										<span class="dr-badge mgr-badge">
+											{activeNavId === navId ? '↵' : 'Manager'}
+										</span>
+									</a>
+								{/each}
+							</div>
+						{/if}
+
 						<!-- Instant Business, Former Tenant & Old-Bar Matches -->
 						{#if bizHits.length > 0}
 							<div class="drop-sec">
@@ -1023,6 +1187,36 @@
 											{/if}
 										</span>
 									</button>
+								{/each}
+							</div>
+						{/if}
+
+						<!-- Live NYC HPD Managing Agents (when businesses/neighborhoods rank first) -->
+						{#if managerHits.length > 0 && !prioritizeManagers}
+							<div class="drop-sec">
+								<div class="drop-kicker">Managing Agents · NYC HPD</div>
+								{#each managerHits as hit, i}
+									{@const navId = `mgr:${i}`}
+									<a
+										href={hit.href}
+										role="option"
+										aria-selected={activeNavId === navId}
+										data-nav-id={navId}
+										class="drop-row"
+										class:active={activeNavId === navId}
+										onmouseenter={() => setActiveById(navId)}
+										onclick={() => closeSearch()}
+									>
+										<div class="dr-copy">
+											<strong>{hit.name}</strong>
+											<span>
+												{hit.registrationCount} HPD {hit.registrationCount === 1 ? 'filing' : 'filings'}{#if hit.contactName}{' · '}{hit.contactName}{/if}{#if hit.office}{' · '}{hit.office}{/if}
+											</span>
+										</div>
+										<span class="dr-badge mgr-badge">
+											{activeNavId === navId ? '↵' : 'Manager'}
+										</span>
+									</a>
 								{/each}
 							</div>
 						{/if}
@@ -1620,6 +1814,12 @@
 		background: #f1f5f9;
 		border-color: rgba(71, 85, 105, 0.28);
 		color: #334155;
+	}
+
+	.dr-badge.mgr-badge {
+		background: #eff6ff;
+		border-color: rgba(37, 99, 235, 0.25);
+		color: #1d4ed8;
 	}
 
 	.dr-spark {

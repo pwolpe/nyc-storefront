@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import type { PageData } from './$types';
 	import type { ManagingAgentBuilding, ManagingAgentPortfolioResponse } from '$lib/types';
@@ -64,8 +63,16 @@
 		}
 	}
 
-	onMount(() => {
-		void loadPortfolio(false);
+	$effect(() => {
+		const _key = cacheKey;
+		if (_key) {
+			query = '';
+			kindFilter = 'all';
+			boroughFilter = 'all';
+			onlyCurrent = false;
+			showVariants = false;
+			void loadPortfolio(false);
+		}
 	});
 
 	const boroughEntries = $derived.by(() => {
@@ -184,6 +191,9 @@
 				<p class="sub">
 					{errorMsg || 'No HPD-registered multiple dwellings were found for this managing agent.'}
 				</p>
+				<div class="empty-actions">
+					<a href="/manager" class="switch-link">Search all NYC managing agents →</a>
+				</div>
 			</div>
 		{:else}
 			{@const s = portfolio.summary}
@@ -255,6 +265,7 @@
 					</div>
 
 					<div class="actions">
+						<a href="/manager" class="switch-link">Find another manager</a>
 						<ShareButton
 							compact
 							summary="{portfolio.canonicalName}: {s.totalBuildings} NYC buildings ({numFmt(s.totalResidentialUnits)} apartments) in HPD registry"
@@ -570,6 +581,34 @@
 		margin: 2px 0 0;
 		font-size: 13.5px;
 		color: var(--ink-soft);
+	}
+	.actions {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.empty-actions {
+		margin-top: 14px;
+	}
+	.switch-link {
+		display: inline-flex;
+		align-items: center;
+		padding: 6px 11px;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--line-strong);
+		background: var(--bg-soft);
+		color: var(--ink);
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		font-weight: 600;
+		text-decoration: none;
+		transition: background 0.12s ease, border-color 0.12s ease;
+	}
+	.switch-link:hover {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #fff;
 	}
 	.resolution-bar {
 		margin-top: 10px;

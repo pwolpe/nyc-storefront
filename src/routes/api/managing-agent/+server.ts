@@ -11,7 +11,9 @@ import {
 	normalizeAgentName,
 	normalizeHouseNumber,
 	normalizeZip5,
+	parseManagerSearchQuery,
 	preclassifyAgentCandidate,
+	scoreManagerSearchCandidate,
 	titleCaseAgentName,
 	type AgentCandidateInput
 } from '$lib/managingAgent';
@@ -381,8 +383,27 @@ export const GET: RequestHandler = async ({ url, fetch, platform }) => {
 		addrRows = aRows;
 	} else {
 		stemRows = stemQueries.length > 0 ? await stemQueries[0] : [];
-		// Infer primary office from the highest-count stem match
-		const bestOfficeRow = stemRows.find(
+		// Only consider stemRows that genuinely match the queried agent (avoids grabbing a 1-filing
+		// unrelated LLC like "Wright85llc" when searching "Wright Realty Group").
+		const plausibleStemRows = stemRows.filter((r) => {
+			const rawName = (r.corporationname || '').trim();
+			if (!rawName) return false;
+			const candInput: AgentCandidateInput = {
+				rawName,
+				houseNumber: normalizeHouseNumber(r.businesshousenumber) || null,
+				streetName: (r.businessstreetname || '').trim() || null,
+				zip: normalizeZip5(r.businesszip) || null,
+				officeDisplay: formatOfficeDisplay(r),
+				registrationCount: parseInt(r.count || '0', 10) || 0
+			};
+			return (
+				preclassifyAgentCandidate(seedName, null, candInput) === 'auto_accept' ||
+				fallbackHeuristicAccept(seedName, null, candInput).accept
+			);
+		});
+
+		// Infer primary office from the highest-count plausible stem match
+		const bestOfficeRow = plausibleStemRows.find(
 			(r) => normalizeHouseNumber(r.businesshousenumber) && normalizeZip5(r.businesszip)
 		);
 		if (bestOfficeRow) {
@@ -402,6 +423,102 @@ export const GET: RequestHandler = async ({ url, fetch, platform }) => {
 					}).toString(),
 				6000
 			);
+		} else if (plausibleStemRows.length === 0) {
+			stemRows = [];
+		}
+	}
+
+	// Fallback for DBA / brand names registered in HPD under an acronym (e.g., "Wright Realty Group" -> "WRG Property Management")
+	if (stemRows.length === 0 && addrRows.length === 0) {
+		const parsedQ = parseManagerSearchQuery(seedName);
+		if (
+			parsedQ.acronym &&
+			(parsedQ.acronym.length >= 3 || (parsedQ.acronym.length === 2 && parsedQ.hasPmIntent))
+		) {
+			const acr = escSoql(parsedQ.acronym);
+			const acrRows = await fetchJsonSafe<
+				ContactGroupRow & { firstname?: string; lastname?: string }
+			>(
+				'https://data.cityofnewyork.us/resource/feu5-w2e2.json?' +
+					new URLSearchParams({
+						$select:
+							'corporationname,firstname,lastname,businesshousenumber,businessstreetname,businesscity,businessstate,businesszip,count(*)',
+						$where: `type='Agent' AND corporationname IS NOT NULL AND (upper(corporationname) like '${acr} %' OR upper(corporationname) = '${acr}')`,
+						$group:
+							'corporationname,firstname,lastname,businesshousenumber,businessstreetname,businesscity,businessstate,businesszip',
+						$order: 'count DESC',
+						$limit: '80'
+					}).toString(),
+				6000
+			);
+			const byCorp = new Map<
+				string,
+				{
+					rawName: string;
+					total: number;
+					firsts: Set<string>;
+					lasts: Set<string>;
+					rows: ContactGroupRow[];
+				}
+			>();
+			for (const r of acrRows) {
+				const rawName = (r.corporationname || '').trim();
+				const nk = normalizeAgentName(rawName);
+				if (!nk) continue;
+				const cnt = parseInt(r.count || '0', 10) || 1;
+				const entry = byCorp.get(nk) || {
+					rawName,
+					total: 0,
+					firsts: new Set<string>(),
+					lasts: new Set<string>(),
+					rows: []
+				};
+				entry.total += cnt;
+				if (r.firstname) entry.firsts.add(r.firstname.trim().toUpperCase());
+				if (r.lastname) entry.lasts.add(r.lastname.trim().toUpperCase());
+				entry.rows.push(r);
+				byCorp.set(nk, entry);
+			}
+			let bestEntry: { rawName: string; rows: ContactGroupRow[]; score: number } | null = null;
+			for (const e of byCorp.values()) {
+				const { score } = scoreManagerSearchCandidate(parsedQ, {
+					rawName: e.rawName,
+					registrationCount: e.total,
+					officeDisplay: null,
+					houseNumber: null,
+					zip: null,
+					contactFirstNames: [...e.firsts],
+					contactLastNames: [...e.lasts]
+				});
+				if (score >= 82 && (!bestEntry || score > bestEntry.score)) {
+					bestEntry = { rawName: e.rawName, rows: e.rows, score };
+				}
+			}
+			if (bestEntry) {
+				seedName = bestEntry.rawName;
+				stemRows = bestEntry.rows;
+				const bestOfficeRow = stemRows.find(
+					(r) => normalizeHouseNumber(r.businesshousenumber) && normalizeZip5(r.businesszip)
+				);
+				if (bestOfficeRow) {
+					houseParam = normalizeHouseNumber(bestOfficeRow.businesshousenumber);
+					zipParam = normalizeZip5(bestOfficeRow.businesszip);
+					if (!seedOfficeDisplay) seedOfficeDisplay = formatOfficeDisplay(bestOfficeRow);
+					addrRows = await fetchJsonSafe<ContactGroupRow>(
+						'https://data.cityofnewyork.us/resource/feu5-w2e2.json?' +
+							new URLSearchParams({
+								$select:
+									'corporationname,businesshousenumber,businessstreetname,businesscity,businessstate,businesszip,count(*)',
+								$where: `type='Agent' AND upper(businesshousenumber)='${escSoql(houseParam)}' AND starts_with(businesszip,'${escSoql(zipParam)}') AND corporationname IS NOT NULL`,
+								$group:
+									'corporationname,businesshousenumber,businessstreetname,businesscity,businessstate,businesszip',
+								$order: 'count DESC',
+								$limit: '120'
+							}).toString(),
+						6000
+					);
+				}
+			}
 		}
 	}
 

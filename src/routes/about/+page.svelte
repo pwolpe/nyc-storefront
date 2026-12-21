@@ -178,9 +178,10 @@
 					<div class="pillar">
 						<strong>Landlord X-Ray &amp; Building Health</strong>
 						<p>
-							Trace linked ownership portfolios via HPD &amp; NYS DOS, inspect ACRIS deeds, mortgages &amp; leases,
-							open condo/co-op floor-by-line stacking plans, and track rent-stabilization history,
-							energy grades, façade safety, sidewalk sheds, and Council District scorecards.
+							Trace linked ownership and <a href="/manager">managing-agent portfolios</a> via HPD
+							&amp; NYS DOS, inspect ACRIS deeds, mortgages &amp; leases, open condo/co-op
+							floor-by-line stacking plans, and track rent-stabilization history, energy grades,
+							façade safety, sidewalk sheds, and Council District scorecards.
 						</p>
 					</div>
 				</div>
