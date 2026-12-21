@@ -140,7 +140,17 @@ export function explainPermitType(jobType: string | null | undefined, workType?:
 }
 
 export function explainSourceTag(
-	source: 'DOHMH' | 'DCWP' | 'OPEN_RESTAURANTS' | 'OATH' | 'DINING_OUT' | 'NYS_AG' | 'OCM'
+	source:
+		| 'DOHMH'
+		| 'DCWP'
+		| 'OPEN_RESTAURANTS'
+		| 'OATH'
+		| 'DINING_OUT'
+		| 'NYS_AG'
+		| 'OCM'
+		| 'SLA_ARCHIVE'
+		| 'SIDEWALK_CAFE'
+		| 'WEB_ARCHIVE'
 ): string {
 	if (source === 'DOHMH') return 'Health Dept';
 	if (source === 'DCWP') return 'Biz License';
@@ -148,5 +158,8 @@ export function explainSourceTag(
 	if (source === 'NYS_AG') return 'NYS Retail Food';
 	if (source === 'OCM') return 'NYS Cannabis';
 	if (source === 'OPEN_RESTAURANTS') return 'Outdoor Dining';
+	if (source === 'SLA_ARCHIVE') return 'SLA Archive';
+	if (source === 'SIDEWALK_CAFE') return 'Sidewalk Café';
+	if (source === 'WEB_ARCHIVE') return 'Web Archive';
 	return 'City Archive';
 }

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { ActionData, PageData } from './$types';
 	import type { StatsSnapshot } from '$lib/server/analytics';
+	import type { LiveReconciliation } from '$lib/types';
 	import { browser } from '$app/environment';
 	import { numFmt } from '$lib/format';
 
@@ -16,6 +17,93 @@
 	let refreshing = $state(false);
 	let hoveredIdx = $state<number | null>(null);
 	let ignoreThisBrowser = $state(false);
+
+	// Moderation queue for community photo check-ins & live overrides
+	let modRecords = $state<LiveReconciliation[]>([]);
+	let modFilter = $state<'community' | 'all'>('community');
+	let modLoading = $state(false);
+	let modEditBbl = $state<string | null>(null);
+	let modEditStatus = $state<LiveReconciliation['status']>('reopened');
+	let modEditName = $state('');
+	let modEditNote = $state('');
+	let modBusyBbl = $state<string | null>(null);
+
+	async function loadModRecords() {
+		if (!browser || !data.authorized) return;
+		modLoading = true;
+		try {
+			const res = await fetch('/api/live-reconciliations', { cache: 'no-store' });
+			if (res.ok) {
+				const parsed = (await res.json()) as { byBbl?: Record<string, LiveReconciliation> };
+				modRecords = Object.values(parsed.byBbl ?? {}).sort((a, b) =>
+					(b.verifiedAt || '').localeCompare(a.verifiedAt || '')
+				);
+			}
+		} catch {
+			// keep existing list
+		} finally {
+			modLoading = false;
+		}
+	}
+
+	$effect(() => {
+		if (browser && data.authorized) {
+			void loadModRecords();
+		}
+	});
+
+	const visibleModRecords = $derived.by(() => {
+		if (modFilter === 'all') return modRecords;
+		return modRecords.filter((r) => r.source === 'user_photo' || r.source === 'admin');
+	});
+
+	function openModEdit(rec: LiveReconciliation) {
+		modEditBbl = rec.bbl;
+		modEditStatus = rec.status;
+		modEditName = rec.businessName || '';
+		modEditNote = rec.note || '';
+	}
+
+	async function saveModEdit(rec: LiveReconciliation) {
+		modBusyBbl = rec.bbl;
+		try {
+			const res = await fetch('/api/live-reconciliations', {
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					bbl: rec.bbl,
+					status: modEditStatus,
+					businessName: modEditName.trim(),
+					note: modEditNote.trim(),
+					address: rec.address ?? null,
+					borough: rec.borough ?? null,
+					clusterId: rec.clusterId ?? null,
+					segmentId: rec.segmentId ?? null,
+					dofYear: rec.dofYear
+				})
+			});
+			if (res.ok) {
+				modEditBbl = null;
+				await loadModRecords();
+			}
+		} finally {
+			modBusyBbl = null;
+		}
+	}
+
+	async function revertModRecord(rec: LiveReconciliation, restorePrevious: boolean) {
+		modBusyBbl = rec.bbl;
+		try {
+			const url = `/api/live-reconciliations?bbl=${encodeURIComponent(rec.bbl)}${restorePrevious ? '&restorePrevious=1' : ''}`;
+			const res = await fetch(url, { method: 'DELETE' });
+			if (res.ok) {
+				if (modEditBbl === rec.bbl) modEditBbl = null;
+				await loadModRecords();
+			}
+		} finally {
+			modBusyBbl = null;
+		}
+	}
 
 	const snapshot = $derived(liveSnapshot ?? data.snapshot);
 
@@ -614,6 +702,122 @@
 				</div>
 			</section>
 
+			<!-- Community Photo Check-Ins & Live Override Moderation Queue -->
+			<section class="mod-card surface">
+				<div class="card-head">
+					<div>
+						<span class="kicker">Community Check-Ins &amp; Live Overrides</span>
+						<span class="card-badge">{visibleModRecords.length} shown · {modRecords.length} total</span>
+					</div>
+					<div class="mod-tabs">
+						<button
+							type="button"
+							class:active={modFilter === 'community'}
+							onclick={() => (modFilter = 'community')}
+						>
+							Community &amp; Admin
+						</button>
+						<button
+							type="button"
+							class:active={modFilter === 'all'}
+							onclick={() => (modFilter = 'all')}
+						>
+							All Live ({modRecords.length})
+						</button>
+						<button type="button" onclick={loadModRecords} disabled={modLoading}>
+							{modLoading ? '…' : '↻'}
+						</button>
+					</div>
+				</div>
+
+				{#if visibleModRecords.length === 0}
+					<p class="empty-note">
+						{modFilter === 'community'
+							? 'No community photo check-ins or admin edits yet.'
+							: 'No live overrides recorded yet.'}
+					</p>
+				{:else}
+					<div class="mod-list">
+						{#each visibleModRecords.slice(0, 50) as rec (rec.bbl)}
+							<div class="mod-row">
+								<div class="mod-main">
+									<div class="mod-line">
+										<span class="mod-src src-{rec.source}">
+											{rec.source === 'user_photo'
+												? 'Community photo'
+												: rec.source === 'admin'
+													? 'Admin edit'
+													: rec.source.replace('_', ' ')}
+										</span>
+										<span class="mod-st">{rec.status}</span>
+										<strong>{rec.businessName}</strong>
+										<span class="mod-meta">
+											{#if rec.clusterId && rec.segmentId}
+												<a href="/cluster/{rec.clusterId}/block/{rec.segmentId}/building/{rec.bbl}">
+													{rec.address || `BBL ${rec.bbl}`} ↗
+												</a>
+											{:else}
+												{rec.address || `BBL ${rec.bbl}`}
+											{/if}
+											{#if rec.borough} · {rec.borough}{/if}
+											{#if rec.verifiedAt} · {rec.verifiedAt.slice(0, 10)}{/if}
+										</span>
+									</div>
+									{#if rec.note}
+										<p class="mod-note">{rec.note}</p>
+									{/if}
+
+									{#if modEditBbl === rec.bbl}
+										<div class="mod-edit-inline">
+											<select bind:value={modEditStatus}>
+												<option value="reopened">Open / Reopened</option>
+												<option value="vacant">Vacant</option>
+												<option value="closed">Closed</option>
+												<option value="redevelopment">Construction</option>
+												<option value="demolished">Demolished</option>
+											</select>
+											<input type="text" bind:value={modEditName} placeholder="Business / label" maxlength="80" />
+											<input type="text" bind:value={modEditNote} placeholder="Note" maxlength="200" />
+											<button
+												type="button"
+												class="mod-btn primary"
+												disabled={modBusyBbl === rec.bbl}
+												onclick={() => saveModEdit(rec)}
+											>
+												Save
+											</button>
+											<button type="button" class="mod-btn" onclick={() => (modEditBbl = null)}>
+												Cancel
+											</button>
+										</div>
+									{/if}
+								</div>
+
+								<div class="mod-acts">
+									<button
+										type="button"
+										class="mod-btn"
+										disabled={modBusyBbl === rec.bbl}
+										onclick={() => (modEditBbl === rec.bbl ? (modEditBbl = null) : openModEdit(rec))}
+									>
+										{modEditBbl === rec.bbl ? 'Close' : 'Edit'}
+									</button>
+									<button
+										type="button"
+										class="mod-btn danger"
+										disabled={modBusyBbl === rec.bbl}
+										onclick={() => revertModRecord(rec, Boolean(rec.previousRecord))}
+										title={rec.previousRecord ? 'Restore previous record' : 'Delete override'}
+									>
+										{rec.previousRecord ? 'Revert' : 'Delete'}
+									</button>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</section>
+
 			<footer class="stats-footer">
 				Privacy-first first-party counter · Zero cookies · Zero raw IPs stored · Automatic
 				HyperLogLog scaling above 5,000 daily uniques · Persisted on Railway volume.
@@ -1127,6 +1331,161 @@
 		font-size: 11.5px;
 		color: var(--muted);
 		text-align: center;
+	}
+
+	.mod-card {
+		padding: 16px 18px;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+
+	.mod-tabs {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+	}
+
+	.mod-tabs button {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		padding: 4px 8px;
+		border-radius: 5px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink-soft);
+		cursor: pointer;
+	}
+
+	.mod-tabs button.active {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #ffffff;
+	}
+
+	.mod-list {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.mod-row {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 10px 12px;
+		border-radius: 7px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+	}
+
+	.mod-main {
+		min-width: 0;
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.mod-line {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		flex-wrap: wrap;
+		font-size: 12.5px;
+	}
+
+	.mod-src {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		padding: 2px 6px;
+		border-radius: 999px;
+		background: var(--quiet);
+		color: var(--ink-soft);
+	}
+
+	.mod-src.src-user_photo {
+		background: #0284c7;
+		color: #fff;
+	}
+
+	.mod-src.src-admin {
+		background: #4f46e5;
+		color: #fff;
+	}
+
+	.mod-st {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
+		text-transform: uppercase;
+	}
+
+	.mod-meta {
+		font-size: 11.5px;
+		color: var(--muted);
+	}
+
+	.mod-meta a {
+		color: var(--ink-soft);
+		text-decoration: underline;
+		text-decoration-style: dotted;
+	}
+
+	.mod-note {
+		margin: 0;
+		font-size: 12px;
+		color: var(--ink-soft);
+	}
+
+	.mod-edit-inline {
+		margin-top: 6px;
+		display: flex;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+
+	.mod-edit-inline select,
+	.mod-edit-inline input {
+		font: inherit;
+		font-size: 12px;
+		padding: 4px 7px;
+		border-radius: 5px;
+		border: 1px solid var(--line);
+		background: #fff;
+	}
+
+	.mod-acts {
+		display: flex;
+		gap: 5px;
+		flex-shrink: 0;
+	}
+
+	.mod-btn {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		padding: 4px 8px;
+		border-radius: 5px;
+		border: 1px solid var(--line);
+		background: #fff;
+		color: var(--ink);
+		cursor: pointer;
+	}
+
+	.mod-btn.primary {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #fff;
+	}
+
+	.mod-btn.danger {
+		color: #b91c1c;
+		border-color: rgba(185, 28, 28, 0.28);
 	}
 
 	@media (max-width: 900px) {

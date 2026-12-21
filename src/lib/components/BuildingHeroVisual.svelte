@@ -4,15 +4,24 @@
 	import type {
 		BuildingDossier,
 		BuildingLivePlace,
+		HistoricPhotoResponse,
 		LiveReconciliation,
+		StreetViewAlternate,
+		StreetViewAlternatesResponse,
 		StreetViewAuditResult
 	} from '$lib/types';
+	import {
+		historicPhotoClientCache,
+		streetViewAlternatesClientCache
+	} from '$lib/clientCache';
 	import { isRealGroundFloorPlace } from '$lib/stackingPlan';
+	import { formatStreetViewAddress } from '$lib/streetView';
 	import { streetViewUrl } from '$lib/format';
 	import { BASEMAP_STYLE } from '$lib/mapStyle';
 
 	interface Props {
 		dossier: BuildingDossier;
+		aliases?: string[];
 		liveReconciliation?: LiveReconciliation | null;
 		livePlaces?: BuildingLivePlace[];
 		visionAudit?: StreetViewAuditResult | null;
@@ -20,32 +29,198 @@
 
 	let {
 		dossier,
+		aliases = [],
 		liveReconciliation = null,
 		livePlaces = [],
 		visionAudit = null
 	}: Props = $props();
 
-	type ViewMode = 'street' | 'live' | 'parcel' | 'aerial';
+	type ViewMode = 'street' | 'live' | 'compare' | 'parcel' | 'aerial';
 
 	let mode = $state<ViewMode>('street');
 	let imgFailed = $state(false);
 	let placeImgFailed = $state(false);
+	let historicPhoto = $state<HistoricPhotoResponse | null>(null);
+	let historicImgFailed = $state(false);
+	let wipePct = $state(50);
+	let wipeDragging = $state(false);
+	let compareEl = $state<HTMLDivElement | null>(null);
 	let mapContainer = $state<HTMLDivElement | null>(null);
 	let mapInstance: import('maplibre-gl').Map | null = null;
 	let loadedMapMode = $state<'parcel' | 'aerial' | null>(null);
 
-	// Reset cleanly when switching buildings
+	let altViews = $state<StreetViewAlternate[]>([]);
+	let altIndex = $state(-1); // -1 = primary Street View, 0..N-1 = alternate view
+	let altLoading = $state(false);
+	let altLoaded = $state(false);
+	let altFailedIds = $state<string[]>([]);
+	let altAbort: AbortController | null = null;
+
+	const altCacheKey = $derived(`${dossier.bbl}:${dossier.streetViewPanoId || 'none'}`);
+
+	async function loadAlternates(autoActivate: boolean): Promise<StreetViewAlternate[]> {
+		if (dossier.lat === null || dossier.lng === null) return [];
+		const targetBbl = dossier.bbl;
+		const key = altCacheKey;
+		const cached = streetViewAlternatesClientCache.get(key);
+		if (cached) {
+			altViews = cached.alternates;
+			altLoaded = true;
+			if (autoActivate && cached.alternates.length > 0) {
+				altIndex = 0;
+				mode = 'street';
+			}
+			return cached.alternates;
+		}
+		if (altLoading) return altViews;
+
+		altAbort?.abort();
+		const controller = new AbortController();
+		altAbort = controller;
+		altLoading = true;
+		try {
+			const res = await fetch('/api/streetview/alternates', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				signal: controller.signal,
+				body: JSON.stringify({
+					bbl: dossier.bbl,
+					lat: dossier.lat,
+					lng: dossier.lng,
+					primaryPanoId: dossier.streetViewPanoId ?? null,
+					cameraLat: dossier.streetViewCameraLat ?? null,
+					cameraLng: dossier.streetViewCameraLng ?? null,
+					primaryHeading: dossier.streetViewHeading ?? null,
+					pitch: dossier.streetViewPitch ?? null,
+					parcelGeometry: dossier.parcelGeometry ?? null
+				})
+			});
+			if (!res.ok || controller.signal.aborted || dossier.bbl !== targetBbl) return [];
+			const data = (await res.json()) as StreetViewAlternatesResponse;
+			if (controller.signal.aborted || dossier.bbl !== targetBbl) return [];
+			streetViewAlternatesClientCache.set(key, data);
+			altViews = data.alternates || [];
+			altLoaded = true;
+			if (autoActivate && altViews.length > 0) {
+				altIndex = 0;
+				mode = 'street';
+			}
+			return altViews;
+		} catch {
+			return [];
+		} finally {
+			if (!controller.signal.aborted) altLoading = false;
+		}
+	}
+
+	// Reset cleanly when switching buildings; auto-probe alternates if primary Street View is unavailable
 	$effect(() => {
 		const avail = dossier.streetViewAvailable;
 		const _bbl = dossier.bbl;
+		const key = altCacheKey;
+		const hasCoords = dossier.lat !== null && dossier.lng !== null;
 		void _bbl;
+
+		altAbort?.abort();
+		altAbort = null;
 		imgFailed = false;
 		placeImgFailed = false;
-		mode = avail ? 'street' : 'parcel';
+		historicImgFailed = false;
+		wipePct = 50;
+		altIndex = -1;
+		altLoading = false;
+		altFailedIds = [];
+
+		const cached = streetViewAlternatesClientCache.get(key);
+		if (cached) {
+			altViews = cached.alternates;
+			altLoaded = true;
+			if (!avail && cached.alternates.length > 0) {
+				altIndex = 0;
+				mode = 'street';
+			} else {
+				mode = avail ? 'street' : 'parcel';
+			}
+		} else {
+			altViews = [];
+			altLoaded = false;
+			mode = avail ? 'street' : 'parcel';
+			if (!avail && hasCoords) {
+				void loadAlternates(true);
+			}
+		}
 	});
 
+	// Probe NYC Municipal Archives 1980s Tax Photo availability (cached 30d server + 1h client)
+	$effect(() => {
+		const targetBbl = dossier.bbl;
+		const aliasList = (aliases || []).slice(0, 4);
+		const cacheKey = `${targetBbl}:${aliasList.join(',')}`;
+		historicImgFailed = false;
+
+		const cached = historicPhotoClientCache.get(cacheKey);
+		if (cached) {
+			historicPhoto = cached;
+			return;
+		}
+		historicPhoto = null;
+		if (!/^[1-5]\d{9}$/.test(targetBbl)) return;
+
+		const controller = new AbortController();
+		const params = new URLSearchParams({ bbl: targetBbl });
+		if (aliasList.length > 0) params.set('alias', aliasList.join(','));
+		if (dossier.lat != null && dossier.lng != null) {
+			params.set('lat', dossier.lat.toFixed(5));
+			params.set('lng', dossier.lng.toFixed(5));
+		}
+		fetch(`/api/historic-photo?${params.toString()}`, { signal: controller.signal })
+			.then((r) => (r.ok ? r.json() : null))
+			.then((res: HistoricPhotoResponse | null) => {
+				if (!controller.signal.aborted && res?.bbl === targetBbl) {
+					historicPhotoClientCache.set(cacheKey, res);
+					historicPhoto = res;
+				}
+			})
+			.catch(() => {});
+
+		return () => controller.abort();
+	});
+
+	function updateWipeFromClientX(clientX: number) {
+		if (!compareEl) return;
+		const rect = compareEl.getBoundingClientRect();
+		if (rect.width <= 0) return;
+		const pctVal = ((clientX - rect.left) / rect.width) * 100;
+		wipePct = Math.max(4, Math.min(96, Math.round(pctVal * 10) / 10));
+	}
+
+	function handleComparePointerDown(e: PointerEvent) {
+		if (!compareEl) return;
+		wipeDragging = true;
+		(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+		updateWipeFromClientX(e.clientX);
+	}
+
+	function handleComparePointerMove(e: PointerEvent) {
+		if (!wipeDragging) return;
+		updateWipeFromClientX(e.clientX);
+	}
+
+	function handleComparePointerUp() {
+		wipeDragging = false;
+	}
+
 	const primaryLivePlace = $derived.by(() => {
-		const retail = livePlaces.filter(isRealGroundFloorPlace);
+		// Require verified ground-floor retail with real public foot-traffic (or matched reconciliation)
+		// so 0-review upper-floor B2B showrooms / corporate headshots never hijack Live Photo.
+		const retail = livePlaces.filter(
+			(p) =>
+				isRealGroundFloorPlace(p) &&
+				((p.reviewCount ?? 0) >= 3 ||
+					/\b(restaurant|cafe|coffee|bakery|bar|pub|bistro|pizza|deli|market|grocery|store|shop|boutique|pharmacy|salon|barber|gym|fitness|hotel|gallery)\b/i.test(
+						p.primaryType || ''
+					))
+		);
 		if (liveReconciliation?.businessName) {
 			const target = liveReconciliation.businessName.toLowerCase();
 			const exact = retail.find((p) => p.name.toLowerCase() === target);
@@ -84,7 +259,18 @@
 
 	const timelineDelta = $derived.by(() => {
 		if (!liveReconciliation) return null;
-		const photoPrefix = shortCaptureDate ? `Since ${shortCaptureDate} photo` : 'Since Street View';
+		const isCommunity = liveReconciliation.source === 'user_photo';
+		const isAdmin = liveReconciliation.source === 'admin';
+		const verifiedDate = liveReconciliation.verifiedAt
+			? liveReconciliation.verifiedAt.slice(0, 10)
+			: '';
+		const photoPrefix = isCommunity
+			? `Community photo · AI-verified${verifiedDate ? ` ${verifiedDate}` : ''}`
+			: isAdmin
+				? `Verified update${verifiedDate ? ` · ${verifiedDate}` : ''}`
+				: shortCaptureDate
+					? `Since ${shortCaptureDate} photo`
+					: 'Since Street View';
 		if (liveReconciliation.status === 'reopened') {
 			const ratingBit = liveReconciliation.rating
 				? ` · ${liveReconciliation.rating.toFixed(1)}★${liveReconciliation.reviewCount ? ` (${liveReconciliation.reviewCount})` : ''}`
@@ -95,10 +281,18 @@
 					: primaryLivePlace?.openNow === false
 						? ' · Closed now'
 						: '';
+			const noteBit = isCommunity && liveReconciliation.note ? ` · ${liveReconciliation.note}` : '';
 			return {
-				tone: 'reopened' as const,
-				kicker: `${photoPrefix} → Reopened`,
-				detail: `${liveReconciliation.businessName}${ratingBit}${openBit}`
+				tone: isCommunity ? ('community' as const) : ('reopened' as const),
+				kicker: isCommunity ? `${photoPrefix} · Open` : `${photoPrefix} → Reopened`,
+				detail: `${liveReconciliation.businessName}${ratingBit}${openBit}${noteBit}`
+			};
+		}
+		if (liveReconciliation.status === 'vacant') {
+			return {
+				tone: isCommunity ? ('community' as const) : ('closed' as const),
+				kicker: isCommunity ? `${photoPrefix} · Vacant` : `${photoPrefix} → Vacant`,
+				detail: liveReconciliation.note || `${liveReconciliation.businessName}`
 			};
 		}
 		if (liveReconciliation.status === 'demolished') {
@@ -153,10 +347,62 @@
 
 	const showAuditStrip = $derived(Boolean(timelineDelta || visionStrip));
 
+	const usableAltViews = $derived(altViews.filter((a) => !altFailedIds.includes(a.id)));
+	const primaryUsable = $derived(dossier.streetViewAvailable && !imgFailed);
+	const totalStreetViews = $derived((primaryUsable ? 1 : 0) + usableAltViews.length);
+	const activeAlt = $derived(
+		altIndex >= 0 && altIndex < usableAltViews.length ? usableAltViews[altIndex] : null
+	);
+	const hasStreetTab = $derived(primaryUsable || usableAltViews.length > 0);
+	const hasCompareTab = $derived(
+		Boolean(historicPhoto?.available && historicPhoto.imageUrl && !historicImgFailed && hasStreetTab)
+	);
+	const viewLooksBlocked = $derived(
+		Boolean(
+			visionAudit &&
+				visionAudit.bbl === dossier.bbl &&
+				visionAudit.visualStatus === 'unclear' &&
+				!timelineDelta
+		)
+	);
+
+	function formatMonthTag(raw: string | null | undefined): string | null {
+		if (!raw) return null;
+		const [yr, mo] = raw.split('-');
+		const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+		const mIdx = parseInt(mo || '', 10) - 1;
+		return mIdx >= 0 && mIdx < 12 ? `${months[mIdx]} ${yr}` : yr || null;
+	}
+
 	const svImageSrc = $derived.by(() => {
+		if (activeAlt) {
+			if (activeAlt.provider === 'mapillary' && activeAlt.imageUrl) {
+				return activeAlt.imageUrl;
+			}
+			const params = new URLSearchParams();
+			if (activeAlt.panoId) params.set('pano', activeAlt.panoId);
+			if (activeAlt.heading != null && Number.isFinite(activeAlt.heading)) {
+				params.set('heading', String(activeAlt.heading));
+			}
+			if (activeAlt.pitch != null && Number.isFinite(activeAlt.pitch)) {
+				params.set('pitch', String(activeAlt.pitch));
+			}
+			params.set('lat', String(activeAlt.cameraLat));
+			params.set('lng', String(activeAlt.cameraLng));
+			return `/api/streetview?${params.toString()}`;
+		}
 		const params = new URLSearchParams();
+		if (dossier.streetViewPanoId) {
+			params.set('pano', dossier.streetViewPanoId);
+		}
+		if (dossier.streetViewHeading != null && Number.isFinite(dossier.streetViewHeading)) {
+			params.set('heading', String(dossier.streetViewHeading));
+		}
+		if (dossier.streetViewPitch != null && Number.isFinite(dossier.streetViewPitch)) {
+			params.set('pitch', String(dossier.streetViewPitch));
+		}
 		if (dossier.address && !dossier.address.startsWith('BBL ')) {
-			params.set('address', `${dossier.address}, ${dossier.borough}, NY`);
+			params.set('address', formatStreetViewAddress(dossier.address, dossier.borough, dossier.zipcode));
 		}
 		if (dossier.lat !== null && dossier.lng !== null) {
 			params.set('lat', String(dossier.lat));
@@ -166,12 +412,81 @@
 	});
 
 	const svDateLabel = $derived.by(() => {
-		if (!dossier.streetViewDate) return 'STREET VIEW';
-		const [yr, mo] = dossier.streetViewDate.split('-');
-		const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-		const mIdx = parseInt(mo || '', 10) - 1;
-		return mIdx >= 0 && mIdx < 12 ? `STREET VIEW · ${months[mIdx]} ${yr}` : `STREET VIEW · ${yr}`;
+		if (activeAlt) {
+			const dateTag = formatMonthTag(activeAlt.date);
+			if (activeAlt.provider === 'mapillary') {
+				return dateTag ? `MAPILLARY · ${dateTag}` : 'MAPILLARY STREET PHOTO';
+			}
+			const totalViews = (primaryUsable ? 1 : 0) + usableAltViews.length;
+			const pos = (primaryUsable ? 2 : 1) + altIndex;
+			const parts = [
+				'STREET VIEW',
+				`${activeAlt.label.toUpperCase()} (${pos}/${totalViews})`
+			];
+			if (dateTag) parts.push(dateTag);
+			return parts.join(' · ');
+		}
+		const dateTag = formatMonthTag(dossier.streetViewDate);
+		return dateTag ? `STREET VIEW · ${dateTag}` : 'STREET VIEW';
 	});
+
+	const altButtonLabel = $derived.by(() => {
+		if (altLoading) return 'Finding angles…';
+		if (altLoaded && usableAltViews.length === 0) return 'No alt angle';
+		if (activeAlt) {
+			const isLast = altIndex >= usableAltViews.length - 1;
+			if (isLast && primaryUsable) return 'Primary view ↺';
+			return 'Next angle ↻';
+		}
+		return viewLooksBlocked ? 'Blocked? Alt angle ↻' : 'Alt angle ↻';
+	});
+
+	async function cycleAltAngle() {
+		if (altLoading) return;
+		if (!altLoaded) {
+			const found = await loadAlternates(false);
+			const usable = found.filter((a) => !altFailedIds.includes(a.id));
+			if (usable.length > 0) {
+				altIndex = 0;
+				mode = 'street';
+			}
+			return;
+		}
+		if (usableAltViews.length === 0) return;
+		if (altIndex < 0) {
+			altIndex = 0;
+		} else if (altIndex < usableAltViews.length - 1) {
+			altIndex = altIndex + 1;
+		} else {
+			altIndex = primaryUsable ? -1 : 0;
+		}
+	}
+
+	function handleStreetImgError() {
+		if (activeAlt) {
+			const failedId = activeAlt.id;
+			altFailedIds = [...altFailedIds, failedId];
+			const remaining = altViews.filter((a) => !altFailedIds.includes(a.id));
+			if (remaining.length > 0) {
+				altIndex = Math.min(altIndex, remaining.length - 1);
+			} else if (primaryUsable) {
+				altIndex = -1;
+			} else {
+				altIndex = -1;
+				mode = 'parcel';
+			}
+			return;
+		}
+		imgFailed = true;
+		if (usableAltViews.length > 0) {
+			altIndex = 0;
+		} else if (!altLoaded && dossier.lat !== null && dossier.lng !== null) {
+			mode = 'parcel';
+			void loadAlternates(true);
+		} else {
+			mode = 'parcel';
+		}
+	}
 
 	const parcelColor = $derived.by(() => {
 		const latest = dossier.dofHistory[0];
@@ -292,7 +607,7 @@
 		void bbl;
 		if ((m === 'parcel' || m === 'aerial') && mapContainer) {
 			renderMap(m);
-		} else if ((m === 'street' || m === 'live') && mapInstance) {
+		} else if ((m === 'street' || m === 'live' || m === 'compare') && mapInstance) {
 			mapInstance.remove();
 			mapInstance = null;
 			loadedMapMode = null;
@@ -300,6 +615,7 @@
 	});
 
 	onDestroy(() => {
+		altAbort?.abort();
 		if (mapInstance) {
 			mapInstance.remove();
 			mapInstance = null;
@@ -313,7 +629,7 @@
 		<!-- Sleek Mode Switcher -->
 		<div class="hv-controls">
 			<div class="hv-tabs" role="tablist" aria-label="Building visual mode">
-				{#if dossier.streetViewAvailable && !imgFailed}
+				{#if hasStreetTab}
 					<button
 						type="button"
 						role="tab"
@@ -337,6 +653,19 @@
 					>
 						<span class="live-tab-dot" aria-hidden="true"></span>
 						Live Photo
+					</button>
+				{/if}
+				{#if hasCompareTab}
+					<button
+						type="button"
+						role="tab"
+						aria-selected={mode === 'compare'}
+						class="hv-tab compare-tab"
+						class:active={mode === 'compare'}
+						onclick={() => (mode = 'compare')}
+						title="Drag to compare the 1980s NYC Municipal Archives tax photo with today's storefront"
+					>
+						1980s ↔ Now
 					</button>
 				{/if}
 				{#if dossier.lat !== null && dossier.lng !== null}
@@ -363,7 +692,17 @@
 				{/if}
 			</div>
 
-			{#if mode === 'live' && primaryLivePlace?.mapsUrl}
+			{#if mode === 'compare' && historicPhoto?.archiveUrl}
+				<a
+					href={historicPhoto.archiveUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="hv-ext"
+					title="Open 1980s NYC Municipal Archives photo on 80s.nyc"
+				>
+					80s.nyc ↗
+				</a>
+			{:else if mode === 'live' && primaryLivePlace?.mapsUrl}
 				<a
 					href={primaryLivePlace.mapsUrl}
 					target="_blank"
@@ -373,9 +712,25 @@
 				>
 					Maps ↗
 				</a>
+			{:else if mode === 'street' && activeAlt?.provider === 'mapillary' && activeAlt.externalUrl}
+				<a
+					href={activeAlt.externalUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="hv-ext"
+					title="Open street photo on Mapillary"
+				>
+					Mapillary ↗
+				</a>
 			{:else if dossier.lat !== null && dossier.lng !== null}
 				<a
-					href={streetViewUrl(dossier.lat, dossier.lng)}
+					href={streetViewUrl(dossier.lat, dossier.lng, {
+						panoId: activeAlt ? activeAlt.panoId : dossier.streetViewPanoId,
+						heading: activeAlt ? activeAlt.heading : dossier.streetViewHeading,
+						pitch: activeAlt ? activeAlt.pitch : dossier.streetViewPitch,
+						cameraLat: activeAlt ? activeAlt.cameraLat : dossier.streetViewCameraLat,
+						cameraLng: activeAlt ? activeAlt.cameraLng : dossier.streetViewCameraLng
+					})}
 					target="_blank"
 					rel="noopener noreferrer"
 					class="hv-ext"
@@ -386,28 +741,88 @@
 			{/if}
 		</div>
 
-		{#if mode === 'live' && placePhotoSrc}
+		{#if mode === 'compare' && hasCompareTab && historicPhoto?.imageUrl}
+			<div
+				class="compare-stage"
+				role="group"
+				aria-label="1980s versus today facade comparison"
+				bind:this={compareEl}
+				onpointerdown={handleComparePointerDown}
+				onpointermove={handleComparePointerMove}
+				onpointerup={handleComparePointerUp}
+				onpointercancel={handleComparePointerUp}
+			>
+				<img
+					src={svImageSrc}
+					alt="Today's facade of {dossier.address}"
+					class="sv-img compare-base"
+					draggable="false"
+				/>
+				<div
+					class="compare-overlay"
+					style="clip-path: inset(0 {100 - wipePct}% 0 0);"
+				>
+					<img
+						src={historicPhoto.imageUrl}
+						alt="1980s NYC Municipal Archives tax photo of {dossier.address}"
+						class="sv-img compare-historic"
+						draggable="false"
+						onerror={() => {
+							historicImgFailed = true;
+							mode = hasStreetTab ? 'street' : 'parcel';
+						}}
+					/>
+				</div>
+				<div class="compare-divider" style="left: {wipePct}%" aria-hidden="true">
+					<span class="compare-knob">↔</span>
+				</div>
+				<input
+					type="range"
+					min="4"
+					max="96"
+					step="1"
+					bind:value={wipePct}
+					class="compare-range"
+					aria-label="Slide to compare 1980s tax photo with today's Street View"
+					onpointerdown={(e) => e.stopPropagation()}
+				/>
+				<span class="compare-tag is-left">1980s TAX PHOTO</span>
+				<span class="compare-tag is-right">{shortCaptureDate ? `TODAY · ${shortCaptureDate.toUpperCase()}` : 'TODAY'}</span>
+				<div class="hv-caption">NYC MUNICIPAL ARCHIVES · DRAG TO COMPARE</div>
+			</div>
+		{:else if mode === 'live' && placePhotoSrc}
 			<img
 				src={placePhotoSrc}
 				alt="Live storefront photo of {primaryLivePlace?.name || dossier.address}"
 				class="sv-img"
 				onerror={() => {
 					placeImgFailed = true;
-					mode = dossier.streetViewAvailable && !imgFailed ? 'street' : 'parcel';
+					mode = hasStreetTab ? 'street' : 'parcel';
 				}}
 			/>
 			<div class="hv-caption">{livePhotoCaption}</div>
-		{:else if mode === 'street' && dossier.streetViewAvailable && !imgFailed}
+		{:else if mode === 'street' && hasStreetTab}
 			<img
 				src={svImageSrc}
 				alt="Street View facade of {dossier.address}"
 				class="sv-img"
-				onerror={() => {
-					imgFailed = true;
-					mode = 'parcel';
-				}}
+				onerror={handleStreetImgError}
 			/>
-			<div class="hv-caption">{svDateLabel}</div>
+			<div class="hv-footer">
+				<div class="hv-caption">{svDateLabel}</div>
+				{#if dossier.lat !== null && dossier.lng !== null && (!altLoaded || totalStreetViews > 1 || (usableAltViews.length === 0 && primaryUsable))}
+					<button
+						type="button"
+						class="hv-alt-btn"
+						class:is-blocked-hint={viewLooksBlocked && !activeAlt && !altLoading}
+						disabled={altLoading || (altLoaded && usableAltViews.length === 0)}
+						onclick={cycleAltAngle}
+						title="Try an alternate street angle or street-level photo source if this view is obstructed"
+					>
+						{altButtonLabel}
+					</button>
+				{/if}
+			</div>
 		{:else if dossier.lat !== null && dossier.lng !== null}
 			<div class="map-canvas" bind:this={mapContainer}></div>
 			<div class="hv-caption">
@@ -429,7 +844,7 @@
 				<button type="button" class="va-delta-btn" onclick={() => (mode = 'live')}>
 					Live photo →
 				</button>
-			{:else if mode === 'live' && dossier.streetViewAvailable && !imgFailed}
+			{:else if mode === 'live' && hasStreetTab}
 				<button type="button" class="va-delta-btn" onclick={() => (mode = 'street')}>
 					{shortCaptureDate || 'Old'} Street View →
 				</button>
@@ -687,6 +1102,27 @@
 		height: 100%;
 	}
 
+	.hv-footer {
+		position: absolute;
+		bottom: 10px;
+		left: 10px;
+		right: 10px;
+		z-index: 8;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		pointer-events: none;
+	}
+
+	.hv-footer .hv-caption {
+		position: static;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 	.hv-caption {
 		position: absolute;
 		bottom: 10px;
@@ -704,6 +1140,43 @@
 		pointer-events: none;
 	}
 
+	.hv-alt-btn {
+		pointer-events: auto;
+		flex: none;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 600;
+		letter-spacing: 0.04em;
+		padding: 4px 8px;
+		border-radius: 4px;
+		background: rgba(17, 17, 17, 0.78);
+		backdrop-filter: blur(6px);
+		color: #ffffff;
+		border: 1px solid rgba(255, 255, 255, 0.22);
+		cursor: pointer;
+		transition: background 0.12s ease, border-color 0.12s ease;
+	}
+
+	.hv-alt-btn:hover:not(:disabled) {
+		background: var(--ink);
+		border-color: rgba(255, 255, 255, 0.45);
+	}
+
+	.hv-alt-btn:disabled {
+		opacity: 0.68;
+		cursor: default;
+	}
+
+	.hv-alt-btn.is-blocked-hint {
+		background: rgba(180, 83, 9, 0.92);
+		border-color: rgba(254, 243, 199, 0.5);
+	}
+
+	.hv-alt-btn.is-blocked-hint:hover:not(:disabled) {
+		background: #92400e;
+	}
+
 	.hv-empty {
 		height: 100%;
 		display: flex;
@@ -711,5 +1184,109 @@
 		justify-content: center;
 		font-size: 12px;
 		color: var(--muted);
+	}
+
+	.va-delta.tone-community {
+		background: #f0f9ff;
+		border-top-color: rgba(2, 132, 199, 0.24);
+		color: #075985;
+	}
+
+	.va-delta.tone-community .va-delta-kicker {
+		color: #0369a1;
+	}
+
+	.compare-stage {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		cursor: ew-resize;
+		user-select: none;
+		touch-action: none;
+		background: #141416;
+	}
+
+	.compare-base,
+	.compare-historic {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		pointer-events: none;
+	}
+
+	.compare-overlay {
+		position: absolute;
+		inset: 0;
+		will-change: clip-path;
+		pointer-events: none;
+	}
+
+	.compare-divider {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 2px;
+		background: rgba(255, 255, 255, 0.92);
+		box-shadow: 0 0 8px rgba(0, 0, 0, 0.55);
+		transform: translateX(-1px);
+		z-index: 6;
+		pointer-events: none;
+	}
+
+	.compare-knob {
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		transform: translate(-50%, -50%);
+		width: 30px;
+		height: 30px;
+		border-radius: 50%;
+		background: rgba(17, 17, 17, 0.86);
+		border: 2px solid #ffffff;
+		color: #ffffff;
+		font-size: 13px;
+		font-weight: 700;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+	}
+
+	.compare-range {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		opacity: 0;
+		cursor: ew-resize;
+		z-index: 7;
+		margin: 0;
+	}
+
+	.compare-tag {
+		position: absolute;
+		top: 46px;
+		z-index: 6;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		padding: 3px 7px;
+		border-radius: 4px;
+		background: rgba(17, 17, 17, 0.72);
+		backdrop-filter: blur(5px);
+		color: #f4f4f2;
+		pointer-events: none;
+	}
+
+	.compare-tag.is-left {
+		left: 10px;
+	}
+
+	.compare-tag.is-right {
+		right: 10px;
 	}
 </style>

@@ -35,6 +35,7 @@ import {
 	type OpenRouterCitation
 } from '$lib/server/openrouter';
 import { isRealGroundFloorPlace } from '$lib/stackingPlan';
+import { parseFormerTenantLines, type ParsedFormerTenant } from '$lib/historicalTenants';
 import { lookupBuildingPlaces, type LivePlaceSignal } from '$lib/server/places';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import {
@@ -91,6 +92,7 @@ function toClientPlaces(places: LivePlaceSignal[]): BuildingLivePlace[] {
 			primaryType: p.primaryType,
 			isGroundFloorRetail: p.isGroundFloorRetail,
 			mapsUrl: p.mapsUrl,
+			websiteUrl: p.websiteUrl,
 			openNow: p.openNow,
 			photoName: p.photoName
 		}));
@@ -117,7 +119,7 @@ function parseTimelineLines(rawBody: string): { body: string; storyBeats: Buildi
 				.replace(/[*#"`]/g, '')
 				.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
 				.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
-				.replace(/\s*\[[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\]]*)?\]/gi, '')
+				.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
 				.replace(/\s*\[\d+\]/g, '')
 				.trim()
 				.slice(0, 110);
@@ -153,10 +155,10 @@ function parseStreamingDraft(raw: string): { verdictTag?: string; summary: strin
 		rest = rest.slice(nl + 1).trimStart();
 	}
 
-	// Hide trailing TIMELINE: lines while streaming the Field Note summary prose
-	const timelineIdx = rest.search(/\n\s*(?:[-*•]\s*)?TIMELINE\s*:/i);
-	if (timelineIdx !== -1) {
-		rest = rest.slice(0, timelineIdx);
+	// Hide trailing TIMELINE: / FORMER: lines while streaming the Field Note summary prose
+	const metaIdx = rest.search(/\n\s*(?:[-*•]\s*)?(?:TIMELINE|FORMER)\s*:/i);
+	if (metaIdx !== -1) {
+		rest = rest.slice(0, metaIdx);
 	}
 
 	const summary = rest
@@ -164,9 +166,10 @@ function parseStreamingDraft(raw: string): { verdictTag?: string; summary: strin
 		.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
 		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
 		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
-		.replace(/\s*\[[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\]]*)?\]/gi, '')
+		.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
 		.replace(/\s*\[\d+\]/g, '')
 		.replace(/\*\*([^*]+)\*\*/g, '$1')
+		.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
 		.trimStart();
 	return { verdictTag, summary };
 }
@@ -178,6 +181,7 @@ function cleanWebText(
 	verdictTag?: string;
 	listing?: BuildingListingSignal | null;
 	storyBeats?: BuildingStoryBeat[];
+	formerTenants?: ParsedFormerTenant[];
 	summary: string;
 } {
 	let verdictTag: string | undefined;
@@ -197,16 +201,18 @@ function cleanWebText(
 	}
 
 	const { body: bodyWithoutTimeline, storyBeats } = parseTimelineLines(body);
-	body = bodyWithoutTimeline;
+	const { body: bodyWithoutFormer, formerTenants } = parseFormerTenantLines(bodyWithoutTimeline);
+	body = bodyWithoutFormer;
 
 	const summary = body
 		.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
 		.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
 		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
 		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
-		.replace(/\s*\[[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\]]*)?\]/gi, '')
+		.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
 		.replace(/\s*\[\d+\]/g, '')
 		.replace(/\*\*([^*]+)\*\*/g, '$1')
+		.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
 		.replace(/\s+([.,;:])/g, '$1')
 		.replace(/,\s*\./g, '.')
 		.replace(/[,;:\s]+$/g, '')
@@ -225,7 +231,13 @@ function cleanWebText(
 		};
 	}
 
-	return { verdictTag, listing, storyBeats: storyBeats.length > 0 ? storyBeats : undefined, summary };
+	return {
+		verdictTag,
+		listing,
+		storyBeats: storyBeats.length > 0 ? storyBeats : undefined,
+		formerTenants: formerTenants.length > 0 ? formerTenants : undefined,
+		summary
+	};
 }
 
 function mergeCitations(
@@ -592,7 +604,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v14/${encodeURIComponent(bbl)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v15/${encodeURIComponent(bbl)}`
 	);
 	if (edgeCache) {
 		try {
@@ -778,7 +790,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					}
 				: null,
 			dofYears: (payload.dofYears || []).slice(0, 7),
-			tenants: (payload.tenants || []).slice(0, 6),
+			tenants: (payload.tenants || []).slice(0, 12),
 			permits: (payload.permits || []).slice(0, 4),
 			oathTop: (payload.oathTop || []).slice(0, 3),
 			c311Recent: (payload.c311Recent || []).slice(0, 3),
@@ -829,7 +841,7 @@ CRITICAL TEMPORAL & GROUND-TRUTH RULES:
 - NEVER contradict the building's NYC DOF vacancy history without explicitly explaining the discrepancy! Google Maps frequently omits floor numbers ("Basement", "2nd Floor", "Suite") on multi-story NYC buildings, so an active salon, gym, martial-arts school, or studio pinned at the address may operate upstairs or in the basement while the street-level storefront is empty.
 - When NYC DOF filed the storefront vacant (especially across multiple consecutive years, e.g. consecutiveVacantYears >= 2) while liveGooglePlaces lists active businesses at the address, check via web search whether they actually occupy the street-level storefront or an upper/basement floor. NEVER call them "ground-floor businesses" unless live web evidence confirms street-level retail; instead reconcile clearly (e.g., "NYC DOF has reported the ground-floor storefront vacant since 2019, though X operates in the basement/upstairs" OR "Although DOF 2025 listed the storefront vacant, X has since opened at street level"). Never use the verdict "Mixed ground floor" on a 1-storefront building.
 - Do NOT mistake upper-floor offices (floorHint: "upper-floor/non-retail") for ground-floor storefronts! CLOSED_PERMANENTLY on a confirmed street-level business confirms a closing.
-- Connect the past to the present: whenever a storefront previously housed a notable or longtime NYC business (either listed in tenants/OATH or found via web search — e.g., an iconic former bar, diner, or neighborhood institution), explicitly mention who used to be there alongside who is there now!
+- Subtle NYC memory: when a space previously housed a memorable restaurant, bar, or neighborhood fixture (from tenants/SLA Archive/Sidewalk Café or verified web memory — e.g., Shukette in the former Co. pizza space), weave in one brief, natural nod where it adds color — keep it light and never turn the note into a laundry list of old names.
 - For vacant storefronts, also check commercial brokerage listings (LoopNet, Crexi, StreetEasy Commercial, Compass, Ripco, Winick, CBRE, Cushman) for an active asking rent ($/mo or $/sf) vs. no active listing.
 - Always compare EVERY article date, season, or opening window (including earlier months and seasons of ${temporal.year}!) against today (${temporal.todayLabel}, ${temporal.seasonLabel}).
 - NEVER write about ANY past year, past month, or already-elapsed season in present or future tense (e.g., NEVER say "is slated to open in summer ${temporal.year}" when today is ${temporal.todayLabel}).
@@ -844,7 +856,8 @@ LISTING: <ONLY include this line if a ground-floor unit is currently vacant: eit
 TIMELINE: <year or span> | <crisp milestone, max 10 words>
 TIMELINE: <earlier year or span> | <prior tenant, sale, or renovation>
 TIMELINE: <earliest notable year> | <historical milestone or construction>
-(Always output 3-4 TIMELINE lines newest-first compressing the building's true story: current live status, notable past tenants, major sales or renovations.)`;
+(Always output 3-4 TIMELINE lines newest-first compressing the building's true story: current live status, notable past tenants, major sales or renovations.)
+FORMER: <optional — include up to 3 lines ONLY for verified notable former ground-floor businesses at this address not already active today, formatted "YYYY-YYYY | Business Name | Category", e.g. "2009-2019 | Co. | Pizza restaurant">`;
 
 		const user = `Today's date: ${temporal.todayLabel} (${temporal.seasonLabel}).
 NYC storefront: ${payload.address || bbl}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
@@ -1057,7 +1070,11 @@ ${parsed.summary}`;
 					});
 					const fixed = cleanWebText(fixAi.text);
 					if (fixed.summary && !detectStaleFutureOpening(fixed.summary)) {
-						parsed = { ...fixed, storyBeats: fixed.storyBeats || parsed.storyBeats };
+						parsed = {
+							...fixed,
+							storyBeats: fixed.storyBeats || parsed.storyBeats,
+							formerTenants: fixed.formerTenants || parsed.formerTenants
+						};
 					}
 				} catch {
 					// non-fatal
@@ -1082,6 +1099,7 @@ ${parsed.summary}`;
 				verdictTag: parsed.verdictTag,
 				summary: parsed.summary,
 				storyBeats: parsed.storyBeats,
+				formerTenants: parsed.formerTenants,
 				citations,
 				webGrounded,
 				liveReconciliation,
@@ -1121,6 +1139,7 @@ ${parsed.summary}`;
 				verdictTag: parsed.verdictTag,
 				summary: parsed.summary,
 				storyBeats: parsed.storyBeats,
+				formerTenants: parsed.formerTenants,
 				citations: [],
 				webGrounded: false,
 				liveReconciliation,

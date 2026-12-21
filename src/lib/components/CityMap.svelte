@@ -1,30 +1,10 @@
 <script lang="ts" module>
-	import type { LivePulseResponse, PulsePointProps } from '$lib/server/pulseIndex';
-
-	let livePulseCache: LivePulseResponse | null = null;
-	let livePulsePromise: Promise<LivePulseResponse | null> | null = null;
+	import type { PulsePointProps } from '$lib/server/pulseIndex';
 
 	const EMPTY_PULSE_POINTS: GeoJSON.FeatureCollection<GeoJSON.Point, PulsePointProps> = {
 		type: 'FeatureCollection',
 		features: []
 	};
-
-	function loadLivePulse(): Promise<LivePulseResponse | null> {
-		if (livePulseCache) return Promise.resolve(livePulseCache);
-		if (!livePulsePromise) {
-			livePulsePromise = fetch('/api/live-pulse')
-				.then((r) => (r.ok ? (r.json() as Promise<LivePulseResponse>) : null))
-				.then((data) => {
-					if (data) livePulseCache = data;
-					return data;
-				})
-				.catch(() => null)
-				.finally(() => {
-					livePulsePromise = null;
-				});
-		}
-		return livePulsePromise;
-	}
 </script>
 
 <script lang="ts">
@@ -34,8 +14,15 @@
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type { ClusterProps, ClustersFile, ComptrollerSummary } from '$lib/types';
 	import { pct, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
+	import {
+		computeCurrentCityState,
+		selectStarterClusters,
+		type CurrentCityState
+	} from '$lib/currentCityState';
+	import { getLivePeriodLabels } from '$lib/currentVacancy';
+	import { liveSignals } from '$lib/liveSignals.svelte';
 	import Sparkline from '$lib/components/Sparkline.svelte';
-	import { warmBuilding, warmClusterShard } from '$lib/clientCache';
+	import { getClusterShard, warmBuilding, warmClusterShard } from '$lib/clientCache';
 	import {
 		BASEMAP_STYLE,
 		VACANCY_COLOR_EXPR,
@@ -53,60 +40,45 @@
 	}
 
 	let { clustersData, comptroller = null }: Props = $props();
-	const dofYear = $derived(
-		clustersData.meta.latestDofYear ??
-			clustersData.meta.dofHistory?.[clustersData.meta.dofHistory.length - 1]?.year ??
-			2025
-	);
+	const livePulse = $derived(liveSignals.livePulse);
+	const cityState = $derived(computeCurrentCityState(clustersData, livePulse));
+	const dofYear = $derived(cityState.dofYear);
+	const liveLabels = $derived(getLivePeriodLabels(dofYear));
 
 	let mapContainer: HTMLDivElement;
 	let map: maplibregl.Map | null = null;
+	let mapLoaded = $state(false);
 	let hovered = $state<ClusterProps | null>(null);
 	let hoveredPin = $state<PulsePointProps | null>(null);
-	let livePulse = $state<LivePulseResponse | null>(livePulseCache);
 	type TrendFilter = 'all' | 'improving' | 'worsening' | 'stuck';
 
 	const hoveredPulse = $derived(hovered && livePulse ? livePulse.byCluster[hovered.id] ?? null : null);
-	const hoveredCurrent = $derived.by(() => {
-		if (!hovered) return null;
-		const p = hoveredPulse;
-		const vacant = p
-			? Math.max(0, Math.min(hovered.total_storefronts, hovered.vacant_storefronts - p.reopened + p.closed))
-			: hovered.vacant_storefronts;
-		const rate = hovered.total_storefronts > 0 ? vacant / hovered.total_storefronts : hovered.vacancy_rate;
-		return {
-			vacant,
-			rate,
-			adjusted: vacant !== hovered.vacant_storefronts
-		};
-	});
+	const hoveredState = $derived(hovered ? cityState.byCluster[hovered.id] ?? null : null);
+	const hoveredCurrent = $derived(
+		hoveredState
+			? {
+					vacant: hoveredState.currentVacant,
+					rate: hoveredState.currentRate,
+					effectiveYoy: hoveredState.effectiveYoy,
+					adjusted: hoveredState.adjusted
+				}
+			: null
+	);
 
-	function buildEnrichedClustersGeo(pulse: LivePulseResponse | null) {
-		if (!pulse) return clustersData.clusters;
+	function buildEnrichedClustersGeo(state: CurrentCityState) {
 		return {
 			...clustersData.clusters,
 			features: clustersData.clusters.features.map((f) => {
-				const p = pulse.byCluster[f.properties.id];
-				const adjVacant = p
-					? Math.max(
-							0,
-							Math.min(
-								f.properties.total_storefronts,
-								f.properties.vacant_storefronts - p.reopened + p.closed
-							)
-						)
-					: f.properties.vacant_storefronts;
-				const adjRate =
-					f.properties.total_storefronts > 0
-						? adjVacant / f.properties.total_storefronts
-						: f.properties.vacancy_rate;
+				const st = state.byCluster[f.properties.id];
+				if (!st) return f;
 				return {
 					...f,
 					properties: {
 						...f.properties,
-						vacant_storefronts: adjVacant,
-						vacancy_rate: adjRate,
-						pulse_count: p?.total ?? 0
+						vacant_storefronts: st.currentVacant,
+						vacancy_rate: st.currentRate,
+						yoy_change: st.effectiveYoy,
+						pulse_count: st.totalActivity
 					}
 				};
 			})
@@ -117,6 +89,82 @@
 	let showLivePins = $state<boolean>(false);
 	let trendFilter = $state<TrendFilter>('all');
 	let activeBorough = $state<string>('NYC');
+	let walkingLocate = $state(false);
+	let walkLocateMsg = $state('');
+
+	function distToSegmentLine(lng: number, lat: number, line: [number, number][]): number {
+		let best = Infinity;
+		for (let i = 0; i < line.length - 1; i++) {
+			const [x1, y1] = line[i];
+			const [x2, y2] = line[i + 1];
+			const dx = x2 - x1;
+			const dy = y2 - y1;
+			const lenSq = dx * dx + dy * dy;
+			let t = 0;
+			if (lenSq > 0) t = Math.max(0, Math.min(1, ((lng - x1) * dx + (lat - y1) * dy) / lenSq));
+			const d = Math.hypot(lng - (x1 + t * dx), lat - (y1 + t * dy));
+			if (d < best) best = d;
+		}
+		return best;
+	}
+
+	async function walkMyBlock() {
+		if (walkingLocate) return;
+		if (typeof navigator === 'undefined' || !navigator.geolocation) {
+			walkLocateMsg = 'Location unavailable';
+			return;
+		}
+		walkingLocate = true;
+		walkLocateMsg = '';
+		navigator.geolocation.getCurrentPosition(
+			async (pos) => {
+				try {
+					const lng = pos.coords.longitude;
+					const lat = pos.coords.latitude;
+					let bestCluster: ClusterProps | null = null;
+					let bestDist = Infinity;
+					for (const f of clustersData.clusters.features) {
+						const [cx, cy] = f.properties.center;
+						const d = Math.hypot(cx - lng, cy - lat);
+						if (d < bestDist) {
+							bestDist = d;
+							bestCluster = f.properties;
+						}
+					}
+					if (!bestCluster || bestDist > 0.03) {
+						walkLocateMsg = 'Outside tracked NYC corridors';
+						return;
+					}
+					const shard = await getClusterShard(bestCluster.id);
+					if (shard?.segments?.length) {
+						let bestSeg = shard.segments[0];
+						let segDist = Infinity;
+						for (const s of shard.segments) {
+							const d = distToSegmentLine(lng, lat, s.line);
+							if (d < segDist) {
+								segDist = d;
+								bestSeg = s;
+							}
+						}
+						if (bestSeg && segDist < 0.004) {
+							await goto(`/cluster/${bestCluster.id}/block/${bestSeg.id}`);
+							return;
+						}
+					}
+					await goto(`/cluster/${bestCluster.id}`);
+				} catch {
+					walkLocateMsg = 'Could not locate block';
+				} finally {
+					walkingLocate = false;
+				}
+			},
+			() => {
+				walkLocateMsg = 'Location permission denied';
+				walkingLocate = false;
+			},
+			{ enableHighAccuracy: true, timeout: 8000 }
+		);
+	}
 	let edgeMarkers: maplibregl.Marker[] = [];
 	let previewTimer: ReturnType<typeof setTimeout> | null = null;
 	let previewingChipId = $state<string | null>(null);
@@ -161,19 +209,7 @@
 		}
 	}
 
-	const trendBreakdown = $derived.by(() => {
-		let improving = 0;
-		let worsening = 0;
-		let stuck = 0;
-		for (const f of clustersData.clusters.features) {
-			const c = f.properties;
-			const yoy = c.yoy_change ?? 0;
-			if (yoy <= -0.015) improving++;
-			else if (yoy >= 0.015) worsening++;
-			else if (c.vacancy_rate >= 0.16) stuck++;
-		}
-		return { improving, worsening, stuck };
-	});
+	const trendBreakdown = $derived(cityState.trendBreakdown);
 
 	function registerChronicHatch(m: maplibregl.Map) {
 		if (m.hasImage('chronic-hatch')) return;
@@ -214,65 +250,29 @@
 		map.flyTo({ center: target.center, zoom: target.zoom, duration: 700, essential: true });
 	}
 
-	const starterClusters = $derived.by(() => {
-		const big = clustersData.clusters.features
-			.map((f) => f.properties)
-			.filter((c) => c.total_storefronts >= 65);
-		const hardest = [...big].sort((a, b) => b.vacancy_rate - a.vacancy_rate)[0];
-		const rebound = [...big]
-			.filter((c) => typeof c.yoy_change === 'number' && c.yoy_change < -0.02 && c.id !== hardest?.id)
-			.sort((a, b) => (a.yoy_change ?? 0) - (b.yoy_change ?? 0))[0];
-		const worsening = [...big]
-			.filter(
-				(c) =>
-					typeof c.yoy_change === 'number' &&
-					c.yoy_change > 0.02 &&
-					c.id !== hardest?.id &&
-					c.id !== rebound?.id
-			)
-			.sort((a, b) => (b.yoy_change ?? 0) - (a.yoy_change ?? 0))[0];
+	const starterClusters = $derived(selectStarterClusters(cityState, pct, deltaPts));
 
-		const items: Array<{ label: string; stat: string; tone: 'hot' | 'better' | 'worse'; c: ClusterProps }> = [];
-		if (hardest) {
-			items.push({
-				label: 'Most empty',
-				stat: pct(hardest.vacancy_rate, 0),
-				tone: 'hot',
-				c: hardest
-			});
+	const trackedSpark = $derived.by(() => {
+		const hist = (clustersData.meta.dofHistory ?? []).map((h) => ({
+			label: `'${String(h.year).slice(-2)}`,
+			value: h.rate
+		}));
+		if (cityState.adjusted) {
+			hist.push({ label: 'Now', value: cityState.currentRate });
 		}
-		if (rebound) {
-			items.push({
-				label: 'Rebound',
-				stat: deltaPts(rebound.yoy_change, 1),
-				tone: 'better',
-				c: rebound
-			});
-		}
-		if (worsening) {
-			items.push({
-				label: 'Fastest rising',
-				stat: deltaPts(worsening.yoy_change, 1),
-				tone: 'worse',
-				c: worsening
-			});
-		}
-		return items;
+		return hist;
 	});
 
-	const quarterSpark = $derived(
-		(comptroller?.quarters || []).map((q) => ({
-			label: q.quarter.replace(/^20/, "'"),
-			value: q.vacancyRate
-		}))
-	);
-
-	const hoveredSpark = $derived(
-		(hovered?.history || []).map((h) => ({
+	const hoveredSpark = $derived.by(() => {
+		const hist = (hovered?.history || []).map((h) => ({
 			label: String(h.year).slice(-2),
 			value: h.rate
-		}))
-	);
+		}));
+		if (hoveredCurrent?.adjusted) {
+			hist.push({ label: 'Now', value: hoveredCurrent.rate });
+		}
+		return hist;
+	});
 
 	function findCluster(id: string): ClusterProps | null {
 		return clustersData.clusters.features.find((f) => f.properties.id === id)?.properties ?? null;
@@ -550,9 +550,19 @@
 		}
 	}
 
+	// Reactively push live cityState + pulse pins into MapLibre whenever liveSignals refreshes
+	$effect(() => {
+		if (!mapLoaded || !map) return;
+		const st = cityState;
+		const pulse = livePulse;
+		const clusterSrc = map.getSource('clusters') as maplibregl.GeoJSONSource | undefined;
+		if (clusterSrc) clusterSrc.setData(buildEnrichedClustersGeo(st));
+		const ptsSrc = map.getSource('pulse-points') as maplibregl.GeoJSONSource | undefined;
+		if (ptsSrc) ptsSrc.setData(pulse?.points ?? EMPTY_PULSE_POINTS);
+	});
+
 	onMount(() => {
-		// Kick off live post-DOF pulse fetch in parallel with basemap load
-		const livePulseReq = loadLivePulse();
+		void liveSignals.ensurePulse();
 
 		map = new maplibregl.Map({
 			container: mapContainer,
@@ -580,7 +590,7 @@
 
 			map.addSource('clusters', {
 				type: 'geojson',
-				data: buildEnrichedClustersGeo(livePulse),
+				data: buildEnrichedClustersGeo(cityState),
 				promoteId: 'id'
 			});
 
@@ -588,16 +598,7 @@
 				type: 'geojson',
 				data: livePulse?.points ?? EMPTY_PULSE_POINTS
 			});
-
-			livePulseReq.then((pulse) => {
-				if (!pulse) return;
-				livePulse = pulse;
-				if (!map) return;
-				const clusterSrc = map.getSource('clusters') as maplibregl.GeoJSONSource | undefined;
-				if (clusterSrc) clusterSrc.setData(buildEnrichedClustersGeo(pulse));
-				const ptsSrc = map.getSource('pulse-points') as maplibregl.GeoJSONSource | undefined;
-				if (ptsSrc) ptsSrc.setData(pulse.points);
-			});
+			mapLoaded = true;
 
 			map.addLayer(
 				{
@@ -849,10 +850,10 @@
 					<div class="ro-rate {rateTone(hoveredCurrent.rate)}">
 						{pct(hoveredCurrent.rate, 1)}
 					</div>
-					{#if hovered.yoy_change !== null && hovered.yoy_change !== undefined}
-						{@const isStuck = hoveredCurrent.rate >= 0.16 && Math.abs(hovered.yoy_change) < 0.015}
-						<span class="ro-delta {isStuck ? 'stuck' : deltaTone(hovered.yoy_change, 0.01)}">
-							{isStuck ? 'Stuck high' : `${deltaPts(hovered.yoy_change, 1)} YoY`}
+					{#if hoveredCurrent.effectiveYoy !== null && hoveredCurrent.effectiveYoy !== undefined}
+						{@const isStuck = hoveredCurrent.rate >= 0.16 && Math.abs(hoveredCurrent.effectiveYoy) < 0.015}
+						<span class="ro-delta {isStuck ? 'stuck' : deltaTone(hoveredCurrent.effectiveYoy, 0.01)}">
+							{isStuck ? 'Stuck high' : `${deltaPts(hoveredCurrent.effectiveYoy, 1)} YoY`}
 						</span>
 					{/if}
 				</div>
@@ -935,114 +936,144 @@
 		</div>
 	{:else}
 		<div class="readout idle surface-float">
-			{#if comptroller}
-				{@const hl = comptroller.headline}
-				<div class="pulse-top">
-					<div>
-						<span class="ro-borough">NYC COMPTROLLER · {hl.quarter}</span>
-						<div class="pulse-headline">
-							<strong class="pulse-rate">{pct(hl.vacancyRate, 2)}</strong>
-							<span class="pulse-delta {deltaTone(hl.rateChange, 0.0002)}">
-								{deltaPts(hl.rateChange, 2)} vs Q2
-							</span>
-						</div>
-					</div>
-					{#if quarterSpark.length >= 2}
-						<Sparkline
-							points={quarterSpark}
-							width={108}
-							height={28}
-							tone={deltaTone(hl.rateChange, 0.0002)}
-							showEndpoints
-						/>
-					{/if}
-				</div>
-
-				<div class="pulse-flow">
-					<span><b>{numFmt(hl.openings)}</b> opened</span>
-					<span class="ro-sep">·</span>
-					<span><b>{numFmt(hl.closings)}</b> closed</span>
-					<span class="ro-sep">·</span>
-					<span class="flow-net {hl.netChange !== null && hl.netChange < 0 ? 'worse' : 'better'}">
-						<b>{signedNum(hl.netChange)}</b> net
+			<div class="pulse-top">
+				<div>
+					<span class="ro-borough">
+						NYC TRACKED · {cityState.adjusted ? `DOF ${dofYear} + ${liveLabels.shortRange} LIVE` : `DOF ${dofYear}`}
 					</span>
-				</div>
-
-				{#if starterClusters.length > 0}
-					<div class="starter-row" aria-label="Notable clusters to explore">
-						{#each starterClusters as item (item.c.id)}
-							<a
-								href="/cluster/{item.c.id}"
-								class="starter-chip tone-{item.tone}"
-								class:previewing={previewingChipId === item.c.id}
-								title="{item.c.name} ({pct(item.c.vacancy_rate, 1)} empty · {deltaPts(item.c.yoy_change, 1)} YoY)"
-								onmouseenter={() => previewStarterCluster(item.c)}
-								onmouseleave={clearStarterPreview}
-								onfocus={() => previewStarterCluster(item.c)}
-								onblur={clearStarterPreview}
-							>
-								<span class="sc-tag">{item.label}</span>
-								<strong>{shortClusterLabel(item.c.name)}</strong>
-								<span class="sc-stat">{item.stat}</span>
-							</a>
-						{/each}
+					<div class="pulse-headline">
+						<strong class="pulse-rate">{pct(cityState.currentRate, 1)}</strong>
+						{#if cityState.adjusted}
+							<span class="pulse-delta {deltaTone(cityState.rateDelta, 0.0004)}">
+								{deltaPts(cityState.rateDelta, 2)} since '{String(dofYear).slice(-2)}
+							</span>
+						{:else}
+							<span class="pulse-sub-stat">
+								{numFmt(cityState.currentVacant)} of {numFmt(cityState.totalStorefronts)} empty
+							</span>
+						{/if}
 					</div>
+				</div>
+				{#if trackedSpark.length >= 2}
+					<Sparkline
+						points={trackedSpark}
+						width={104}
+						height={28}
+						tone={deltaTone(cityState.adjusted ? cityState.rateDelta : -0.01, 0.0004)}
+						showEndpoints
+					/>
 				{/if}
+			</div>
 
-				<div class="pulse-foot">
-					{#if colorMode === 'trend'}
-						<div class="pulse-hint trend-counts" role="group" aria-label="Spotlight clusters by trend">
-							<button
-								type="button"
-								class="tc-btn tc-better"
-								class:active={trendFilter === 'improving'}
-								onclick={() => toggleTrendFilter('improving')}
-								title="Spotlight the {trendBreakdown.improving} improving clusters"
-							>
-								{trendBreakdown.improving} improving
-							</button>
-							<span class="ro-sep">·</span>
-							<button
-								type="button"
-								class="tc-btn tc-worse"
-								class:active={trendFilter === 'worsening'}
-								onclick={() => toggleTrendFilter('worsening')}
-								title="Spotlight the {trendBreakdown.worsening} worsening clusters"
-							>
-								{trendBreakdown.worsening} worsening
-							</button>
-							<span class="ro-sep">·</span>
-							<button
-								type="button"
-								class="tc-btn tc-stuck"
-								class:active={trendFilter === 'stuck'}
-								onclick={() => toggleTrendFilter('stuck')}
-								title="Spotlight the {trendBreakdown.stuck} chronically stuck clusters (≥16% empty)"
-							>
-								{trendBreakdown.stuck} stuck
-							</button>
-						</div>
-					{:else}
-						<span class="pulse-hint">
-							{numFmt(clustersData.meta.clusterCount)} clusters · {numFmt(clustersData.meta.segmentCount)} blocks
+			{#if cityState.totalActiveSites > 0}
+				<div class="pulse-flow">
+					<span class="pf-counts">
+						<b class="pf-open">{numFmt(cityState.reopened)}</b> reopened
+						<span class="ro-sep">·</span>
+						<b class="pf-closed">{numFmt(cityState.closed)}</b> closed
+						<span class="ro-sep">·</span>
+						<span class="flow-net {cityState.netOpenings < 0 ? 'worse' : 'better'}">
+							<b>{signedNum(cityState.netOpenings)}</b> net {liveLabels.shortRange}
 						</span>
-					{/if}
-					<a href="/trends" class="pulse-link">Trends →</a>
+					</span>
+					<a href="/pulse" class="pulse-link">Pulse →</a>
 				</div>
 			{:else}
-				<div class="ro-title">
-					<span class="ro-borough">NYC DOF {dofYear} · {clustersData.meta.clusterCount} CLUSTERS</span>
-					<strong>Commercial Storefront Vacancy</strong>
-				</div>
-				<div class="ro-meta">
-					Hover any cluster to inspect its street boundaries. Click to explore its streets and blocks.
+				<div class="pulse-flow">
+					<span class="pf-counts">
+						{numFmt(cityState.currentVacant)} vacant of {numFmt(cityState.totalStorefronts)} tracked storefronts
+					</span>
+					<a href="/pulse" class="pulse-link">Pulse →</a>
 				</div>
 			{/if}
+
+			{#if comptroller}
+				{@const hl = comptroller.headline}
+				<a href="/trends" class="benchmark-row" title="Official NYC Comptroller quarterly census covering all ~{numFmt(hl.totalStorefronts)} storefronts including small RPIE-exempt buildings">
+					<span class="bm-label">
+						Comptroller {hl.quarter} census: <b>{pct(hl.vacancyRate, 1)}</b>
+						<em class={deltaTone(hl.rateChange, 0.0002)}>({deltaPts(hl.rateChange, 2)})</em>
+					</span>
+					<span class="bm-go">Trends →</span>
+				</a>
+			{/if}
+
+			{#if starterClusters.length > 0}
+				<div class="starter-row" aria-label="Notable clusters to explore">
+					{#each starterClusters as item (item.cluster.id)}
+						<a
+							href="/cluster/{item.cluster.id}"
+							class="starter-chip tone-{item.tone}"
+							class:previewing={previewingChipId === item.cluster.id}
+							title="{item.cluster.name} ({pct(item.state.currentRate, 1)} empty · {deltaPts(item.state.effectiveYoy, 1)} YoY)"
+							onmouseenter={() => previewStarterCluster(item.cluster)}
+							onmouseleave={clearStarterPreview}
+							onfocus={() => previewStarterCluster(item.cluster)}
+							onblur={clearStarterPreview}
+						>
+							<span class="sc-tag">{item.label}</span>
+							<strong>{shortClusterLabel(item.cluster.name)}</strong>
+							<span class="sc-stat">{item.stat}</span>
+						</a>
+					{/each}
+				</div>
+			{/if}
+
+			<div class="pulse-foot">
+				{#if colorMode === 'trend'}
+					<div class="pulse-hint trend-counts" role="group" aria-label="Spotlight clusters by trend">
+						<button
+							type="button"
+							class="tc-btn tc-better"
+							class:active={trendFilter === 'improving'}
+							onclick={() => toggleTrendFilter('improving')}
+							title="Spotlight the {trendBreakdown.improving} improving clusters"
+						>
+							{trendBreakdown.improving} improving
+						</button>
+						<span class="ro-sep">·</span>
+						<button
+							type="button"
+							class="tc-btn tc-worse"
+							class:active={trendFilter === 'worsening'}
+							onclick={() => toggleTrendFilter('worsening')}
+							title="Spotlight the {trendBreakdown.worsening} worsening clusters"
+						>
+							{trendBreakdown.worsening} worsening
+						</button>
+						<span class="ro-sep">·</span>
+						<button
+							type="button"
+							class="tc-btn tc-stuck"
+							class:active={trendFilter === 'stuck'}
+							onclick={() => toggleTrendFilter('stuck')}
+							title="Spotlight the {trendBreakdown.stuck} chronically stuck clusters (≥16% empty)"
+						>
+							{trendBreakdown.stuck} stuck
+						</button>
+					</div>
+				{:else}
+					<span class="pulse-hint">
+						{numFmt(clustersData.meta.clusterCount)} clusters · {numFmt(clustersData.meta.segmentCount)} blocks
+					</span>
+				{/if}
+				<span class="pulse-sub-meta">{numFmt(cityState.currentVacant)} empty</span>
+			</div>
 		</div>
 	{/if}
 
-	<!-- Top-right navigation: quick borough fly-to pills (paired under Search / GPS) -->
+	<!-- Top-right navigation: Walk My Block GPS + quick borough fly-to pills -->
 	<div class="boro-bar">
+		<button
+			type="button"
+			class="walk-block-btn surface-float"
+			disabled={walkingLocate}
+			onclick={walkMyBlock}
+			title={walkLocateMsg || 'Use GPS to jump straight onto the NYC block you are standing on'}
+		>
+			<span class="wb-ico" class:spinning={walkingLocate} aria-hidden="true">◎</span>
+			<span>{walkingLocate ? 'Locating…' : 'Walk My Block'}</span>
+		</button>
 		<div class="mode-toggle boro-toggle surface-float" role="group" aria-label="Jump to borough">
 			{#each BOROUGH_VIEWS as b}
 				<button
@@ -1055,6 +1086,9 @@
 				</button>
 			{/each}
 		</div>
+		{#if walkLocateMsg}
+			<span class="walk-msg surface-float">{walkLocateMsg}</span>
+		{/if}
 	</div>
 
 	<!-- Bottom-left lens + 2026 live pins overlay + legend -->
@@ -1085,7 +1119,7 @@
 			title="Overlay post-DOF {dofYear} confirmed reopenings, active buildouts, and demolitions on the map"
 		>
 			<span class="pm-dot" aria-hidden="true"></span>
-			<span>2026 Activity</span>
+			<span>{liveLabels.fullRange} Activity</span>
 			{#if livePulse}
 				<em class="pt-cnt">{numFmt(livePulse.totals.totalBuildings)}</em>
 			{/if}
@@ -1398,6 +1432,89 @@
 		color: inherit;
 	}
 
+	.pulse-sub-stat {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
+	}
+
+	.pulse-flow {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.pf-counts {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		min-width: 0;
+		flex-wrap: wrap;
+	}
+
+	.pf-open {
+		color: var(--green);
+	}
+
+	.pf-closed {
+		color: var(--red);
+	}
+
+	.benchmark-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 5px 8px;
+		border-radius: 5px;
+		background: var(--page);
+		border: 1px solid var(--rule);
+		text-decoration: none;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
+		transition: border-color 0.12s ease, color 0.12s ease;
+	}
+
+	.benchmark-row:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+	}
+
+	.bm-label b {
+		color: var(--ink);
+		font-weight: 700;
+	}
+
+	.bm-label em {
+		font-style: normal;
+		font-weight: 600;
+	}
+
+	.bm-label em.better {
+		color: var(--green);
+	}
+
+	.bm-label em.worse {
+		color: var(--red);
+	}
+
+	.bm-go {
+		flex: none;
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.pulse-sub-meta {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted-light);
+	}
+
 	.pulse-foot {
 		display: flex;
 		flex-wrap: wrap;
@@ -1532,6 +1649,11 @@
 		top: 16px;
 		right: 16px;
 		z-index: 3;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		justify-content: flex-end;
 	}
 
 	.boro-toggle button {
@@ -1539,8 +1661,12 @@
 	}
 
 	@media (max-width: 720px) {
-		.boro-bar {
+		.boro-toggle {
 			display: none;
+		}
+		.boro-bar {
+			top: 12px;
+			right: 12px;
 		}
 	}
 
@@ -1776,5 +1902,56 @@
 		font-size: 10px;
 		font-weight: 600;
 		color: #0e7c4f;
+	}
+
+	.walk-block-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 5px 10px;
+		border-radius: 7px;
+		border: 1px solid rgba(17, 17, 17, 0.14);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink);
+		cursor: pointer;
+		transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+	}
+
+	.walk-block-btn:hover:not(:disabled) {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #ffffff;
+	}
+
+	.walk-block-btn:disabled {
+		opacity: 0.7;
+		cursor: wait;
+	}
+
+	.wb-ico {
+		font-size: 12px;
+		line-height: 1;
+	}
+
+	.wb-ico.spinning {
+		display: inline-block;
+		animation: wb-spin 1.2s linear infinite;
+	}
+
+	@keyframes wb-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	.walk-msg {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		padding: 4px 8px;
+		border-radius: 6px;
+		color: #b42318;
+		border: 1px solid rgba(180, 35, 24, 0.22);
 	}
 </style>

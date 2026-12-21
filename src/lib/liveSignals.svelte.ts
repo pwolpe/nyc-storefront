@@ -1,25 +1,33 @@
 import { browser } from '$app/environment';
 import type { ClosingsIndexFile, LiveReconciliation, OpeningsIndexFile } from '$lib/types';
+import type { LivePulseResponse } from '$lib/server/pulseIndex';
 
 /**
- * Shared non-blocking client store for post-DOF openings/closings filings and live
- * verified reconciliations (reopened / demolished / redevelopment / closed).
+ * Shared non-blocking client store for post-DOF openings/closings filings, live
+ * verified reconciliations (reopened / demolished / redevelopment / closed), and
+ * the citywide `/api/live-pulse` rollup.
  *
  * Loading these lazily off the root +layout.ts critical path keeps first paint fast
- * while keeping every page (City Map, Cluster, Block, Building) reactively in sync.
+ * while keeping every page (City Map, Cluster, Block, Building, Pulse, Trends)
+ * mathematically in sync.
  */
 class LiveSignalsStore {
 	openings = $state<OpeningsIndexFile | null>(null);
 	closings = $state<ClosingsIndexFile | null>(null);
 	liveReconciliations = $state<Record<string, LiveReconciliation>>({});
+	canModerate = $state(false);
+	livePulse = $state<LivePulseResponse | null>(null);
 	loadedOpenings = $state(false);
 	loadedClosings = $state(false);
 	loadedLive = $state(false);
+	loadedPulse = $state(false);
 
 	private openingsPromise: Promise<void> | null = null;
 	private closingsPromise: Promise<void> | null = null;
 	private livePromise: Promise<void> | null = null;
+	private pulsePromise: Promise<void> | null = null;
 	private liveFetchedAt = 0;
+	private pulseFetchedAt = 0;
 
 	ensureOpenings(fetchFn: typeof fetch = fetch): Promise<void> {
 		if (!browser) return Promise.resolve();
@@ -56,7 +64,12 @@ class LiveSignalsStore {
 			priority: 'low' as RequestPriority
 		})
 			.then((r) =>
-				r.ok ? (r.json() as Promise<{ byBbl?: Record<string, LiveReconciliation> }>) : null
+				r.ok
+					? (r.json() as Promise<{
+							byBbl?: Record<string, LiveReconciliation>;
+							canModerate?: boolean;
+						}>)
+					: null
 			)
 			.then((parsed) => {
 				if (parsed?.byBbl) {
@@ -65,6 +78,9 @@ class LiveSignalsStore {
 						...parsed.byBbl,
 						...this.liveReconciliations
 					};
+				}
+				if (typeof parsed?.canModerate === 'boolean') {
+					this.canModerate = parsed.canModerate;
 				}
 				this.loadedLive = true;
 				this.liveFetchedAt = Date.now();
@@ -102,11 +118,39 @@ class LiveSignalsStore {
 		return this.closingsPromise;
 	}
 
+	ensurePulse(fetchFn: typeof fetch = fetch, force = false): Promise<void> {
+		if (!browser) return Promise.resolve();
+		const FRESH_MS = 1000 * 60 * 3;
+		if (!force && this.loadedPulse && Date.now() - this.pulseFetchedAt < FRESH_MS) {
+			return Promise.resolve();
+		}
+		if (this.pulsePromise && !force) return this.pulsePromise;
+
+		this.pulsePromise = fetchFn('/api/live-pulse', {
+			priority: 'low' as RequestPriority
+		})
+			.then((r) => (r.ok ? (r.json() as Promise<LivePulseResponse>) : null))
+			.then((data) => {
+				if (data) this.livePulse = data;
+				this.loadedPulse = true;
+				this.pulseFetchedAt = Date.now();
+			})
+			.catch(() => {
+				this.loadedPulse = true;
+			})
+			.finally(() => {
+				this.pulsePromise = null;
+			});
+
+		return this.pulsePromise;
+	}
+
 	ensureAll(fetchFn: typeof fetch = fetch): void {
 		if (!browser) return;
 		void this.ensureOpenings(fetchFn);
 		void this.ensureClosings(fetchFn);
 		void this.ensureLiveReconciliations(fetchFn);
+		void this.ensurePulse(fetchFn);
 	}
 
 	record(rec: LiveReconciliation | null | undefined): void {
@@ -117,6 +161,8 @@ class LiveSignalsStore {
 			...this.liveReconciliations,
 			[clean]: { ...rec, bbl: clean }
 		};
+		// Refresh citywide pulse rollup so Map, Pulse, Trends & Cluster comparisons stay in sync
+		void this.ensurePulse(fetch, true);
 	}
 
 	remove(bbl: string | null | undefined): void {
@@ -126,6 +172,7 @@ class LiveSignalsStore {
 		const next = { ...this.liveReconciliations };
 		delete next[clean];
 		this.liveReconciliations = next;
+		void this.ensurePulse(fetch, true);
 	}
 }
 

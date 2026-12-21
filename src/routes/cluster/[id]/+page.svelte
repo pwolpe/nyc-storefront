@@ -1,33 +1,46 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
+	import { page } from '$app/state';
 	import type { PageData } from './$types';
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
+	import { computeCurrentCityState } from '$lib/currentCityState';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import {
 		adjustSegmentForCurrentTruth,
+		getLivePeriodLabels,
 		isConfirmedOperatingOpening,
 		type AdjustedSegmentResult
 	} from '$lib/currentVacancy';
 	import TopBar from '$lib/components/TopBar.svelte';
-	import ClusterGridSvg from '$lib/components/ClusterGridSvg.svelte';
+	import ClusterGridSvg, { type MapOverlayMode } from '$lib/components/ClusterGridSvg.svelte';
 	import ClusterCohesion from '$lib/components/ClusterCohesion.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
+	import LinkedProse from '$lib/components/LinkedProse.svelte';
+	import { expandStreetVariants, type ProseLinkTarget } from '$lib/proseLinks';
 
 	let { data }: { data: PageData } = $props();
 
 	let highlightedStreetSlug = $state<string | null>(null);
 	let highlightedSegId = $state<string | null>(null);
 	let highlightedNeighborId = $state<string | null>(null);
-	let hoveringSafety = $state(false);
-	let sidebarTab = $state<'blocks' | 'analytics'>('blocks');
+	let mapOverlay = $state<MapOverlayMode>('none');
+	let sidebarTab = $state<'blocks' | 'context' | 'trends'>('blocks');
 	let blockListTab = $state<'hot' | 'worsening' | 'improving' | 'filings'>('hot');
 	let blockWatchlist: HTMLElement | undefined = $state();
 	let activityTab: HTMLButtonElement | undefined = $state();
 
 	$effect(() => {
 		void cluster.id;
-		sidebarTab = 'blocks';
+		const ov = page.url.searchParams.get('overlay');
+		if (ov === 'safety' || ov === 'activity') {
+			mapOverlay = ov;
+			sidebarTab = 'blocks';
+			if (ov === 'activity') blockListTab = 'filings';
+		} else {
+			mapOverlay = 'none';
+			sidebarTab = 'blocks';
+		}
 	});
 
 	async function showLiveActivity() {
@@ -41,6 +54,15 @@
 			block: 'start'
 		});
 	}
+
+	async function showContextTab() {
+		sidebarTab = 'context';
+		await tick();
+		blockWatchlist?.scrollIntoView({
+			behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+			block: 'start'
+		});
+	}
 	let aiTakeaway = $state('');
 	let aiTakeawayCites = $state<Array<{ title: string; url: string }>>([]);
 	let aiTakeawayId = $state('');
@@ -49,7 +71,15 @@
 	const cluster = $derived(data.shard.cluster);
 	const corridorCtx = $derived(data.corridorContext?.byCluster?.[cluster.id] ?? null);
 	const mtaWindowLabel = $derived(data.corridorContext?.mtaWindowLabel ?? '');
-	const cityRate = $derived(data.clustersData.meta.citywideRate);
+	const cityState = $derived(computeCurrentCityState(data.clustersData, liveSignals.livePulse));
+	const cityRate = $derived(cityState.currentRate);
+	const liveClusterRateById = $derived.by(() => {
+		const map: Record<string, number> = {};
+		for (const [cid, st] of Object.entries(cityState.byCluster)) {
+			map[cid] = st.currentRate;
+		}
+		return map;
+	});
 
 	function formatRiders(n: number): string {
 		if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -73,6 +103,7 @@
 			data.clustersData.meta.dofHistory?.[data.clustersData.meta.dofHistory.length - 1]?.year ??
 			2025
 	);
+	const liveLabels = $derived(getLivePeriodLabels(dofYear));
 
 	// Find specific anchor buildings driving this cluster's vacancy (so AI explains *what* went dark or came online!)
 	const topVacantBuildings = $derived.by(() => {
@@ -115,18 +146,33 @@
 		return () => clearTimeout(t);
 	});
 
+	const liveSignalsReady = $derived(
+		liveSignals.loadedOpenings && liveSignals.loadedClosings && liveSignals.loadedLive
+	);
+
 	$effect(() => {
 		const cid = cluster.id;
-		const hit = clusterBriefClientCache.get(cid);
+		if (!liveSignalsReady) {
+			if (untrack(() => aiTakeawayId !== cid)) {
+				aiTakeaway = '';
+				aiTakeawayCites = [];
+				aiTakeawayLoading = true;
+			}
+			return;
+		}
+		const liveReopened = clusterLiveSummary.reopened;
+		const liveClosed = clusterLiveSummary.closed;
+		const briefCacheKey = `${cid}:${liveReopened}:${liveClosed}`;
+		const hit = clusterBriefClientCache.get(briefCacheKey);
 		if (hit) {
 			aiTakeaway = hit.summary;
 			aiTakeawayCites = hit.citations;
-			aiTakeawayId = cid;
+			aiTakeawayId = briefCacheKey;
 			aiTakeawayLoading = false;
 			return;
 		}
 		const controller = new AbortController();
-		if (untrack(() => aiTakeawayId !== cid)) {
+		if (untrack(() => aiTakeawayId !== briefCacheKey)) {
 			aiTakeaway = '';
 			aiTakeawayCites = [];
 		}
@@ -136,9 +182,10 @@
 			id: cid,
 			name: cluster.name,
 			borough: cluster.borough,
-			rate: Math.round(cluster.vacancy_rate * 1000) / 10,
+			rate: Math.round(currentClusterRate * 1000) / 10,
 			cityRate: Math.round(cityRate * 1000) / 10,
-			vacant: cluster.vacant_storefronts,
+			vacant: currentClusterVacant,
+			dofVacant: cluster.vacant_storefronts,
 			total: cluster.total_storefronts,
 			yoyChange:
 				cluster.yoy_change !== null && cluster.yoy_change !== undefined
@@ -189,6 +236,16 @@
 							priorSipCount: corridorCtx.visionZero.priorSipCount,
 							latestSipYear: corridorCtx.visionZero.latestSipYear
 						}
+					: null,
+			live2026:
+				clusterLiveSummary.total > 0
+					? {
+							reopened: clusterLiveSummary.reopened,
+							closed: clusterLiveSummary.closed,
+							evicted: clusterLiveSummary.evicted,
+							filings: clusterLiveSummary.filings,
+							reopenedNames: clusterLiveSummary.reopenedNames
+						}
 					: null
 		}));
 
@@ -210,8 +267,8 @@
 					if (!controller.signal.aborted && res?.summary) {
 						aiTakeaway = res.summary;
 						aiTakeawayCites = res.citations || [];
-						aiTakeawayId = cid;
-						clusterBriefClientCache.set(cid, {
+						aiTakeawayId = briefCacheKey;
+						clusterBriefClientCache.set(briefCacheKey, {
 							summary: res.summary,
 							citations: res.citations || []
 						});
@@ -419,6 +476,41 @@
 					: hardestHitBlocks
 	);
 
+	const safetyCorridorNames = $derived(
+		(corridorCtx?.visionZero?.corridors ?? []).map(shortStreet)
+	);
+	const safetySegCount = $derived(
+		Object.keys(corridorCtx?.visionZero?.segmentCorridor ?? {}).length
+	);
+	const hasVisionZero = $derived(
+		Boolean(
+			corridorCtx?.visionZero &&
+				(safetySegCount > 0 ||
+					corridorCtx.visionZero.storefrontPct >= 15 ||
+					corridorCtx.visionZero.onCorridorCount >= 10)
+		)
+	);
+	const contextFactorCount = $derived(
+		(corridorCtx?.subway ? 1 : 0) +
+			(corridorCtx?.bid ? 1 : 0) +
+			(hasVisionZero ? 1 : 0) +
+			(clusterLiveSummary.total > 0 ? 1 : 0)
+	);
+	const contextSummaryBits = $derived.by(() => {
+		const bits: string[] = [];
+		if (corridorCtx?.bid) bits.push(`${shortStreet(corridorCtx.bid.name)} BID`);
+		if (corridorCtx?.subway?.recoveryPct != null) {
+			bits.push(`Subway ${corridorCtx.subway.recoveryPct}% of '19`);
+		} else if (corridorCtx?.subway) {
+			bits.push(`${formatRiders(corridorCtx.subway.annualRiders)} subway riders/yr`);
+		}
+		if (hasVisionZero && corridorCtx?.visionZero) {
+			const n = corridorCtx.visionZero.corridors.length;
+			bits.push(`${n} DOT safety ${n === 1 ? 'corridor' : 'corridors'}`);
+		}
+		return bits;
+	});
+
 	function segColor(r: number): string {
 		if (r >= 0.25) return '#8f1422';
 		if (r >= 0.16) return '#d9381e';
@@ -426,6 +518,89 @@
 		if (r > 0) return '#ebb09c';
 		return '#c6c6bf';
 	}
+
+	const clusterProseTargets = $derived.by<ProseLinkTarget[]>(() => {
+		const targets: ProseLinkTarget[] = [];
+
+		// 1. Buildings inside this cluster (e.g., "581 2nd Ave", "184 Thompson St")
+		const bblBest = new Map<string, { address: string; segId: string; vacant: number; total: number }>();
+		for (const [segId, det] of Object.entries(data.shard.segmentDetails)) {
+			for (const sf of det.storefronts || []) {
+				const b = (sf.bbl || '').split('.')[0].trim();
+				const addr = (sf.address || '').trim();
+				if (!b || !/^[1-5]\d{9}$/.test(b) || !addr) continue;
+				const prev = bblBest.get(b);
+				if (!prev) {
+					bblBest.set(b, { address: addr, segId, vacant: sf.vacant ? 1 : 0, total: 1 });
+				} else {
+					prev.vacant += sf.vacant ? 1 : 0;
+					prev.total += 1;
+				}
+			}
+		}
+		for (const [b, info] of bblBest.entries()) {
+			targets.push({
+				key: `bldg:${b}`,
+				aliases: expandStreetVariants(info.address, false),
+				href: `/cluster/${cluster.id}/block/${info.segId}/building/${b}`,
+				title: `Inspect ${info.address} (${info.vacant}/${info.total} empty)`,
+				kind: 'building',
+				priority: 60 + Math.min(20, info.vacant * 2)
+			});
+		}
+
+		// 2. Streets / blocks in this cluster (e.g., "33rd Street", "W 14th Street", "6th Avenue")
+		const bestSegByStreet = new Map<string, { segId: string; streetName: string; between: string; vacant: number; rate: number }>();
+		const dirGroups = new Map<string, Set<string>>();
+		for (const s of data.shard.segments) {
+			const adj = adjustedBySegId.get(s.id);
+			const v = adj?.vacant ?? s.vacant;
+			const r = adj?.rate ?? s.rate;
+			const baseNoDir = s.streetName.replace(/^(?:West|East|North|South|W|E|N|S)\.?\s+/i, '').toLowerCase();
+			if (!dirGroups.has(baseNoDir)) dirGroups.set(baseNoDir, new Set());
+			dirGroups.get(baseNoDir)!.add(s.streetName.toLowerCase());
+
+			const cur = bestSegByStreet.get(s.streetSlug);
+			if (!cur || v > cur.vacant || (v === cur.vacant && r > cur.rate)) {
+				bestSegByStreet.set(s.streetSlug, {
+					segId: s.id,
+					streetName: s.streetName,
+					between: s.between,
+					vacant: v,
+					rate: r
+				});
+			}
+		}
+		for (const [slug, info] of bestSegByStreet.entries()) {
+			const baseNoDir = info.streetName.replace(/^(?:West|East|North|South|W|E|N|S)\.?\s+/i, '').toLowerCase();
+			const unambiguousDir = (dirGroups.get(baseNoDir)?.size ?? 0) <= 1;
+			targets.push({
+				key: `street:${slug}`,
+				aliases: expandStreetVariants(info.streetName, unambiguousDir),
+				href: `/cluster/${cluster.id}/block/${info.segId}`,
+				title: `Walk ${info.streetName} (${info.between}) · ${pct(info.rate, 0)} empty`,
+				kind: 'block',
+				priority: 35 + Math.min(10, info.vacant)
+			});
+		}
+
+		// 3. Neighboring clusters (e.g., "East Village", "SoHo")
+		for (const n of data.shard.borderClusters || []) {
+			const aliases = [n.name];
+			const shortName = n.name.split(':')[0]?.trim();
+			if (shortName && shortName.length >= 4 && shortName !== n.name) aliases.push(shortName);
+			targets.push({
+				key: `cluster:${n.id}`,
+				aliases,
+				href: `/cluster/${n.id}`,
+				title: `Open ${n.name} (${pct(n.vacancy_rate, 1)} vacancy)`,
+				kind: 'cluster',
+				priority: 25
+			});
+		}
+
+		return targets;
+	});
 </script>
 
 <svelte:head>
@@ -464,9 +639,13 @@
 				shard={data.shard}
 				clustersData={data.clustersData}
 				{adjustedBySegId}
+				{liveClusterRateById}
+				currentClusterRate={currentClusterRate}
 				safetyCorridorBySegId={corridorCtx?.visionZero?.segmentCorridor ?? {}}
 				safetyCornerBySegId={corridorCtx?.visionZero?.segmentCorner ?? {}}
-				highlightSafety={hoveringSafety}
+				{safetyCorridorNames}
+				overlayMode={mapOverlay}
+				onOverlayChange={(m) => (mapOverlay = m)}
 				{highlightedStreetSlug}
 				{highlightedSegId}
 				{highlightedNeighborId}
@@ -477,14 +656,16 @@
 		</section>
 
 		<aside class="info-pane">
-			<!-- 1. Compact Cluster Story Brief -->
+			<!-- 1. Focused Cluster Story Brief (pure vacancy first; corridor datasets live cleanly in Context tab) -->
 			<div class="cluster-head surface">
 				<div class="ch-top">
-					<span class="kicker">{cluster.borough} · Cluster · DOF {dofYear}</span>
+					<span class="kicker">
+						{cluster.borough} · {clusterHasLiveAdjustment ? `DOF ${dofYear} + ${liveLabels.shortRange} Live` : `DOF ${dofYear}`}
+					</span>
 					<div class="ch-actions">
 						<ShareButton
 							compact
-							summary="{cluster.name} ({cluster.borough}): {pct(cluster.vacancy_rate, 1)} storefront vacancy ({cluster.vacant_storefronts}/{cluster.total_storefronts} empty)"
+							summary="{cluster.name} ({cluster.borough}): {pct(currentClusterRate, 1)} storefront vacancy ({currentClusterVacant}/{cluster.total_storefronts} empty)"
 						/>
 					</div>
 				</div>
@@ -494,7 +675,7 @@
 					<div
 						class="stat-cell"
 						title={clusterHasLiveAdjustment
-							? `Current view incorporating ${clusterLiveSummary.reopened} reopened & ${clusterLiveSummary.closed} closed since DOF ${dofYear} (DOF ${dofYear} baseline: ${pct(cluster.vacancy_rate, 1)}, ${cluster.vacant_storefronts}/${cluster.total_storefronts} empty; citywide DOF avg: ${pct(cityRate, 1)})`
+							? `Current view combining DOF ${dofYear} baseline (${pct(cluster.vacancy_rate, 1)}, ${cluster.vacant_storefronts}/${cluster.total_storefronts}) with ${clusterLiveSummary.reopened} reopened & ${clusterLiveSummary.closed} closed in 2026 (citywide DOF avg: ${pct(cityRate, 1)})`
 							: `Deduplicated NYC DOF ${dofYear} storefront filings (citywide DOF avg: ${pct(cityRate, 1)})`}
 					>
 						<b class="big {rateTone(currentClusterRate)}">{pct(currentClusterRate, 1)}</b>
@@ -510,94 +691,52 @@
 					</div>
 				</div>
 
-				{#if corridorCtx?.bid || corridorCtx?.subway || (corridorCtx?.visionZero && (corridorCtx.visionZero.storefrontPct >= 15 || corridorCtx.visionZero.onCorridorCount >= 10)) || clusterLiveSummary.total > 0}
-					<div class="ctx-chips" aria-label="Corridor context and recent activity">
-						{#if corridorCtx?.bid}
-							{#if corridorCtx.bid.url}
-								<a
-									href={corridorCtx.bid.url}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="ctx-chip"
-									title="NYC Business Improvement District: {corridorCtx.bid.name} (founded {corridorCtx.bid.yearFounded ?? '—'}, covers {corridorCtx.bid.coveragePct}% of cluster storefronts)"
-								>
-									<em>BID</em>
-									<span>{shortStreet(corridorCtx.bid.name)} ↗</span>
-								</a>
+				{#if clusterLiveSummary.total > 0}
+					{@const liveMathParts = [
+						clusterLiveSummary.closed > 0 ? `+${clusterLiveSummary.closed} closed` : '',
+						clusterLiveSummary.reopened > 0 ? `−${clusterLiveSummary.reopened} reopened` : '',
+						clusterLiveSummary.redev > 0 ? `${clusterLiveSummary.redev} redev` : '',
+						clusterLiveSummary.filings > 0 && clusterLiveSummary.reopened === 0 && clusterLiveSummary.closed === 0
+							? `${clusterLiveSummary.filings} ${clusterLiveSummary.filings === 1 ? 'filing' : 'filings'}`
+							: ''
+					].filter(Boolean)}
+					<button
+						type="button"
+						class="live-math-row"
+						class:is-worse={clusterLiveSummary.closed > clusterLiveSummary.reopened}
+						onclick={showLiveActivity}
+						aria-controls="block-watchlist"
+						title="See the blocks with post-{dofYear} reopenings, closings, evictions, or filings"
+					>
+						<i class="lm-dot" aria-hidden="true"></i>
+						<span class="lm-text">
+							{#if clusterHasLiveAdjustment}
+								'{String(dofYear).slice(-2)} baseline {cluster.vacant_storefronts} ({pct(cluster.vacancy_rate, 1)}) · <strong>{liveMathParts.join(', ')}</strong> in {liveLabels.shortRange}
 							{:else}
-								<span
-									class="ctx-chip"
-									title="NYC Business Improvement District: {corridorCtx.bid.name}"
-								>
-									<em>BID</em>
-									<span>{shortStreet(corridorCtx.bid.name)}</span>
-								</span>
+								<strong>{liveMathParts.join(', ')}</strong> tracked since {dofYear}
 							{/if}
-						{/if}
+						</span>
+						<span class="lm-go" aria-hidden="true">→</span>
+					</button>
+				{/if}
 
-						{#if corridorCtx?.subway}
-							{@const sub = corridorCtx.subway}
-							<span
-								class="ctx-chip"
-								title="Nearest MTA subway: {sub.station} ({sub.distanceM}m away) · {formatRiders(sub.annualRiders)}/yr ({mtaWindowLabel}){sub.recoveryPct !== null ? ` · ${sub.recoveryPct}% of 2019` : ''}{sub.yoyPct !== null ? ` · ${sub.yoyPct >= 0 ? '+' : ''}${sub.yoyPct}% YoY` : ''}"
-							>
-								<em>MTA</em>
-								<span>
-									{#if sub.recoveryPct !== null}
-										<b class:good={sub.recoveryPct >= 85} class:low={sub.recoveryPct < 70}>{sub.recoveryPct}%</b> of '19
-									{:else}
-										{formatRiders(sub.annualRiders)}/yr
-									{/if}
-								</span>
-							</span>
-						{/if}
-
-						{#if corridorCtx?.visionZero && (corridorCtx.visionZero.storefrontPct >= 15 || corridorCtx.visionZero.onCorridorCount >= 10)}
-							{@const vz = corridorCtx.visionZero}
-							<a
-								href="/trends#safety-corridors"
-								class="ctx-chip vz"
-								onmouseenter={() => (hoveringSafety = true)}
-								onmouseleave={() => (hoveringSafety = false)}
-								title="NYC DOT 2029 Vision Zero Priority Corridors: {vz.storefrontPct}% of storefronts ({vz.corridors.slice(0, 3).map(shortStreet).join(', ')}){vz.priorityIntersections > 0 ? ` · ${vz.priorityIntersections} priority intersections` : ''}. Hover to spotlight on blueprint."
-							>
-								<em>DOT</em>
-								<span>2029 Safety · {vz.storefrontPct}%</span>
-							</a>
-						{/if}
-
-						{#if clusterLiveSummary.total > 0}
-							{@const liveParts = [
-								clusterLiveSummary.reopened > 0 ? `${clusterLiveSummary.reopened} reopened` : '',
-								clusterLiveSummary.closed > 0 ? `${clusterLiveSummary.closed} closed` : '',
-								clusterLiveSummary.redev > 0 ? `${clusterLiveSummary.redev} redev` : '',
-								clusterLiveSummary.filings > 0 && clusterLiveSummary.reopened === 0 && clusterLiveSummary.closed === 0
-									? `${clusterLiveSummary.filings} ${clusterLiveSummary.filings === 1 ? 'filing' : 'filings'}`
-									: ''
-							].filter(Boolean)}
-							<button
-								type="button"
-								class="ctx-chip live"
-								class:has-closing={clusterLiveSummary.closed > 0 && clusterLiveSummary.reopened === 0}
-								onclick={showLiveActivity}
-								aria-controls="block-watchlist"
-								title="Jump to blocks with post-{dofYear} reopenings, closings/evictions, demolitions, or opening filings"
-							>
-								<i
-									class="live-chip-dot"
-									class:is-closing={clusterLiveSummary.closed > 0 && clusterLiveSummary.reopened === 0}
-									aria-hidden="true"
-								></i>
-								<span>{liveParts.join(' · ')} →</span>
-							</button>
-						{/if}
-					</div>
+				{#if contextSummaryBits.length > 0}
+					<button
+						type="button"
+						class="ctx-peek"
+						onclick={showContextTab}
+						aria-controls="block-watchlist"
+						title="Open the Context tab for plain-English subway, BID, and DOT street safety details"
+					>
+						<span class="cp-text">{contextSummaryBits.join(' · ')}</span>
+						<span class="cp-go">Context →</span>
+					</button>
 				{/if}
 
 				{#if aiTakeaway}
 					<div class="ai-takeaway">
 						<span class="ai-tag">✦ Why It Looks Like This</span>
-						<p>{aiTakeaway}</p>
+						<p><LinkedProse text={aiTakeaway} targets={clusterProseTargets} maxInternal={6} maxExternal={0} /></p>
 						{#if aiTakeawayCites.length > 0}
 							<div class="ai-cites">
 								{#each aiTakeawayCites as c}
@@ -625,7 +764,7 @@
 				{/if}
 			</div>
 
-			<!-- 2. Unified Lower Workspace: Clickable Blocks (default, above the fold) | Trends & Grouping -->
+			<!-- 2. Unified Lower Workspace: Blocks | Context | Trends -->
 			<section id="block-watchlist" class="workspace-card surface" bind:this={blockWatchlist}>
 				<div class="ws-tabs" role="tablist" aria-label="Cluster sidebar view">
 					<button
@@ -641,12 +780,22 @@
 					<button
 						type="button"
 						role="tab"
-						aria-selected={sidebarTab === 'analytics'}
+						aria-selected={sidebarTab === 'context'}
 						class="ws-tab"
-						class:active={sidebarTab === 'analytics'}
-						onclick={() => (sidebarTab = 'analytics')}
+						class:active={sidebarTab === 'context'}
+						onclick={() => (sidebarTab = 'context')}
 					>
-						Trends &amp; Grouping
+						Context{#if contextFactorCount > 0} <span class="ws-cnt">{contextFactorCount}</span>{/if}
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={sidebarTab === 'trends'}
+						class="ws-tab"
+						class:active={sidebarTab === 'trends'}
+						onclick={() => (sidebarTab = 'trends')}
+					>
+						Trends
 					</button>
 				</div>
 
@@ -670,7 +819,7 @@
 									class:active={blockListTab === 'worsening'}
 									onclick={() => (blockListTab = 'worsening')}
 								>
-									Worsening
+									Worse
 								</button>
 								<button
 									type="button"
@@ -679,7 +828,7 @@
 									class:active={blockListTab === 'improving'}
 									onclick={() => (blockListTab = 'improving')}
 								>
-									Improving
+									Better
 								</button>
 								{#if filingBlocks.length > 0}
 									<button
@@ -689,9 +838,9 @@
 										aria-selected={blockListTab === 'filings'}
 										class:active={blockListTab === 'filings'}
 										onclick={() => (blockListTab = 'filings')}
-										title="Blocks with DOF-vacant buildings that have reopened, been demolished, or filed post-{dofYear} permits/licenses"
+										title="Blocks with post-{dofYear} reopenings, closings, evictions, demolitions, or opening filings"
 									>
-										Activity <span class="tab-cnt">{filingBlocks.length}</span>
+										{liveLabels.shortRange} <span class="tab-cnt">{filingBlocks.length}</span>
 									</button>
 								{/if}
 							</div>
@@ -767,7 +916,7 @@
 														{effVacant}/{s.total}
 														{#if adj && adj.netVacantDelta !== 0}
 															<em class={adj.netVacantDelta > 0 ? 'worse' : 'better'}>
-																({signedNum(adj.netVacantDelta)} '26)
+																({signedNum(adj.netVacantDelta)} {liveLabels.shortRange})
 															</em>
 														{:else if s.vacantDelta && s.vacantDelta !== 0}
 															<em class={s.vacantDelta > 0 ? 'worse' : 'better'}>
@@ -795,6 +944,133 @@
 							{/if}
 						</div>
 					{/if}
+				{:else if sidebarTab === 'context'}
+					<div class="ws-body ws-context">
+						{#if clusterLiveSummary.total > 0}
+							<div class="ctx-card">
+								<div class="cc-head">
+									<span class="cc-kicker is-live">{liveLabels.fullRange} Live Activity</span>
+									<div class="cc-actions">
+										<button
+											type="button"
+											class="cc-btn"
+											class:active={mapOverlay === 'activity'}
+											onclick={() => (mapOverlay = mapOverlay === 'activity' ? 'none' : 'activity')}
+										>
+											{mapOverlay === 'activity' ? 'On map ✓' : 'Show on map'}
+										</button>
+									</div>
+								</div>
+								<div class="cc-metric">
+									{#if clusterLiveSummary.reopened > 0}
+										<strong class="good">{clusterLiveSummary.reopened} reopened</strong>
+									{/if}
+									{#if clusterLiveSummary.reopened > 0 && clusterLiveSummary.closed > 0}
+										<span class="cc-sep">·</span>
+									{/if}
+									{#if clusterLiveSummary.closed > 0}
+										<strong class="bad">{clusterLiveSummary.closed} closed</strong>
+									{/if}
+									{#if clusterLiveSummary.filings > 0 && clusterLiveSummary.reopened === 0 && clusterLiveSummary.closed === 0}
+										<strong>{clusterLiveSummary.filings} opening {clusterLiveSummary.filings === 1 ? 'filing' : 'filings'}</strong>
+									{/if}
+								</div>
+								<p class="cc-desc">
+									Tracked from {liveLabels.fullRange} health/licensing openings, Marshal evictions, and verified business closures since the {dofYear} DOF filing ({cluster.vacant_storefronts} → {currentClusterVacant} empty).
+								</p>
+								<button type="button" class="cc-link-btn" onclick={showLiveActivity}>
+									Inspect {filingBlocks.length} active {filingBlocks.length === 1 ? 'block' : 'blocks'} →
+								</button>
+							</div>
+						{/if}
+
+						{#if corridorCtx?.subway}
+							{@const sub = corridorCtx.subway}
+							<div class="ctx-card">
+								<div class="cc-head">
+									<span class="cc-kicker">Subway Foot Traffic · MTA</span>
+									{#if sub.yoyPct !== null}
+										<span class="cc-badge" class:good={sub.yoyPct > 0} class:bad={sub.yoyPct < 0}>
+											{sub.yoyPct >= 0 ? '+' : ''}{sub.yoyPct}% YoY
+										</span>
+									{/if}
+								</div>
+								<div class="cc-metric">
+									{#if sub.recoveryPct !== null}
+										<strong class:good={sub.recoveryPct >= 85} class:bad={sub.recoveryPct < 70}>
+											{sub.recoveryPct}% of 2019 ridership
+										</strong>
+									{:else}
+										<strong>{formatRiders(sub.annualRiders)} riders/yr</strong>
+									{/if}
+								</div>
+								<p class="cc-desc">
+									Nearest hub: <b>{sub.station}</b> ({sub.distanceM}m away · {formatRiders(sub.annualRiders)}/yr{mtaWindowLabel ? `, ${mtaWindowLabel}` : ''}).
+								</p>
+							</div>
+						{/if}
+
+						{#if corridorCtx?.bid}
+							{@const bid = corridorCtx.bid}
+							<div class="ctx-card">
+								<div class="cc-head">
+									<span class="cc-kicker">Business Improvement District</span>
+									<span class="cc-badge">{bid.coveragePct}% coverage</span>
+								</div>
+								<div class="cc-metric">
+									<strong>{bid.name}</strong>
+								</div>
+								<p class="cc-desc">
+									Local merchant district{bid.yearFounded ? ` (est. ${bid.yearFounded})` : ''} funding street cleaning, marketing, and retail support across {bid.coveragePct}% of storefronts here.
+								</p>
+								{#if bid.url}
+									<a
+										href={bid.url}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="cc-ext-link"
+									>
+										Visit {shortStreet(bid.name)} website ↗
+									</a>
+								{/if}
+							</div>
+						{/if}
+
+						{#if hasVisionZero && corridorCtx?.visionZero}
+							{@const vz = corridorCtx.visionZero}
+							<div class="ctx-card is-safety">
+								<div class="cc-head">
+									<span class="cc-kicker is-safety">NYC DOT 2029 Street Safety</span>
+									{#if safetySegCount > 0}
+										<button
+											type="button"
+											class="cc-btn is-safety"
+											class:active={mapOverlay === 'safety'}
+											onclick={() => (mapOverlay = mapOverlay === 'safety' ? 'none' : 'safety')}
+										>
+											{mapOverlay === 'safety' ? 'On map ✓' : 'Show on map'}
+										</button>
+									{/if}
+								</div>
+								<div class="cc-metric">
+									<strong>{vz.storefrontPct}% of storefronts</strong>
+									<span class="cc-muted">({safetySegCount} {safetySegCount === 1 ? 'block' : 'blocks'})</span>
+								</div>
+								<p class="cc-desc">
+									Blocks on <b>{vz.corridors.slice(0, 3).map(shortStreet).join(', ')}</b> are NYC DOT Vision Zero Priority Corridors — high-injury streets slated for curb, bike-lane, or plaza redesigns by 2029{vz.priorSipCount > 0 ? ` (${vz.priorSipCount} prior safety projects)` : ''}.
+								</p>
+								<a href="/trends#safety-corridors" class="cc-ext-link">
+									How DOT 2029 corridors compare to vacancy ↗
+								</a>
+							</div>
+						{/if}
+
+						{#if contextFactorCount === 0}
+							<p class="hb-empty">
+								No BID, MTA hub, or DOT safety corridor overlays are recorded for this cluster.
+							</p>
+						{/if}
+					</div>
 				{:else}
 					<div class="ws-body ws-analytics">
 						{#if clusterNetBars.length >= 2 && activeClusterNetBar}
@@ -857,6 +1133,8 @@
 							<ClusterCohesion
 								shard={data.shard}
 								{cityRate}
+								currentClusterRate={currentClusterRate}
+								{liveClusterRateById}
 								{highlightedStreetSlug}
 								{highlightedNeighborId}
 								onHoverStreet={(slug) => (highlightedStreetSlug = slug)}
@@ -893,6 +1171,7 @@
 	}
 
 	.info-pane {
+		min-height: 0;
 		overflow-y: auto;
 		background: var(--page);
 		padding: 14px 16px 24px;
@@ -901,123 +1180,113 @@
 		gap: 12px;
 	}
 
+	.info-pane > * {
+		flex-shrink: 0;
+	}
+
 	.cluster-head {
 		padding: 14px 16px;
 	}
 
-	.ctx-chips {
-		margin-top: 10px;
-		padding-top: 9px;
-		border-top: 1px dashed var(--rule);
+	.live-math-row {
+		margin-top: 9px;
+		width: 100%;
 		display: flex;
-		flex-wrap: wrap;
-		gap: 5px;
-	}
-
-	.ctx-chip {
-		display: inline-flex;
 		align-items: center;
-		gap: 5px;
-		padding: 3px 7px;
+		gap: 6px;
+		padding: 5px 8px;
 		border-radius: 5px;
-		border: 1px solid var(--line);
-		background: var(--page);
-		color: var(--ink);
+		border: 1px solid rgba(14, 124, 79, 0.25);
+		background: #f0faf5;
+		color: #0e6e48;
 		font-family: var(--font-mono);
 		font-size: 10px;
-		font-weight: 500;
 		line-height: 1.3;
-		text-decoration: none;
-		max-width: 100%;
-		cursor: default;
+		text-align: left;
+		cursor: pointer;
 		transition: border-color 0.12s ease, background 0.12s ease;
 	}
 
-	a.ctx-chip,
-	button.ctx-chip {
-		cursor: pointer;
+	.live-math-row:hover {
+		background: #e2f6ec;
+		border-color: #0e7c4f;
 	}
 
-	a.ctx-chip:hover,
-	button.ctx-chip:hover {
-		border-color: var(--ink);
-		background: var(--panel);
+	.live-math-row.is-worse {
+		background: #fef2f2;
+		border-color: rgba(180, 35, 24, 0.25);
+		color: #991b1b;
 	}
 
-	.ctx-chip em {
-		font-style: normal;
-		font-size: 9px;
-		font-weight: 700;
-		letter-spacing: 0.05em;
-		color: var(--ink-muted);
+	.live-math-row.is-worse:hover {
+		background: #fee2e2;
+		border-color: #b42318;
 	}
 
-	.ctx-chip span {
+	.lm-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #0e7c4f;
+		flex: none;
+	}
+
+	.live-math-row.is-worse .lm-dot {
+		background: #c4281c;
+	}
+
+	.lm-text {
+		flex: 1;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 
-	.ctx-chip b {
+	.lm-text strong {
 		font-weight: 700;
 	}
 
-	.ctx-chip b.good {
-		color: var(--green);
-	}
-
-	.ctx-chip b.low {
-		color: var(--red);
-	}
-
-	.ctx-chip.vz {
-		background: #fffbeb;
-		border-color: rgba(217, 119, 6, 0.36);
-		color: #92400e;
-	}
-
-	.ctx-chip.vz em {
-		color: #b45309;
-	}
-
-	.ctx-chip.vz:hover {
-		background: #fef3c7;
-		border-color: #d97706;
-	}
-
-	.ctx-chip.live {
-		background: #f0faf5;
-		border-color: rgba(14, 124, 79, 0.3);
-		color: #0e6e48;
-		font-weight: 600;
-	}
-
-	.ctx-chip.live:hover {
-		background: #e2f6ec;
-		border-color: #0e7c4f;
-	}
-
-	.ctx-chip.live.has-closing {
-		background: #fef2f2;
-		border-color: rgba(180, 35, 24, 0.3);
-		color: #b42318;
-	}
-
-	.ctx-chip.live.has-closing:hover {
-		background: #fee2e2;
-		border-color: #b42318;
-	}
-
-	.live-chip-dot {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background: #12a162;
+	.lm-go {
 		flex: none;
+		font-weight: 700;
 	}
 
-	.live-chip-dot.is-closing {
-		background: #c4281c;
+	.ctx-peek {
+		margin-top: 7px;
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 5px 0 0;
+		border: 0;
+		border-top: 1px dashed var(--rule);
+		background: transparent;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
+		text-align: left;
+		cursor: pointer;
+		transition: color 0.12s ease;
+	}
+
+	.ctx-peek:hover {
+		color: var(--ink);
+	}
+
+	.cp-text {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.cp-go {
+		flex: none;
+		color: var(--ink);
+		font-weight: 600;
 	}
 
 	.workspace-card {
@@ -1029,9 +1298,164 @@
 
 	.ws-tabs {
 		display: grid;
-		grid-template-columns: 1fr 1fr;
+		grid-template-columns: repeat(3, 1fr);
 		border-bottom: 1px solid var(--rule);
 		background: var(--page);
+	}
+
+	.ws-context {
+		gap: 9px;
+	}
+
+	.ctx-card {
+		padding: 10px 11px;
+		border: 1px solid var(--rule);
+		border-radius: var(--radius-sm);
+		background: var(--page);
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.ctx-card.is-safety {
+		background: #fffdf5;
+		border-color: rgba(217, 119, 6, 0.28);
+	}
+
+	.cc-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.cc-kicker {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--muted);
+	}
+
+	.cc-kicker.is-live {
+		color: #0e7c4f;
+	}
+
+	.cc-kicker.is-safety {
+		color: #b45309;
+	}
+
+	.cc-badge {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 600;
+		padding: 1px 6px;
+		border-radius: 4px;
+		background: var(--panel);
+		border: 1px solid var(--line);
+		color: var(--ink-soft);
+	}
+
+	.cc-badge.good {
+		color: var(--green);
+	}
+
+	.cc-badge.bad {
+		color: var(--red);
+	}
+
+	.cc-actions {
+		display: inline-flex;
+		gap: 4px;
+	}
+
+	.cc-btn {
+		border: 1px solid var(--line);
+		background: var(--panel);
+		color: var(--ink);
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 600;
+		padding: 2px 7px;
+		border-radius: 4px;
+		cursor: pointer;
+		white-space: nowrap;
+		transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+	}
+
+	.cc-btn:hover {
+		border-color: var(--ink);
+	}
+
+	.cc-btn.active {
+		background: #0e7c4f;
+		border-color: #0e7c4f;
+		color: #ffffff;
+	}
+
+	.cc-btn.is-safety {
+		border-color: rgba(217, 119, 6, 0.45);
+		color: #92400e;
+	}
+
+	.cc-btn.is-safety.active {
+		background: #d97706;
+		border-color: #d97706;
+		color: #ffffff;
+	}
+
+	.cc-metric {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 5px;
+		font-size: 13px;
+		line-height: 1.25;
+		color: var(--ink);
+	}
+
+	.cc-metric strong.good {
+		color: var(--green);
+	}
+
+	.cc-metric strong.bad {
+		color: var(--red);
+	}
+
+	.cc-sep,
+	.cc-muted {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
+	}
+
+	.cc-desc {
+		margin: 0;
+		font-size: 11.5px;
+		line-height: 1.42;
+		color: var(--ink-soft);
+	}
+
+	.cc-link-btn,
+	.cc-ext-link {
+		align-self: flex-start;
+		margin-top: 2px;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+		cursor: pointer;
+	}
+
+	.cc-link-btn:hover,
+	.cc-ext-link:hover {
+		color: var(--red);
 	}
 
 	.ws-tab {
@@ -1251,8 +1675,8 @@
 	}
 
 	.ai-takeaway {
-		margin-top: 10px;
-		padding-top: 10px;
+		margin-top: 9px;
+		padding-top: 9px;
 		border-top: 1px solid var(--rule);
 		display: flex;
 		flex-direction: column;
@@ -1271,7 +1695,7 @@
 	.ai-takeaway p {
 		margin: 0;
 		font-size: 12px;
-		line-height: 1.48;
+		line-height: 1.45;
 		color: var(--ink-soft);
 	}
 

@@ -69,14 +69,29 @@ export interface OpeningSignal {
 
 export interface LiveReconciliation {
 	bbl: string;
-	status: 'reopened' | 'demolished' | 'redevelopment' | 'closed';
+	status: 'reopened' | 'demolished' | 'redevelopment' | 'closed' | 'vacant';
 	businessName: string;
 	rating?: number | null;
 	reviewCount?: number | null;
 	primaryType?: string | null;
-	source: 'google_places' | 'live_web' | 'dob_permit';
+	source: 'google_places' | 'live_web' | 'dob_permit' | 'user_photo' | 'admin';
 	verifiedAt: string;
 	dofYear: number;
+	note?: string | null;
+	confidence?: 'high' | 'medium' | 'low' | null;
+	address?: string | null;
+	borough?: string | null;
+	clusterId?: string | null;
+	segmentId?: string | null;
+	photoSignals?: string[] | null;
+	previousRecord?: {
+		status: 'reopened' | 'demolished' | 'redevelopment' | 'closed' | 'vacant';
+		businessName: string;
+		source: 'google_places' | 'live_web' | 'dob_permit' | 'user_photo' | 'admin';
+		verifiedAt: string;
+		dofYear: number;
+		note?: string | null;
+	} | null;
 }
 
 export interface OpeningsIndexFile {
@@ -664,7 +679,17 @@ export interface BuildingPermitItem {
 export interface BuildingTenantItem {
 	name: string;
 	category: string;
-	source: 'DOHMH' | 'DCWP' | 'OPEN_RESTAURANTS' | 'OATH' | 'DINING_OUT' | 'NYS_AG' | 'OCM';
+	source:
+		| 'DOHMH'
+		| 'DCWP'
+		| 'OPEN_RESTAURANTS'
+		| 'OATH'
+		| 'DINING_OUT'
+		| 'NYS_AG'
+		| 'OCM'
+		| 'SLA_ARCHIVE'
+		| 'SIDEWALK_CAFE'
+		| 'WEB_ARCHIVE';
 	status: 'active' | 'recent' | 'former';
 	firstDate: string | null;
 	lastDate: string | null;
@@ -692,8 +717,39 @@ export interface BuildingLivePlace {
 	primaryType: string | null;
 	isGroundFloorRetail: boolean;
 	mapsUrl: string | null;
+	websiteUrl?: string | null;
 	openNow?: boolean | null;
 	photoName?: string | null;
+}
+
+export type VacancyArchetype =
+	| 'opening_soon'
+	| 'land_bank_redev'
+	| 'physical_legal_bottleneck'
+	| 'chronic_mismatch'
+	| 'newly_vacant';
+
+export interface VacancyDiagnosisResult {
+	configured: boolean;
+	bbl: string;
+	archetype: VacancyArchetype;
+	archetypeLabel: string;
+	headline: string;
+	explanation: string;
+	evidence: string[];
+	retailGapNote: string | null;
+	confidence: 'high' | 'medium' | 'low';
+}
+
+export interface HistoricPhotoResponse {
+	available: boolean;
+	bbl: string;
+	matchedBbl: string | null;
+	era: '1980s';
+	yearLabel: string;
+	imageUrl: string | null;
+	sourceLabel: string;
+	archiveUrl: string;
 }
 
 export interface BuildingAcrisItem {
@@ -741,6 +797,12 @@ export interface BuildingDossier {
 	parcelGeometry: GeoJSON.Polygon | GeoJSON.MultiPolygon | null;
 	streetViewAvailable: boolean;
 	streetViewDate: string | null;
+	streetViewPanoId?: string | null;
+	streetViewHeading?: number | null;
+	streetViewPitch?: number | null;
+	streetViewCameraLat?: number | null;
+	streetViewCameraLng?: number | null;
+	streetViewSource?: 'address' | 'parcel' | 'edge' | null;
 	tenants: BuildingTenantItem[];
 	dofHistory: BuildingDofYear[];
 	droppedSignal: BuildingDroppedSignal | null;
@@ -753,6 +815,26 @@ export interface BuildingDossier {
 	acris?: BuildingAcrisItem[];
 	lastSale?: { date: string; amount: number } | null;
 	latestMortgage?: { date: string; amount: number; label: string } | null;
+}
+
+export interface StreetViewAlternate {
+	id: string;
+	provider: 'google' | 'mapillary';
+	label: string;
+	date: string | null;
+	panoId?: string | null;
+	heading?: number | null;
+	pitch?: number | null;
+	cameraLat: number;
+	cameraLng: number;
+	imageUrl?: string | null;
+	externalUrl?: string | null;
+}
+
+export interface StreetViewAlternatesResponse {
+	bbl: string;
+	alternates: StreetViewAlternate[];
+	mapillaryConfigured: boolean;
 }
 
 export type ResidentialOwnershipKind =

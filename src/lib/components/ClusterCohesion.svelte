@@ -6,6 +6,8 @@
 	interface Props {
 		shard: ClusterShard;
 		cityRate: number;
+		currentClusterRate?: number | null;
+		liveClusterRateById?: Record<string, number>;
 		highlightedStreetSlug?: string | null;
 		highlightedNeighborId?: string | null;
 		onHoverStreet?: (slug: string | null) => void;
@@ -15,6 +17,8 @@
 	let {
 		shard,
 		cityRate,
+		currentClusterRate = null,
+		liveClusterRateById = {},
 		highlightedStreetSlug = null,
 		highlightedNeighborId = null,
 		onHoverStreet = () => {},
@@ -26,14 +30,20 @@
 	let hoveredStreet = $state<StreetSummary | null>(null);
 
 	const cluster = $derived(shard.cluster);
+	const effectiveClusterRate = $derived(currentClusterRate ?? cluster.vacancy_rate);
 	const tracts = $derived(shard.tractRates ?? []);
-	const neighbors = $derived(shard.borderClusters.slice(0, 6));
+	const neighbors = $derived(
+		shard.borderClusters.slice(0, 6).map((nb) => ({
+			...nb,
+			vacancy_rate: liveClusterRateById[nb.id] ?? nb.vacancy_rate
+		}))
+	);
 	const streets = $derived(shard.streetsList);
 
 	const activeNeighbor = $derived.by(() => {
 		if (hoveredNeighbor) return hoveredNeighbor;
 		if (highlightedNeighborId) {
-			return shard.borderClusters.find((n) => n.id === highlightedNeighborId) ?? null;
+			return neighbors.find((n) => n.id === highlightedNeighborId) ?? null;
 		}
 		return null;
 	});
@@ -41,7 +51,7 @@
 	// Shared clean horizontal scale from 0% up to at least 40% (or enough to fit tracts + neighbors)
 	const maxScale = $derived.by(() => {
 		const vals = [
-			cluster.vacancy_rate,
+			effectiveClusterRate,
 			cityRate,
 			...tracts.map((t) => t.rate),
 			...neighbors.map((n) => n.vacancy_rate),
@@ -157,8 +167,8 @@
 			<!-- Cluster mean vertical tick -->
 			<div
 				class="mean-tick"
-				style="left:{xPct(cluster.vacancy_rate)}%"
-				title="This cluster: {pct(cluster.vacancy_rate, 1)}"
+				style="left:{xPct(effectiveClusterRate)}%"
+				title="This cluster: {pct(effectiveClusterRate, 1)}"
 			></div>
 
 			<!-- Hollow clickable rings for bordering clusters -->
@@ -228,7 +238,7 @@
 				></div>
 			{/if}
 
-			<div class="mean-tick" style="left:{xPct(cluster.vacancy_rate)}%"></div>
+			<div class="mean-tick" style="left:{xPct(effectiveClusterRate)}%"></div>
 
 			{#each streets as st (st.slug)}
 				{@const isHot = activeStreet?.slug === st.slug}

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import {
 	adjustLotForCurrentTruth,
 	adjustSegmentForCurrentTruth,
+	computePostDofTimelineYears,
+	getLivePeriodLabels,
 	isConfirmedOperatingOpening
 } from '../src/lib/currentVacancy.ts';
 
@@ -258,4 +260,87 @@ test('static/data/nyc-closings-index.json ships valid vetted commercial eviction
 		assert.ok(sig.sources.length > 0);
 		assert.doesNotMatch(sig.detail, /\(\s*[2-9]\d{3}\s*\)/);
 	}
+});
+
+test('getLivePeriodLabels rolls cleanly from 2026 into 2026-2027 and then 2027 once DOF 2026 lands', () => {
+	const dec2026 = getLivePeriodLabels(2025, new Date('2026-12-21T12:00:00Z'));
+	assert.equal(dec2026.shortRange, "'26");
+	assert.equal(dec2026.fullRange, '2026');
+
+	const feb2027 = getLivePeriodLabels(2025, new Date('2027-02-10T12:00:00Z'));
+	assert.equal(feb2027.shortRange, "'26–'27");
+	assert.equal(feb2027.fullRange, '2026–2027');
+
+	const aug2027AfterDof = getLivePeriodLabels(2026, new Date('2027-08-01T12:00:00Z'));
+	assert.equal(aug2027AfterDof.shortRange, "'27");
+	assert.equal(aug2027AfterDof.fullRange, '2027');
+});
+
+test('Time Machine asOfYear filtering and computePostDofTimelineYears separate 2026 vs 2027 events', () => {
+	const lot26 = makeLot({ id: 'lot-26', bbl: '1001070050', kind: 'vacant', vacantCount: 1, occupiedCount: 0 });
+	const lot27 = makeLot({ id: 'lot-27', bbl: '1001070051', kind: 'occupied', vacantCount: 0, occupiedCount: 1 });
+	const lotFiling = makeLot({ id: 'lot-f', bbl: '1001070052', kind: 'vacant', vacantCount: 1, occupiedCount: 0 });
+
+	const signals = {
+		openingsByBbl: {
+			'1001070050': {
+				label: 'Cafe 2026',
+				detail: 'Reopened in 2026',
+				kind: 'reopened',
+				sources: ['PLACES'],
+				date: '2026-06-15',
+				raw: []
+			},
+			'1001070052': {
+				label: 'Buildout permit',
+				detail: 'DOB filing',
+				kind: 'buildout',
+				sources: ['DOB'],
+				date: '2026-11-01',
+				raw: []
+			}
+		},
+		closingsByBbl: {
+			'1001070051': {
+				label: 'Commercial eviction executed',
+				detail: 'Marshal lockout in 2027',
+				kind: 'evicted',
+				sources: ['MARSHAL'],
+				date: '2027-02-04',
+				raw: []
+			}
+		}
+	};
+
+	// In 2026, only 2026 stop exists even if currentYear is 2026
+	assert.deepEqual(
+		computePostDofTimelineYears({ dofYear: 2025, lots: [lot26, lotFiling], signals, currentYear: 2026 }),
+		[2026]
+	);
+	// Filings-only block still gets a 2026 Est. stop
+	assert.deepEqual(
+		computePostDofTimelineYears({ dofYear: 2025, lots: [lotFiling], signals, currentYear: 2026 }),
+		[2026]
+	);
+	// Quiet block with zero post-DOF signals gets no artificial Est. stop
+	assert.deepEqual(
+		computePostDofTimelineYears({ dofYear: 2025, lots: [makeLot({ bbl: '1009990001' })], signals, currentYear: 2027 }),
+		[]
+	);
+	// In 2027 with a 2027 eviction, both [2026, 2027] stops appear!
+	assert.deepEqual(
+		computePostDofTimelineYears({ dofYear: 2025, lots: [lot26, lot27], signals, currentYear: 2027 }),
+		[2026, 2027]
+	);
+
+	// Scrubbing to 2026 Est. applies the 2026 reopening, NOT the 2027 eviction
+	const lot27In2026 = adjustLotForCurrentTruth(lot27, signals, { asOfYear: 2026, dofYear: 2025 });
+	assert.equal(lot27In2026.changed, false);
+	assert.equal(lot27In2026.lot.kind, 'occupied');
+
+	// Scrubbing to 2027 Est. applies the 2027 eviction
+	const lot27In2027 = adjustLotForCurrentTruth(lot27, signals, { asOfYear: 2027, dofYear: 2025 });
+	assert.equal(lot27In2027.changed, true);
+	assert.equal(lot27In2027.liveStatus, 'evicted');
+	assert.equal(lot27In2027.lot.kind, 'vacant');
 });

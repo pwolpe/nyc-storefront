@@ -4,18 +4,20 @@
 	import type { ClusterProps } from '$lib/types';
 	import type { LivePulseResponse, PulsePointProps } from '$lib/server/pulseIndex';
 	import type { VerifiedChangeEvent } from '$lib/server/changeLog';
-	import { numFmt, pct } from '$lib/format';
+	import { deltaPts, deltaTone, numFmt, pct, signedNum } from '$lib/format';
+	import { computeCurrentCityState } from '$lib/currentCityState';
+	import { getLivePeriodLabels } from '$lib/currentVacancy';
+	import { liveSignals } from '$lib/liveSignals.svelte';
 	import { warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
 
-	const cityRate = $derived(data.clustersData.meta.citywideRate);
-	const dofYear = $derived(
-		data.clustersData.meta.latestDofYear ??
-			data.clustersData.meta.dofHistory?.[data.clustersData.meta.dofHistory.length - 1]?.year ??
-			2025
-	);
+	const pulse = $derived(liveSignals.livePulse);
+	const cityState = $derived(computeCurrentCityState(data.clustersData, pulse));
+	const cityRate = $derived(cityState.currentRate);
+	const dofYear = $derived(cityState.dofYear);
+	const liveLabels = $derived(getLivePeriodLabels(dofYear));
 
 	const clusterById = $derived.by(() => {
 		const m = new Map<string, ClusterProps>();
@@ -25,9 +27,8 @@
 		return m;
 	});
 
-	let pulse = $state<LivePulseResponse | null>(null);
 	let recentChanges = $state<VerifiedChangeEvent[]>([]);
-	let loading = $state(true);
+	let loading = $derived(!liveSignals.loadedPulse);
 
 	type KindFilter = 'all' | 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
 	type DateFilter = 'all' | '30d' | '90d';
@@ -59,18 +60,13 @@
 	}
 
 	onMount(async () => {
-		try {
-			const [pulseRes, changesRes] = await Promise.all([
-				fetch('/api/live-pulse').then((r) => (r.ok ? (r.json() as Promise<LivePulseResponse>) : null)),
-				fetch('/api/daily-changes?hours=720')
-					.then((r) => (r.ok ? (r.json() as Promise<{ events?: VerifiedChangeEvent[] }>) : null))
-					.catch(() => null)
-			]);
-			pulse = pulseRes;
-			recentChanges = changesRes?.events ?? [];
-		} finally {
-			loading = false;
-		}
+		const [, changesRes] = await Promise.all([
+			liveSignals.ensurePulse(),
+			fetch('/api/daily-changes?hours=720')
+				.then((r) => (r.ok ? (r.json() as Promise<{ events?: VerifiedChangeEvent[] }>) : null))
+				.catch(() => null)
+		]);
+		recentChanges = changesRes?.events ?? [];
 	});
 
 	const allSites = $derived.by(() => {
@@ -137,6 +133,7 @@
 			.map(([cid, summary]) => ({
 				cid,
 				cluster: clusterById.get(cid),
+				adj: cityState.byCluster[cid] ?? null,
 				net: summary.reopened - summary.closed,
 				...summary
 			}))
@@ -190,31 +187,64 @@
 			</div>
 
 			{#if pulse}
-				<div class="kpi-strip">
-					<div class="kpi">
-						<strong>{numFmt(pulse.totals.totalBuildings)}</strong>
-						<span>Active post-{dofYear} sites</span>
+				<!-- Unified Citywide Estimate Bridge: ties live 2026 events directly to the citywide vacancy % -->
+				<div class="impact-bridge">
+					<div class="ib-step">
+						<span class="ib-kicker">DOF {dofYear} Baseline</span>
+						<strong>{pct(cityState.dofRate, 2)}</strong>
+						<small>{numFmt(cityState.dofVacant)} empty</small>
 					</div>
-					<div class="kpi">
-						<strong class="reopened">{numFmt(pulse.totals.reopened)}</strong>
-						<span>Confirmed reopened</span>
+					<span class="ib-op" aria-hidden="true">→</span>
+					<div class="ib-step">
+						<span class="ib-kicker">Verified {liveLabels.shortRange} Swing</span>
+						<strong class={cityState.netOpenings >= 0 ? 'reopened' : 'closed'}>
+							{signedNum(cityState.netOpenings)} net
+						</strong>
+						<small>{numFmt(cityState.reopened)} open · {numFmt(cityState.closed)} closed</small>
 					</div>
-					{#if pulse.totals.closed > 0}
-						<div class="kpi">
-							<strong class="closed">{numFmt(pulse.totals.closed)}</strong>
-							<span>Closed / evicted</span>
-						</div>
-					{/if}
-					{#if pulse.totals.redev > 0}
-						<div class="kpi">
-							<strong class="redev">{numFmt(pulse.totals.redev)}</strong>
-							<span>Demo / redevelopment</span>
-						</div>
-					{/if}
-					<div class="kpi">
+					<span class="ib-op" aria-hidden="true">=</span>
+					<div class="ib-step is-now">
+						<span class="ib-kicker">Est. Current Vacancy</span>
+						<strong>{pct(cityState.currentRate, 2)}</strong>
+						<small class={deltaTone(cityState.rateDelta, 0.0002)}>
+							{numFmt(cityState.currentVacant)} empty ({deltaPts(cityState.rateDelta, 2)})
+						</small>
+					</div>
+					<div class="ib-step is-extra">
+						<span class="ib-kicker">Pipeline</span>
 						<strong class="filing">{numFmt(pulse.totals.filings)}</strong>
-						<span>Opening &amp; buildout filings</span>
+						<small>
+							buildout/opening filings{#if pulse.totals.redev > 0} · {numFmt(pulse.totals.redev)} redev{/if}
+						</small>
 					</div>
+				</div>
+
+				<!-- Interactive Borough Turnover Strip (click any borough to filter the feed below!) -->
+				<div class="boro-pulse-strip" role="group" aria-label="Filter feed by borough turnover">
+					{#each cityState.byBorough as b (b.borough)}
+						<button
+							type="button"
+							class="bp-cell"
+							class:active={boroFilter === b.borough}
+							onclick={() => {
+								boroFilter = boroFilter === b.borough ? 'All' : b.borough;
+								showCount = 40;
+							}}
+							title="Filter feed to {b.borough} ({pct(b.dofRate, 1)} DOF → {pct(b.currentRate, 1)} est. now)"
+						>
+							<div class="bpc-top">
+								<strong>{b.borough === 'Staten Island' ? 'Staten Is.' : b.borough}</strong>
+								<span class="bpc-rate">{pct(b.currentRate, 1)}</span>
+							</div>
+							<div class="bpc-nums">
+								<span class="up">+{b.reopened}</span>
+								<span class="down">−{b.closed}</span>
+								<em class={b.netOpenings > 0 ? 'up' : b.netOpenings < 0 ? 'down' : ''}>
+									({signedNum(b.netOpenings)})
+								</em>
+							</div>
+						</button>
+					{/each}
 				</div>
 			{/if}
 		</header>
@@ -270,7 +300,7 @@
 							aria-label="Filter by timeframe"
 							onchange={() => (showCount = 40)}
 						>
-							<option value="all">All {dofYear + 1}</option>
+							<option value="all">All {liveLabels.fullRange}</option>
 							<option value="30d">Last 30 days</option>
 							<option value="90d">Last 90 days</option>
 						</select>
@@ -321,6 +351,11 @@
 									</a>
 									<span class="sr-meta">
 										{s.address} · {s.borough} · {s.clusterName}
+										{#if s.source === 'user_photo'}
+											<span class="src-pill community">Community photo</span>
+										{:else if s.source === 'admin'}
+											<span class="src-pill admin">Verified edit</span>
+										{/if}
 									</span>
 									{#if s.detail}
 										<span class="sr-detail">{s.detail}</span>
@@ -358,7 +393,7 @@
 			</section>
 
 			<aside class="side-card surface">
-				<span class="kicker">2026 Corridor Movers</span>
+				<span class="kicker">{liveLabels.fullRange} Corridor Movers</span>
 				<div class="corr-tabs" role="tablist" aria-label="Rank corridors by 2026 turnover">
 					<button
 						type="button"
@@ -401,14 +436,19 @@
 					{#each topCorridors as item (item.cid)}
 						{#if item.cluster}
 							<a
-								href="/cluster/{item.cid}"
+								href="/cluster/{item.cid}?overlay=activity"
 								class="corr-row"
 								onmouseenter={() => warmClusterShard(item.cid)}
 							>
 								<div class="cr-copy">
 									<strong>{item.cluster.name}</strong>
 									<span>
-										{item.cluster.borough} · {pct(item.cluster.vacancy_rate, 1)} DOF empty
+										{item.cluster.borough} ·
+										{#if item.adj && item.adj.adjusted}
+											{pct(item.adj.dofRate, 1)} → <b>{pct(item.adj.currentRate, 1)}</b> est.
+										{:else}
+											{pct(item.cluster.vacancy_rate, 1)} empty
+										{/if}
 									</span>
 								</div>
 								<div class="cr-stat">
@@ -489,52 +529,175 @@
 		line-height: 1.5;
 	}
 
-	.kpi-strip {
+	.impact-bridge {
 		display: grid;
-		grid-template-columns: repeat(5, minmax(0, 1fr));
-		gap: 12px;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1.15fr) minmax(0, 1fr);
+		align-items: center;
+		gap: 10px;
 		padding-top: 14px;
 		border-top: 1px solid var(--rule);
 	}
 
-	@media (max-width: 780px) {
-		.kpi-strip {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-		}
-	}
-
-	.kpi {
+	.ib-step {
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+		padding: 8px 11px;
+		border-radius: 6px;
+		background: var(--page);
+		border: 1px solid var(--rule);
+		min-width: 0;
 	}
 
-	.kpi strong {
+	.ib-step.is-now {
+		background: var(--panel);
+		border-color: var(--ink);
+	}
+
+	.ib-kicker {
 		font-family: var(--font-mono);
-		font-size: 20px;
+		font-size: 9.5px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--muted);
+	}
+
+	.ib-step strong {
+		font-family: var(--font-mono);
+		font-size: 19px;
 		font-weight: 700;
 		color: var(--ink);
+		line-height: 1.15;
 	}
 
-	.kpi strong.reopened {
+	.ib-step strong.reopened {
 		color: #0e7c4f;
 	}
 
-	.kpi strong.closed {
+	.ib-step strong.closed {
 		color: #c4281c;
 	}
 
-	.kpi strong.redev {
-		color: #475569;
-	}
-
-	.kpi strong.filing {
+	.ib-step strong.filing {
 		color: #0d9488;
 	}
 
-	.kpi span {
-		font-size: 11px;
+	.ib-step small {
+		font-family: var(--font-mono);
+		font-size: 10px;
 		color: var(--muted);
+	}
+
+	.ib-step small.better {
+		color: #0e7c4f;
+	}
+
+	.ib-step small.worse {
+		color: #c4281c;
+	}
+
+	.ib-op {
+		font-family: var(--font-mono);
+		font-size: 14px;
+		font-weight: 600;
+		color: var(--muted-light);
+		text-align: center;
+	}
+
+	.boro-pulse-strip {
+		display: grid;
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+		gap: 8px;
+	}
+
+	.bp-cell {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 7px 10px;
+		border-radius: 6px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		text-align: left;
+		cursor: pointer;
+		transition: border-color 0.12s ease, background 0.12s ease;
+	}
+
+	.bp-cell:hover {
+		border-color: var(--ink);
+		background: var(--panel);
+	}
+
+	.bp-cell.active {
+		border-color: var(--ink);
+		background: var(--ink);
+		color: #ffffff;
+	}
+
+	.bpc-top {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 6px;
+		font-size: 12px;
+	}
+
+	.bpc-rate {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink-soft);
+	}
+
+	.bp-cell.active .bpc-rate {
+		color: rgba(255, 255, 255, 0.85);
+	}
+
+	.bpc-nums {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+	}
+
+	.bpc-nums .up {
+		color: #0e7c4f;
+	}
+
+	.bpc-nums .down {
+		color: #c4281c;
+	}
+
+	.bpc-nums em {
+		font-style: normal;
+		color: var(--muted);
+	}
+
+	.bp-cell.active .bpc-nums .up {
+		color: #6ee7b7;
+	}
+
+	.bp-cell.active .bpc-nums .down {
+		color: #fca5a5;
+	}
+
+	.bp-cell.active .bpc-nums em {
+		color: rgba(255, 255, 255, 0.78);
+	}
+
+	@media (max-width: 900px) {
+		.impact-bridge {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.ib-op {
+			display: none;
+		}
+		.boro-pulse-strip {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
 	}
 
 	.changes-box {
@@ -914,5 +1077,30 @@
 		margin: 12px 0;
 		font-size: 13px;
 		color: var(--muted);
+	}
+
+	.src-pill {
+		display: inline-block;
+		margin-left: 6px;
+		padding: 1px 6px;
+		border-radius: 999px;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		vertical-align: 1px;
+	}
+
+	.src-pill.community {
+		background: #e0f2fe;
+		color: #0369a1;
+		border: 1px solid rgba(2, 132, 199, 0.28);
+	}
+
+	.src-pill.admin {
+		background: #eef2ff;
+		color: #4338ca;
+		border: 1px solid rgba(79, 70, 229, 0.26);
 	}
 </style>

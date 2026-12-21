@@ -11,10 +11,12 @@
 		warmBuilding
 	} from '$lib/clientCache';
 	import { liveSignals } from '$lib/liveSignals.svelte';
-	import { adjustLotForCurrentTruth } from '$lib/currentVacancy';
+	import { adjustLotForCurrentTruth, getLivePeriodLabels } from '$lib/currentVacancy';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BlockElevation from '$lib/components/BlockElevation.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
+	import LinkedProse from '$lib/components/LinkedProse.svelte';
+	import { expandStreetVariants, type ProseLinkTarget } from '$lib/proseLinks';
 
 	let { data }: { data: PageData } = $props();
 
@@ -64,6 +66,7 @@
 			data.clustersData.meta.dofHistory?.[data.clustersData.meta.dofHistory.length - 1]?.year ??
 			2025
 	);
+	const liveLabels = $derived(getLivePeriodLabels(dofYear));
 	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
 	const closingsByBbl = $derived(liveSignals.closings?.byBbl ?? {});
 	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
@@ -170,11 +173,26 @@
 	let blockNote = $state('');
 	let blockNoteStreaming = $state(false);
 
+	function cleanBriefLabel(address: string, rawLabel: string): string {
+		const lbl = (rawLabel || '').trim();
+		if (!lbl) return address;
+		// Skip opaque address-based LLC names (e.g. "Rs 122 W 26th Street") so the note stays readable
+		const houseNum = (address.match(/^\d+/) || [''])[0];
+		if (
+			houseNum &&
+			new RegExp(`\\b${houseNum}\\b`).test(lbl) &&
+			/\b(?:st|street|ave|avenue|blvd|rd|road|broadway|pl|place)\b/i.test(lbl)
+		) {
+			return `${address} (new retail tenant)`;
+		}
+		return `${address}: ${lbl}`;
+	}
+
 	$effect(() => {
 		const cid = cluster.id;
 		const sid = seg.id;
 		const loaded = plutoLoaded;
-		const cacheKey = `${cid}:${sid}`;
+		const cacheKey = `v3:${cid}:${sid}`;
 		const lots = untrack(() => [...activeSideA, ...activeSideB]);
 		if (!loaded || lots.length === 0) {
 			blockNote = blockBriefClientCache.get(cacheKey) || '';
@@ -226,11 +244,11 @@
 					}
 				}
 				if (adj.liveStatus === 'reopened' && adj.openingSignal && reopenedList.length < 4) {
-					reopenedList.push(`${l.address}: ${adj.openingSignal.label}`);
+					reopenedList.push(cleanBriefLabel(l.address, adj.openingSignal.label));
 				} else if ((adj.liveStatus === 'evicted' || adj.liveStatus === 'closed') && adj.closingSignal && closedList.length < 4) {
-					closedList.push(`${l.address}: ${adj.closingSignal.label}`);
+					closedList.push(cleanBriefLabel(l.address, adj.closingSignal.label));
 				} else if (adj.liveStatus === 'filing' && adj.openingSignal && filingList.length < 4) {
-					filingList.push(`${l.address}: ${adj.openingSignal.label}`);
+					filingList.push(cleanBriefLabel(l.address, adj.openingSignal.label));
 				}
 				if (
 					notableLots.length < 8 &&
@@ -461,6 +479,69 @@
 		return () => controller.abort();
 	});
 
+	const blockProseTargets = $derived.by<ProseLinkTarget[]>(() => {
+		const targets: ProseLinkTarget[] = [];
+		const lots = [...activeSideA, ...activeSideB];
+		const seenBbl = new Set<string>();
+
+		for (const l of lots) {
+			const b = (l.bbl || '').split('.')[0].trim();
+			if (!b || !/^[1-5]\d{9}$/.test(b) || seenBbl.has(b)) continue;
+			seenBbl.add(b);
+			const href = `/cluster/${cluster.id}/block/${seg.id}/building/${b}`;
+			const addrAliases = expandStreetVariants(l.address, false);
+			if (addrAliases.length > 0) {
+				targets.push({
+					key: `bldg:${b}`,
+					aliases: addrAliases,
+					href,
+					title: `Inspect ${l.address} dossier`,
+					kind: 'building',
+					priority: 65
+				});
+			}
+
+			// Link named businesses on this block straight to their building dossier
+			const bbls = [b, ...l.storefronts.map((sf) => (sf.bbl || '').split('.')[0].trim()).filter(Boolean)];
+			const rec = bbls.map((id) => liveByBbl[id]).find(Boolean);
+			const op = bbls.map((id) => openingsByBbl[id]).find(Boolean);
+			const cl = bbls.map((id) => closingsByBbl[id]).find(Boolean);
+			const tInfo = bbls.map((id) => tenantsByBbl[id]).find(Boolean);
+			const bizNames = [
+				rec?.businessName,
+				op?.label,
+				cl?.label,
+				tInfo?.tenants?.[0]?.name
+			].filter((n): n is string => Boolean(n && n.trim().length >= 3 && !/^\d+\s/.test(n.trim()) && !/^(?:new retail|commercial|interior|storefront|reopened|closed)/i.test(n.trim())));
+			for (const name of [...new Set(bizNames)]) {
+				targets.push({
+					key: `biz:${name.toLowerCase()}`,
+					aliases: [name.trim()],
+					href,
+					title: `${name.trim()} at ${l.address}`,
+					kind: 'building',
+					priority: 50
+				});
+			}
+		}
+
+		for (const dc of seg.dividingClusters || []) {
+			const aliases = [dc.name];
+			const shortName = dc.name.split(':')[0]?.trim();
+			if (shortName && shortName.length >= 4 && shortName !== dc.name) aliases.push(shortName);
+			targets.push({
+				key: `cluster:${dc.id}`,
+				aliases,
+				href: `/cluster/${dc.id}`,
+				title: `Open ${dc.name} (${pct(dc.vacancy_rate, 1)} vacancy)`,
+				kind: 'cluster',
+				priority: 25
+			});
+		}
+
+		return targets;
+	});
+
 	// Predictive Spatial Pre-Warming: quietly warm the 4 adjacent blocks + top vacant/commercial buildings
 	// 550ms after landing so walking via arrow keys or clicking a storefront opens instantaneously!
 	$effect(() => {
@@ -527,29 +608,58 @@
 	/>
 
 	<main class="container block-body">
-		<!-- Compact Single-Row Block Header + Inline Prev/Next Block Walker -->
+		<!-- Clean 2-Row Block Header: Utility/Breadcrumb Bar + Focused Title & Vacancy Status -->
 		<header class="block-hero">
-			<div class="hero-left">
-				<div class="hero-title-row">
-					<h1>
-						{seg.streetName}
-						<span class="between-sub">{displayBetween}</span>
-					</h1>
-					<span
-						class="rate-pill {rateTone(blockCurrentStats.rate)}"
-						title={blockCurrentStats.adjusted
-							? `Current view incorporating ${blockReopenedCount} reopened & ${blockClosedCount} closed since DOF ${dofYear} (DOF ${dofYear} baseline: ${blockCurrentStats.dofVacant}/${blockCurrentStats.total} vacant)`
-							: `NYC DOF ${dofYear} storefront vacancy`}
-					>
-						{pct(blockCurrentStats.rate, 1)} · {blockCurrentStats.vacant}/{blockCurrentStats.total} vacant
-					</span>
-				</div>
-				<div class="hero-sub">
+			<div class="hero-top-row">
+				<div class="hero-crumb">
 					<a href="/cluster/{cluster.id}" class="back-link">← {cluster.name}</a>
 					<span class="dot-sep">·</span>
 					<span>{cluster.borough}</span>
-					{#if seg.vacantDelta !== null && seg.vacantDelta !== undefined && seg.vacantDelta !== 0}
+					{#if seg.dividingClusters.length > 0}
 						<span class="dot-sep">·</span>
+						<span class="border-note">
+							Borders
+							{#each seg.dividingClusters as dc, i}
+								{#if i > 0}, {/if}
+								<a href="/cluster/{dc.id}" class="border-link" title="{dc.name} ({pct(dc.vacancy_rate, 1)} vacancy)">
+									{dc.name.split(':')[0].trim()} ↗
+								</a>
+							{/each}
+						</span>
+					{:else if seg.isDividing}
+						<span class="dot-sep">·</span>
+						<span class="sub-chip div">Border street</span>
+					{/if}
+				</div>
+				<div class="hero-actions">
+					<span class="kb-hint" title="Use arrow keys to walk blocks, Space to play Time Machine">←→↑↓ walk · Space play</span>
+					<ShareButton
+						compact
+						summary="{seg.streetName} ({seg.between}), {cluster.borough}: {pct(blockCurrentStats.rate, 1)} storefront vacancy ({blockCurrentStats.vacant}/{blockCurrentStats.total} empty)"
+					/>
+				</div>
+			</div>
+
+			<div class="hero-main-row">
+				<h1>
+					{seg.streetName}
+					<span class="between-sub">{displayBetween}</span>
+				</h1>
+				<span
+					class="rate-pill {rateTone(blockCurrentStats.rate)}"
+					title={blockCurrentStats.adjusted
+						? `Current view incorporating ${blockReopenedCount} reopened & ${blockClosedCount} closed since DOF ${dofYear} (DOF ${dofYear} baseline: ${blockCurrentStats.dofVacant}/${blockCurrentStats.total} vacant)`
+						: `NYC DOF ${dofYear} storefront vacancy`}
+				>
+					{pct(blockCurrentStats.rate, 1)} · {blockCurrentStats.vacant}/{blockCurrentStats.total} vacant
+				</span>
+
+				<div class="hero-signals">
+					{#if blockCurrentStats.adjusted}
+						<span class="sig-baseline">
+							'{String(dofYear).slice(-2)} DOF: {blockCurrentStats.dofVacant}/{blockCurrentStats.total}
+						</span>
+					{:else if seg.vacantDelta !== null && seg.vacantDelta !== undefined && seg.vacantDelta !== 0}
 						<span
 							class="sub-chip delta"
 							class:worse={seg.vacantDelta > 0}
@@ -562,29 +672,25 @@
 						</span>
 					{/if}
 					{#if blockReopenedCount > 0}
-						<span class="dot-sep">·</span>
 						<span
 							class="sub-chip reopened"
 							title="{blockReopenedCount} storefront{blockReopenedCount === 1 ? '' : 's'} filed vacant in DOF {dofYear} {blockReopenedCount === 1 ? 'has' : 'have'} since been verified open"
 						>
-							{blockReopenedCount} reopened '26
+							{blockReopenedCount} reopened {liveLabels.shortRange}
 						</span>
 					{/if}
 					{#if blockClosedCount > 0}
-						<span class="dot-sep">·</span>
 						<span
 							class="sub-chip closed"
 							title="{blockClosedCount} storefront{blockClosedCount === 1 ? '' : 's'} filed occupied in DOF {dofYear} {blockClosedCount === 1 ? 'has' : 'have'} a post-{dofYear} commercial eviction or closure"
 						>
-							{blockClosedCount} {blockEvictedCount === blockClosedCount ? 'evicted' : 'closed'} '26
+							{blockClosedCount} {blockEvictedCount === blockClosedCount ? 'evicted' : 'closed'} {liveLabels.shortRange}
 						</span>
 					{/if}
 					{#if blockRedevCount > 0}
-						<span class="dot-sep">·</span>
 						<span class="sub-chip redev">{blockRedevCount} demo/redev</span>
 					{/if}
 					{#if blockFilingCount > 0}
-						<span class="dot-sep">·</span>
 						<span
 							class="sub-chip filing"
 							title="{blockFilingCount} vacant storefront{blockFilingCount === 1 ? '' : 's'} on this block {blockFilingCount === 1 ? 'has' : 'have'} verified post-{dofYear} commercial filings"
@@ -593,50 +699,27 @@
 						</span>
 					{/if}
 					{#if vzCorridorName || vzPriorityCorner}
-						<span class="dot-sep">·</span>
 						<a href="/trends#safety-corridors" class="sub-chip safety" title={vzTooltip}>
 							<span class="sp-bar" aria-hidden="true"></span>
 							{#if vzCorridorName && vzPriorityCorner}
-								2029 Safety + Priority Corner
+								DOT 2029 Safety + Corner
 							{:else if vzCorridorName}
-								2029 Safety Corridor
+								DOT 2029 Safety
 							{:else}
-								Priority Corner
+								DOT Priority Corner
 							{/if}
 						</a>
 					{/if}
-					{#if seg.isDividing}
-						<span class="dot-sep">·</span>
-						<span class="sub-chip div">Border street</span>
-					{/if}
-					{#if seg.dividingClusters.length > 0}
-						<span class="dot-sep">·</span>
-						<span>
-							Borders
-							{#each seg.dividingClusters as dc, i}
-								{#if i > 0}, {/if}
-								<a href="/cluster/{dc.id}" class="border-link">
-									{dc.name} ({pct(dc.vacancy_rate, 1)}) ↗
-								</a>
-							{/each}
-						</span>
-					{/if}
 				</div>
-			</div>
-			<div class="hero-actions">
-				<span class="kb-hint" title="Use arrow keys to walk blocks, Space to play Time Machine">←→↑↓ walk · Space play</span>
-				<ShareButton
-					summary="{seg.streetName} ({seg.between}), {cluster.borough}: {pct(seg.rate, 1)} storefront vacancy ({seg.vacant}/{seg.total} empty)"
-				/>
 			</div>
 		</header>
 
 		{#if blockNote || blockNoteStreaming}
-			<aside class="block-note" aria-label="Block summary">
+			<aside class="block-note surface" aria-label="Block summary">
 				<span class="bn-kicker">✦ Block Note</span>
 				{#if blockNote}
 					<p class="bn-text">
-						{blockNote}{#if blockNoteStreaming}<span class="bn-caret" aria-hidden="true"></span>{/if}
+						<LinkedProse text={blockNote} targets={blockProseTargets} maxInternal={6} maxExternal={0} />{#if blockNoteStreaming}<span class="bn-caret" aria-hidden="true"></span>{/if}
 					</p>
 				{:else}
 					<p class="bn-text bn-loading">Reading block filings &amp; storefronts…</p>
@@ -687,11 +770,10 @@
 	}
 
 	.block-note {
+		padding: 9px 14px;
 		display: flex;
-		align-items: baseline;
-		gap: 10px;
-		padding: 3px 0 3px 11px;
-		border-left: 2px solid var(--ink);
+		flex-direction: column;
+		gap: 3px;
 	}
 
 	.bn-kicker {
@@ -701,13 +783,13 @@
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
-		color: var(--muted);
+		color: #b42318;
 	}
 
 	.bn-text {
 		margin: 0;
 		font-size: 12.5px;
-		line-height: 1.44;
+		line-height: 1.46;
 		color: var(--ink-soft);
 	}
 
@@ -728,14 +810,30 @@
 
 	.block-hero {
 		display: flex;
-		flex-wrap: wrap;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.hero-top-row {
+		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
+		min-width: 0;
 	}
 
-	.hero-left {
+	.hero-crumb {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
 		min-width: 0;
+		font-size: 12px;
+		color: var(--muted);
+	}
+
+	.border-note {
+		color: var(--muted);
 	}
 
 	.hero-actions {
@@ -751,11 +849,24 @@
 		color: var(--muted-light);
 	}
 
-	.hero-title-row {
+	.hero-main-row {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 10px;
+		gap: 8px 10px;
+	}
+
+	.hero-signals {
+		display: inline-flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 10px;
+	}
+
+	.sig-baseline {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
 	}
 
 	.block-hero h1 {
@@ -878,18 +989,15 @@
 		.kb-hint {
 			display: none;
 		}
-		.block-hero {
-			gap: 8px;
+		.hero-top-row {
+			align-items: flex-start;
 		}
 		.block-note {
-			flex-direction: column;
-			align-items: flex-start;
-			gap: 4px;
-			padding: 2px 0 2px 10px;
+			padding: 8px 11px;
 		}
 		.bn-text {
-			font-size: 12.5px;
-			line-height: 1.48;
+			font-size: 12px;
+			line-height: 1.45;
 		}
 	}
 </style>

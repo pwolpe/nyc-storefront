@@ -1,23 +1,94 @@
 <script lang="ts">
 	import type { PageData } from './$types';
 	import { numFmt, pct } from '$lib/format';
+	import { computeCurrentCityState } from '$lib/currentCityState';
+	import { getLivePeriodLabels } from '$lib/currentVacancy';
+	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
 	const meta = $derived(data.clustersData.meta);
-	const cityRate = $derived(meta.citywideRate);
-	const dofYear = $derived(
-		meta.latestDofYear ?? meta.dofHistory?.[meta.dofHistory.length - 1]?.year ?? 2025
-	);
+	const cityState = $derived(computeCurrentCityState(data.clustersData, liveSignals.livePulse));
+	const cityRate = $derived(cityState.currentRate);
+	const dofYear = $derived(cityState.dofYear);
+	const liveLabels = $derived(getLivePeriodLabels(dofYear));
 	const hl = $derived(data.comptroller?.headline ?? null);
+
+	const datasetGroups = $derived<Array<{ label: string; items: string[] }>>([
+		{
+			label: 'Vacancy & Live Turnover',
+			items: [
+				`NYC DOF Storefront Registry (2019–${dofYear}, deduplicated)`,
+				'NYC Comptroller / Live XYZ Quarterly Census',
+				'NYS Liquor Authority (SLA)',
+				'DOB NOW Buildout, Sign & Demo Permits',
+				'DOI City Marshal Commercial Evictions',
+				'Google Places Live Status & Websites',
+				'Community Photo Check-Ins (Vision AI-verified)'
+			]
+		},
+		{
+			label: 'Blocks, Transit & Safety',
+			items: [
+				'NYC Planning MapPLUTO & Air Rights (FAR)',
+				'CSCL Street Centerlines',
+				'LPC Historic Districts & Landmarks',
+				'NYC SBS Business Improvement Districts',
+				'MTA Subway Station Ridership',
+				'DOT Vision Zero 2029 Corridors, Corners & SIPs'
+			]
+		},
+		{
+			label: 'Tenants & Street Activity',
+			items: [
+				'DOHMH Restaurant Inspections',
+				'DCWP Operating Businesses',
+				'NYS SLA Inactive Licenses (1981–present)',
+				'NYC Historical Sidewalk Cafés',
+				'Dining Out NYC & Open Restaurants Archive',
+				'NYS Retail Food & OCM Cannabis Licenses',
+				'OATH Enforcement & 311 Service Requests'
+			]
+		},
+		{
+			label: 'Ownership, Finance & Health',
+			items: [
+				'NYC ACRIS Deeds, Mortgages & Leases',
+				'HPD Registrations & Contacts',
+				'NYS Dept. of State Corporations & LLCs',
+				'DOF FY2027 Assessment Roll & Rolling Sales',
+				'DOF Co-op/Condo Comparable NOI',
+				'Rent Stabilization (NYCDB / JustFix)',
+				'Tax Abatements (421-a, J-51, ICAP) & Lien Lists',
+				'LL84/33 Energy Grades',
+				'DOB LL11 Façade Safety & Sidewalk Sheds',
+				'HPD Violations & Bedbug Reports'
+			]
+		},
+		{
+			label: 'Street & Archival Imagery',
+			items: [
+				'Google Street View (parcel-targeted)',
+				'Mapillary Street-Level Imagery',
+				'NYC Municipal Archives 1980s Tax Photos (80s.nyc)',
+				'NYC Municipal Archives 1940s Tax Photos (1940s.nyc)'
+			]
+		}
+	]);
 </script>
 
 <svelte:head>
 	<title>About | NYC Storefront Vacancy</title>
-	<meta name="description" content="How NYC Storefront Vacancy combines NYC DOF, MapPLUTO, ACRIS, DOB, HPD, and live public records block by block." />
+	<meta
+		name="description"
+		content="How NYC Storefront Vacancy combines 25+ NYC public datasets, live turnover signals, archival photos, and AI diagnostics block by block."
+	/>
 	<meta property="og:url" content="https://nycstorefront.com/about" />
 	<meta property="og:title" content="About — NYC Storefront Vacancy" />
-	<meta property="og:description" content="How NYC Storefront Vacancy maps every commercial block in New York City from public records." />
+	<meta
+		property="og:description"
+		content="How NYC Storefront Vacancy maps every commercial block in New York City from public records."
+	/>
 	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
 	<meta name="twitter:title" content="About — NYC Storefront Vacancy" />
 	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
@@ -28,15 +99,17 @@
 
 	<main class="about-wrap">
 		<article class="about-card surface">
-			<div class="about-hero">
+			<!-- 1. Mission & Live Scope -->
+			<header class="about-hero">
 				<span class="kicker">About</span>
 				<h1>Keeping New York’s ground floor alive</h1>
 				<p class="lead">
-					New York works best when ground-floor vacancy is low: when corners are lit up,
-					small businesses can take a chance on a block, and streets feel alive. I built this site
-					in the hope that seeing the city clearly, block by block, helps us learn what’s working,
-					spot what’s stuck, and make New York even better.
+					New York works best when ground-floor vacancy is low: when corners are lit up, small
+					businesses can take a chance on a block, and streets feel alive. This site weaves
+					25+ public datasets, live storefront signals, archival imagery, and AI diagnostics into
+					one walkable map of every commercial block in the city.
 				</p>
+
 				<div class="hero-stats">
 					<div class="hs-cell">
 						<strong>{numFmt(meta.clusterCount)}</strong>
@@ -44,74 +117,87 @@
 					</div>
 					<div class="hs-cell">
 						<strong>{numFmt(meta.segmentCount)}</strong>
-						<span>Commercial blocks</span>
+						<span>Walkable blocks</span>
 					</div>
 					<div class="hs-cell">
-						<strong>{numFmt(meta.totalStorefronts)}</strong>
-						<span>DOF storefronts · {pct(cityRate, 1)} empty</span>
+						<strong>{numFmt(cityState.totalStorefronts)}</strong>
+						<span>
+							Tracked storefronts · {pct(cityState.currentRate, 1)} empty{cityState.adjusted
+								? ` (${liveLabels.shortRange} live)`
+								: ''}
+						</span>
 					</div>
 				</div>
-			</div>
+			</header>
 
-			<div class="clusters-note">
-				<span class="kicker">Two Datasets, Two Rates</span>
-				<p>
-					You’ll see two different citywide vacancy numbers across this site —
-					<strong>{hl ? pct(hl.vacancyRate, 2) : '11.32%'}</strong> on the homepage and Trends page,
-					and <strong>{pct(cityRate, 1)}</strong> as the citywide baseline for clusters and blocks.
-					Both are right; they come from two different NYC datasets built for different jobs:
-				</p>
-				<div class="hood-grid">
-					<div class="hood-card">
-						<strong>
-							Comptroller / Live XYZ · {hl ? `${pct(hl.vacancyRate, 2)} (${hl.quarter})` : '11.32% (2026 Q3)'}
-						</strong>
+			<!-- 2. What the Site Does (4 crisp pillars) -->
+			<section class="sec">
+				<span class="kicker">What You Can Explore</span>
+				<div class="pillar-grid">
+					<div class="pillar">
+						<strong>City → Cluster → Block → Door</strong>
 						<p>
-							An on-foot street census of {hl ? numFmt(hl.totalStorefronts) : '141,744'} physical storefronts
-							({hl ? numFmt(hl.vacantStorefronts) : '16,047'} empty), updated quarterly. Because it is only
-							published at the city, borough, and neighborhood level, we use it for the citywide
-							headline and Trends.
+							Blocks are grouped into {numFmt(meta.clusterCount)} tight, street-aligned clusters
+							rather than arbitrary ZIP codes (inspired by Justice Anthony Kennedy’s compactness
+							argument in
+							<a
+								href="https://tile.loc.gov/storage-services/service/ll/usrep/usrep541/usrep541267/usrep541267.pdf"
+								target="_blank"
+								rel="noopener noreferrer"><em>Vieth v. Jubelirer</em> ↗</a
+							>). Every block is raycast live from MapPLUTO with a playable 2019–{liveLabels.currentYear}
+							Time Machine and one-tap <em>Walk My Block</em> GPS mode.
 						</p>
 					</div>
-					<div class="hood-card">
-						<strong>NYC Dept. of Finance · {pct(cityRate, 1)} ({dofYear})</strong>
+
+					<div class="pillar">
+						<strong>One Live Citywide Picture</strong>
 						<p>
-							Annual landlord tax filings covering {numFmt(meta.totalStorefronts)} registered storefronts
-							({numFmt(meta.vacantStorefronts)} empty). It is the only public dataset published building by
-							building, so it powers every cluster, block elevation, and building dossier. It runs lower
-							than the Comptroller’s rate because fewer properties must file and landlords underreport
-							vacancies.
+							Annual NYC DOF landlord filings (scrubbed of ~1,700 duplicate Feb/June reports and
+							corrupted 2023+ codes) update in real time with post-{dofYear} reopenings, evictions,
+							DOB/SLA filings, and Vision-AI verified community photo check-ins across the
+							<a href="/">Map</a>, <a href="/pulse">Pulse</a>, and <a href="/trends">Trends</a>.
+						</p>
+					</div>
+
+					<div class="pillar">
+						<strong>AI Diagnosis &amp; Time Travel</strong>
+						<p>
+							Vacant storefronts get an instant AI diagnosis explaining <em>why</em> a space is
+							empty (buildout, air-rights land banking, physical/legal bottlenecks, or chronic
+							mismatch), paired with an interactive <strong>1980s ↔ Today</strong> Municipal Archives
+							wipe slider, alternate street angles, and linked field notes.
+						</p>
+					</div>
+
+					<div class="pillar">
+						<strong>Landlord X-Ray &amp; Building Health</strong>
+						<p>
+							Unmask shell LLCs via HPD &amp; NYS DOS, inspect ACRIS deeds, mortgages &amp; leases,
+							open condo/co-op floor-by-line stacking plans, and track rent-stabilization history,
+							energy grades, façade safety, sidewalk sheds, and Council District scorecards.
 						</p>
 					</div>
 				</div>
-			</div>
 
-			<div class="clusters-note">
-				<span class="kicker">Why Clusters Instead of Neighborhoods?</span>
-				<p>
-					Official city maps group storefronts by ZIP code or census neighborhood, which often blurs
-					together bustling avenues and struggling stretches, or splits a single shopping corridor
-					right down the middle.
+				<p class="rate-note">
+					<strong>Why you’ll see two citywide rates:</strong>
+					Our building-level rate (<strong>{pct(cityState.currentRate, 1)}</strong> across
+					{numFmt(cityState.totalStorefronts)} tracked storefronts) comes from NYC DOF filings
+					updated with live {liveLabels.fullRange} openings &amp; closings — the only public dataset
+					published door by door. We benchmark it on the homepage and
+					<a href="/trends">Trends</a> against the NYC Comptroller / Live XYZ quarterly street census
+					(<strong>{hl ? pct(hl.vacancyRate, 2) : '11.32%'}</strong> across
+					{hl ? numFmt(hl.totalStorefronts) : '141,744'} storefronts in {hl?.quarter || '2026 Q3'}),
+					which includes smaller RPIE-exempt buildings.
 				</p>
-				<p>
-					The {numFmt(meta.clusterCount)} clusters here take a cue from Supreme Court Justice Anthony
-					Kennedy, who argued in redistricting opinions like
-					<a
-						href="https://tile.loc.gov/storage-services/service/ll/usrep/usrep541/usrep541267/usrep541267.pdf"
-						target="_blank"
-						rel="noopener noreferrer"><em>Vieth v. Jubelirer</em> (PDF) ↗</a
-					>
-					that modern data and simple geometric rules (keeping regions compact and contiguous) can
-					reveal real communities on the ground rather than arbitrary lines. Neighboring blocks with
-					similar vacancy rates are grouped from the street up into tight, street-aligned pockets so
-					real patterns stand out cleanly.
-				</p>
-			</div>
+			</section>
 
-			<div class="prose">
+			<!-- 3. Origin Story & Author -->
+			<section class="sec origin">
 				<span class="kicker">How This Started</span>
 				<p>
-					This started as a Thanksgiving Day project with Gemini Neon after reading Mark Levine’s
+					This began as a Thanksgiving Day project with <strong>Gemini Neon</strong> after reading
+					Mark Levine’s
 					<a
 						href="https://x.com/marklevinenyc/status/2125612130007134597?s=46"
 						target="_blank"
@@ -122,15 +208,13 @@
 						href="https://comptroller.nyc.gov/services/for-the-public/storefront-vacancy/dashboard/"
 						target="_blank"
 						rel="noopener noreferrer">Storefront Vacancy Dashboard ↗</a
-					>
-					— I’ve followed Mark’s local data updates since his COVID-era posts and wanted to see how
-					much deeper NYC’s public data could take us, street by street and building by building.
+					>. I’ve followed Mark’s local data updates since his COVID-era posts and wanted to see how
+					much deeper NYC’s public records could take us, street by street and door by door.
 				</p>
-
 				<p>
-					I’m Paul Wolpe, a New Yorker who wants to see this city thrive, and co-founder of the
-					<strong>Wonderful West 15th Street Block Association</strong>. Everything here is open
-					source (MIT) on
+					I’m <strong>Paul Wolpe</strong>, a New Yorker who wants to see this city thrive, and
+					co-founder of the <strong>Wonderful West 15th Street Block Association</strong>. Everything
+					here is open source (MIT) on
 					<a
 						href="https://github.com/pwolpe/nyc-storefront"
 						target="_blank"
@@ -139,128 +223,35 @@
 					— journalists, researchers, block associations, and other cities are welcome to inspect
 					and build on it.
 				</p>
-			</div>
+			</section>
 
-			<div class="hood-section">
-				<span class="kicker">What’s Under the Hood</span>
-				<div class="hood-grid">
-					<div class="hood-card">
-						<strong>Block-level architecture</strong>
-						<p>
-							Every street elevation is raycast live from NYC MapPLUTO parcel polygons, showing true
-							building widths, heights, corner wraps, chronic multi-year vacancies, rent-stabilized
-							lots, historic districts, unused air rights (FAR), and a playable 2019–{dofYear} Time
-							Machine.
-						</p>
-					</div>
-					<div class="hood-card">
-						<strong>Two-layer truth &amp; Live Pulse</strong>
-						<p>
-							Annual DOF tax filings are cleaned of duplicate Feb/June reports (~1,700/yr) and
-							scrambled 2023+ codes, then layered with live Google Places checks, DOB demolition &amp;
-							buildout permits, and liquor filings across every building, block, cluster, and the
-							dated citywide Live Pulse feed.
-						</p>
-					</div>
-					<div class="hood-card">
-						<strong>Landlord X-Ray, Scorecards &amp; Finance</strong>
-						<p>
-							Unmasks shell LLCs via NYC HPD and the NY State Dept. of State LLC registry, pairs them
-							with NYC ACRIS deeds, mortgages &amp; commercial leases, and publishes shareable
-							Landlord &amp; City Council District scorecards.
-						</p>
-					</div>
-					<div class="hood-card">
-						<strong>Condo, Co-op &amp; Building Health</strong>
-						<p>
-							Unlock interactive floor-by-line stacking plans built from the NYC DOF 2027 Property
-							Assessment Roll and unit-level sales — alongside rent-stabilization history, estimated
-							taxes, LL33 energy grades, HPD violations, LL11 façade safety, tax abatements, and
-							City Marshal evictions.
-						</p>
-					</div>
-					<div class="hood-card">
-						<strong>Unified Timeline, Tenant Eras &amp; Live Photos</strong>
-						<p>
-							Every building weaves DOF occupancy shifts, former-to-active tenant eras, DOB permits,
-							ACRIS sales, and live 2026 openings into one chronological timeline — alongside Street
-							View, live Google Places photos, asking-rent detection, and 1940s tax-photo / ZoLa
-							links.
-						</p>
-					</div>
+			<!-- 4. Concise Categorized Dataset Index -->
+			<section class="sec">
+				<span class="kicker">Public Data &amp; Imagery Sources</span>
+				<div class="ds-groups">
+					{#each datasetGroups as g}
+						<div class="ds-row">
+							<span class="ds-cat">{g.label}</span>
+							<div class="ds-chips">
+								{#each g.items as item}
+									<span class="ds-chip">{item}</span>
+								{/each}
+							</div>
+						</div>
+					{/each}
 				</div>
-			</div>
+			</section>
 
-			<div class="sources">
-				<span class="kicker">Public Data Sources</span>
-				<dl class="src-grid">
-					<dt>Storefront Registry</dt>
-					<dd>
-						NYC Dept. of Finance (2019–{dofYear} filings, cleaned of duplicate Feb/June reports and
-						scrambled 2023+ activity codes)
-					</dd>
-
-					<dt>Quarterly Trends</dt>
-					<dd>NYC Comptroller / Live XYZ Storefront Vacancy Census (2023 Q3 – 2026 Q3)</dd>
-
-					<dt>Parcels, Zoning &amp; Landmarks</dt>
-					<dd>
-						NYC Planning MapPLUTO (lot footprints, built vs. allowed FAR air rights, LPC Historic
-						Districts &amp; Landmarks) and CSCL Street Centerlines
-					</dd>
-
-					<dt>Deeds, Mortgages &amp; Leases</dt>
-					<dd>
-						NYC Dept. of Finance ACRIS Real Property Master &amp; Legals (recorded sales,
-						refinancings, commercial leases, air-rights transfers, and zoning lot mergers)
-					</dd>
-
-					<dt>Condo, Co-op &amp; Building Health</dt>
-					<dd>
-						NYC DOF FY2027 Property Valuation &amp; Assessment Roll (unit square footage, common
-						interest %, tax class, owners), DOF Annualized &amp; Rolling Sales (through 2026) with
-						same-block comps, DOF Co-op/Condo Comparable NOI valuations, DOF Rent Stabilization
-						counts (2018–2024 via NYCDB / JustFix), DOF Property Tax Exemptions &amp; Abatements
-						(421-a, J-51, ICAP), DOF Tax Lien Sale Lists, NYC Local Law 84 / 33 Building Energy Grades
-						&amp; GHG emissions, DOB Local Law 11 (FISP) Façade Safety Inspections (Safe / SWARMP /
-						Unsafe), NYC Dept. of Investigation City Marshal Executed Evictions (2017–2026), NYC HPD
-						Open Housing Violations &amp; Annual Bedbug Reports (through 2026), and active DOB
-						Sidewalk Shed permits
-					</dd>
-
-					<dt>Ownership &amp; Shell LLCs</dt>
-					<dd>
-						NYC HPD Building Registrations &amp; Contacts (residential/mixed-use) and NY State Dept.
-						of State Active Corporations &amp; LLC Registry (pure-commercial properties)
-					</dd>
-
-					<dt>Tenants &amp; City Records</dt>
-					<dd>
-						NYC DOHMH Restaurant Inspections, DCWP Operating Businesses, Open Restaurants Archive
-						(2020–2023), OATH Historical Enforcement, DOB Permits, and 311 Service Requests
-					</dd>
-
-					<dt>Post-{dofYear} Live Signals</dt>
-					<dd>
-						NY State Liquor Authority active/pending licenses, NYC DOB NOW buildout, sign,
-						demolition (DM) &amp; new-building (NB) permits, Google Places live status &amp; photos,
-						Google Street View, and live local web reporting
-					</dd>
-
-					<dt>Corridor Context &amp; Safety</dt>
-					<dd>
-						NYC SBS Business Improvement Districts (<code>7jdm-inj8</code>), MTA Subway Station
-						Monthly Ridership (<code>ak4z-sape</code>), and NYC DOT Vision Zero Priority Corridors
-						(<code>36nr-7fbp</code>), Priority Intersections (<code>tmt9-43em</code>), and Street
-						Improvement Projects (<code>if4c-w48d</code>)
-					</dd>
-				</dl>
-			</div>
-
-			<div class="foot-row">
+			<footer class="foot-row">
 				<a href="/" class="back-btn">← Back to NYC Map</a>
-				<span class="foot-meta">MIT Open Source</span>
-			</div>
+				<div class="foot-links">
+					<a href="/pulse">Live Pulse</a>
+					<span>·</span>
+					<a href="/trends">Trends</a>
+					<span>·</span>
+					<span>MIT Open Source</span>
+				</div>
+			</footer>
 		</article>
 	</main>
 </div>
@@ -276,16 +267,16 @@
 	.about-wrap {
 		flex: 1;
 		width: 100%;
-		max-width: 720px;
+		max-width: 780px;
 		margin: 0 auto;
-		padding: 36px 20px 64px;
+		padding: 32px 20px 64px;
 	}
 
 	.about-card {
 		padding: 28px 32px;
 		display: flex;
 		flex-direction: column;
-		gap: 20px;
+		gap: 22px;
 	}
 
 	.about-hero {
@@ -295,9 +286,10 @@
 	}
 
 	.about-card h1 {
-		font-size: 26px;
+		font-size: 27px;
 		letter-spacing: -0.028em;
-		line-height: 1.15;
+		line-height: 1.14;
+		margin: 0;
 	}
 
 	.lead {
@@ -305,13 +297,12 @@
 		font-size: 15px;
 		line-height: 1.62;
 		color: var(--ink);
-		font-weight: 400;
 	}
 
 	.hero-stats {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 8px;
+		gap: 10px;
 		margin-top: 8px;
 		padding-top: 12px;
 		border-top: 1px solid var(--rule);
@@ -320,163 +311,189 @@
 	.hs-cell {
 		display: flex;
 		flex-direction: column;
-		gap: 1px;
+		gap: 2px;
 	}
 
 	.hs-cell strong {
 		font-family: var(--font-mono);
-		font-size: 16px;
+		font-size: 17px;
 		font-weight: 700;
 		color: var(--ink);
 		letter-spacing: -0.02em;
 	}
 
 	.hs-cell span {
-		font-size: 11px;
+		font-size: 11.5px;
 		color: var(--muted);
+		line-height: 1.35;
 	}
 
-	.prose {
-		padding-top: 16px;
+	.sec {
+		padding-top: 18px;
 		border-top: 1px solid var(--rule);
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
+		gap: 11px;
 	}
 
-	.prose p {
-		margin: 0;
-		font-size: 14px;
-		line-height: 1.65;
-		color: var(--ink-soft);
-	}
-
-	.clusters-note p strong {
-		color: var(--ink);
-		font-weight: 600;
-	}
-
-	.prose a,
-	.clusters-note a {
-		color: var(--ink);
-		text-decoration: underline;
-		text-decoration-color: var(--line);
-		text-underline-offset: 3px;
-		transition: color 0.12s ease, text-decoration-color 0.12s ease;
-	}
-
-	.prose a:hover,
-	.clusters-note a:hover {
-		color: var(--accent);
-		text-decoration-color: var(--accent);
-	}
-
-	.clusters-note,
-	.hood-section,
-	.sources {
-		padding-top: 16px;
-		border-top: 1px solid var(--rule);
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-	}
-
-	.clusters-note p {
-		margin: 0;
-		font-size: 14px;
-		line-height: 1.65;
-		color: var(--ink-soft);
-	}
-
-	.hood-grid {
+	.pillar-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 10px;
 	}
 
-	.hood-card {
-		padding: 11px 13px;
+	.pillar {
+		padding: 12px 14px;
 		border-radius: var(--radius-sm);
 		background: var(--page);
 		border: 1px solid var(--rule);
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		gap: 5px;
 	}
 
-	.hood-card strong {
-		font-size: 12.5px;
+	.pillar strong {
+		font-size: 13px;
+		font-weight: 650;
+		color: var(--ink);
+	}
+
+	.pillar p {
+		margin: 0;
+		font-size: 12.75px;
+		line-height: 1.55;
+		color: var(--ink-soft);
+	}
+
+	.rate-note {
+		margin: 2px 0 0;
+		padding: 10px 13px;
+		border-radius: var(--radius-sm);
+		background: var(--quiet);
+		border: 1px solid var(--rule);
+		font-size: 12.75px;
+		line-height: 1.55;
+		color: var(--ink-soft);
+	}
+
+	.rate-note strong {
+		color: var(--ink);
+	}
+
+	.origin p {
+		margin: 0;
+		font-size: 14px;
+		line-height: 1.65;
+		color: var(--ink-soft);
+	}
+
+	.origin strong {
+		color: var(--ink);
 		font-weight: 600;
+	}
+
+	.about-card a:not(.back-btn) {
 		color: var(--ink);
+		text-decoration: underline;
+		text-decoration-style: dotted;
+		text-decoration-color: rgba(24, 24, 27, 0.35);
+		text-underline-offset: 3px;
+		transition: color 0.12s ease, text-decoration-color 0.12s ease;
 	}
 
-	.hood-card p {
-		margin: 0;
-		font-size: 12px;
-		line-height: 1.5;
-		color: var(--muted);
+	.about-card a:not(.back-btn):hover {
+		color: var(--accent);
+		text-decoration-style: solid;
+		text-decoration-color: currentColor;
 	}
 
-	.src-grid {
+	.ds-groups {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.ds-row {
 		display: grid;
-		grid-template-columns: 175px 1fr;
-		gap: 6px 14px;
-		margin: 0;
-		font-size: 12.5px;
+		grid-template-columns: 165px minmax(0, 1fr);
+		gap: 10px;
+		align-items: start;
 	}
 
-	.src-grid dt {
+	.ds-cat {
 		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--ink);
-		font-weight: 500;
+		font-size: 10.5px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--muted);
+		padding-top: 4px;
 	}
 
-	.src-grid dd {
-		margin: 0;
-		color: var(--muted);
+	.ds-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+	}
+
+	.ds-chip {
+		font-size: 11.5px;
+		line-height: 1.35;
+		padding: 3px 8px;
+		border-radius: 5px;
+		background: var(--page);
+		border: 1px solid var(--rule);
+		color: var(--ink-soft);
 	}
 
 	.foot-row {
-		padding-top: 14px;
+		margin-top: 4px;
+		padding-top: 16px;
 		border-top: 1px solid var(--rule);
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
-	}
-
-	.back-btn,
-	.foot-meta {
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		font-weight: 500;
-		text-decoration: none;
-		color: var(--muted);
+		flex-wrap: wrap;
 	}
 
 	.back-btn {
+		font-family: var(--font-mono);
+		font-size: 12px;
+		font-weight: 600;
 		color: var(--ink);
+		text-decoration: none;
+		padding: 6px 11px;
+		border-radius: 6px;
+		border: 1px solid var(--line);
+		background: var(--page);
+		transition: background 0.12s ease;
 	}
 
 	.back-btn:hover {
-		color: var(--accent);
+		background: var(--quiet);
+	}
+
+	.foot-links {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--muted);
 	}
 
 	@media (max-width: 640px) {
 		.about-card {
-			padding: 20px;
+			padding: 20px 18px;
 		}
 		.hero-stats,
-		.hood-grid,
-		.src-grid {
+		.pillar-grid {
 			grid-template-columns: 1fr;
 		}
-		.src-grid {
-			gap: 2px;
-		}
-		.src-grid dd {
-			margin-bottom: 8px;
+		.ds-row {
+			grid-template-columns: 1fr;
+			gap: 5px;
 		}
 	}
 </style>

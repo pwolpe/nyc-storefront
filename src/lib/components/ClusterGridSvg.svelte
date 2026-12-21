@@ -1,3 +1,7 @@
+<script module lang="ts">
+	export type MapOverlayMode = 'none' | 'activity' | 'safety';
+</script>
+
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import type {
@@ -7,16 +11,20 @@
 		SegmentSummary,
 		ContextStreetLine
 	} from '$lib/types';
-	import type { AdjustedSegmentResult } from '$lib/currentVacancy';
+	import { getLivePeriodLabels, type AdjustedSegmentResult } from '$lib/currentVacancy';
 	import { pct } from '$lib/format';
 
 	interface Props {
 		shard: ClusterShard;
 		clustersData: ClustersFile;
 		adjustedBySegId?: Map<string, AdjustedSegmentResult>;
+		liveClusterRateById?: Record<string, number>;
+		currentClusterRate?: number | null;
 		safetyCorridorBySegId?: Record<string, string>;
 		safetyCornerBySegId?: Record<string, string>;
-		highlightSafety?: boolean;
+		safetyCorridorNames?: string[];
+		overlayMode?: MapOverlayMode;
+		onOverlayChange?: (mode: MapOverlayMode) => void;
 		highlightedStreetSlug?: string | null;
 		highlightedSegId?: string | null;
 		highlightedNeighborId?: string | null;
@@ -29,9 +37,13 @@
 		shard,
 		clustersData,
 		adjustedBySegId = new Map(),
+		liveClusterRateById = {},
+		currentClusterRate = null,
 		safetyCorridorBySegId = {},
 		safetyCornerBySegId = {},
-		highlightSafety = false,
+		safetyCorridorNames = [],
+		overlayMode = 'none',
+		onOverlayChange = () => {},
 		highlightedStreetSlug = null,
 		highlightedSegId = null,
 		highlightedNeighborId = null,
@@ -56,13 +68,28 @@
 	let hoveredSeg = $state<SegmentSummary | null>(null);
 	let hoveredContext = $state<ContextStreetLine | null>(null);
 	let hoveredNeighborId = $state<string | null>(null);
-	let safetyLegendHover = $state(false);
-	let safetyPinned = $state(false);
 
-	const safetySegCount = $derived(Object.keys(safetyCorridorBySegId).length);
-	const safetySpotlight = $derived(
-		safetySegCount > 0 && (highlightSafety || safetyLegendHover || safetyPinned)
+	const dofYear = $derived(
+		clustersData.meta.latestDofYear ??
+			clustersData.meta.dofHistory?.[clustersData.meta.dofHistory.length - 1]?.year ??
+			2025
 	);
+	const liveLabels = $derived(getLivePeriodLabels(dofYear));
+	const safetySegCount = $derived(Object.keys(safetyCorridorBySegId).length);
+	const activitySegCount = $derived.by(() => {
+		let count = 0;
+		for (const adj of adjustedBySegId.values()) {
+			if (adj.activityCount > 0) count++;
+		}
+		return count;
+	});
+	const safetySpotlight = $derived(safetySegCount > 0 && overlayMode === 'safety');
+	const activitySpotlight = $derived(activitySegCount > 0 && overlayMode === 'activity');
+	const hasAnyOverlay = $derived(safetySegCount > 0 || activitySegCount > 0);
+
+	function toggleOverlay(target: MapOverlayMode) {
+		onOverlayChange(overlayMode === target ? 'none' : target);
+	}
 
 	const activeNeighborId = $derived(hoveredNeighborId ?? highlightedNeighborId);
 
@@ -115,7 +142,6 @@
 	let stageEl = $state<HTMLDivElement | null>(null);
 	$effect(() => {
 		void shard.cluster.id;
-		safetyPinned = false;
 		stageEl?.scrollTo(0, 0);
 	});
 	const FRAME_L = MARGIN_LEFT - 4;
@@ -441,8 +467,10 @@
 						? pref.split('-')[0].trim()
 						: pref;
 
-			const rateText = pct(nb.vacancy_rate, 0);
-			const diffPts = (nb.vacancy_rate - shard.cluster.vacancy_rate) * 100;
+			const nbRate = liveClusterRateById[nb.id] ?? nb.vacancy_rate;
+			const selfRate = currentClusterRate ?? shard.cluster.vacancy_rate;
+			const rateText = pct(nbRate, 0);
+			const diffPts = (nbRate - selfRate) * 100;
 			const diffText = `${diffPts >= 0 ? '+' : ''}${diffPts.toFixed(1)} pts`;
 			const fullRestText = `${shortLabel} · ${rateText}`;
 			const pillW = Math.max(96, Math.min(280, fullRestText.length * 6.25 + 24));
@@ -759,34 +787,76 @@
 		<div class="bp-bar-left">
 			<span class="bp-meta">
 				{Math.abs(shard.gridAngleDeg) >= 2
-					? `GRID STRAIGHTENED ${shard.gridAngleDeg > 0 ? '+' : ''}${shard.gridAngleDeg.toFixed(1)}°`
-					: 'NORTH-SOUTH GRID'}
+					? `GRID ${shard.gridAngleDeg > 0 ? '+' : ''}${shard.gridAngleDeg.toFixed(0)}°`
+					: 'NORTH-SOUTH'}
 			</span>
+			<div class="bp-legend" aria-label="Vacancy color scale">
+				<span class="lg-item"><i style="background:#c6c6bf"></i>0%</span>
+				<span class="lg-item"><i style="background:#ebb09c"></i>1–9%</span>
+				<span class="lg-item"><i style="background:#e4724e"></i>10–15%</span>
+				<span class="lg-item"><i style="background:#d9381e"></i>16–24%</span>
+				<span class="lg-item"><i style="background:#8f1422"></i>25%+</span>
+				<span class="lg-item quiet"><i style="background:#e5e5e0"></i>Res</span>
+			</div>
 		</div>
 
-		<div class="bp-legend" aria-label="Vacancy color scale">
-			<span class="lg-item"><i style="background:#c6c6bf"></i>0%</span>
-			<span class="lg-item"><i style="background:#ebb09c"></i>1–9%</span>
-			<span class="lg-item"><i style="background:#e4724e"></i>10–15%</span>
-			<span class="lg-item"><i style="background:#d9381e"></i>16–24%</span>
-			<span class="lg-item"><i style="background:#8f1422"></i>25%+</span>
-			<span class="lg-item quiet"><i style="background:#e5e5e0"></i>Res</span>
-			{#if safetySegCount > 0}
+		{#if hasAnyOverlay}
+			<div class="bp-overlays" role="group" aria-label="Map overlays">
+				<span class="ov-label">Overlay</span>
 				<button
 					type="button"
-					class="lg-item safety-lg"
-					class:active={safetyPinned || highlightSafety}
-					aria-pressed={safetyPinned}
-					onmouseenter={() => (safetyLegendHover = true)}
-					onmouseleave={() => (safetyLegendHover = false)}
-					onclick={() => (safetyPinned = !safetyPinned)}
-					title="NYC DOT 2029 Vision Zero Priority Corridors ({safetySegCount} blocks here). Hover to preview or click to spotlight."
+					class="ov-btn"
+					class:active={overlayMode === 'none'}
+					aria-pressed={overlayMode === 'none'}
+					onclick={() => onOverlayChange('none')}
 				>
-					<i class="lg-safety-line"></i>2029 Safety
+					Off
 				</button>
-			{/if}
-		</div>
+				{#if activitySegCount > 0}
+					<button
+						type="button"
+						class="ov-btn is-activity"
+						class:active={overlayMode === 'activity'}
+						aria-pressed={overlayMode === 'activity'}
+						onclick={() => toggleOverlay('activity')}
+						title="Spotlight {activitySegCount} blocks with {liveLabels.fullRange} reopenings, closings, evictions, or filings"
+					>
+						<i class="ov-dot activity" aria-hidden="true"></i>{liveLabels.shortRange} Changes
+					</button>
+				{/if}
+				{#if safetySegCount > 0}
+					<button
+						type="button"
+						class="ov-btn is-safety"
+						class:active={overlayMode === 'safety'}
+						aria-pressed={overlayMode === 'safety'}
+						onclick={() => toggleOverlay('safety')}
+						title="Spotlight {safetySegCount} blocks on NYC DOT 2029 Vision Zero Priority Corridors"
+					>
+						<i class="ov-dot safety" aria-hidden="true"></i>Street Safety
+					</button>
+				{/if}
+			</div>
+		{/if}
 	</div>
+
+	{#if safetySpotlight || activitySpotlight}
+		<div class="bp-overlay-banner" class:is-safety={safetySpotlight} class:is-activity={activitySpotlight}>
+			<span class="ob-copy">
+				{#if safetySpotlight}
+					<strong>DOT 2029 Street Safety:</strong> Highlighting {safetySegCount} {safetySegCount === 1 ? 'block' : 'blocks'} on NYC Vision Zero priority corridors{safetyCorridorNames.length > 0 ? ` (${safetyCorridorNames.slice(0, 3).join(', ')})` : ''} slated for streetscape redesigns.
+				{:else}
+					<strong>{liveLabels.fullRange} Live Changes:</strong> Highlighting {activitySegCount} {activitySegCount === 1 ? 'block' : 'blocks'} with post-DOF reopenings (green), closings/evictions (red), or active filings.
+				{/if}
+			</span>
+			<div class="ob-actions">
+				{#if safetySpotlight}
+					<a href="/trends#safety-corridors" class="ob-link">About DOT 2029 ↗</a>
+				{/if}
+				<button type="button" class="ob-clear" onclick={() => onOverlayChange('none')}>Clear</button>
+			</div>
+		</div>
+	{/if}
 
 	<!-- Straightened Architectural SVG Grid -->
 	<div class="svg-stage" bind:this={stageEl}>
@@ -1006,9 +1076,17 @@
 					{@const isActive = activeSeg?.id === item.seg.id}
 					{@const isSameStreet = !isActive && activeStreetSlug === item.seg.streetSlug}
 					{@const isSafetySeg = Boolean(safetyCorridorBySegId[item.seg.id])}
+					{@const isActivitySeg = Boolean(eff.adj && eff.adj.activityCount > 0)}
+					{@const activityUnderlayColor =
+						eff.adj?.topKind === 'evicted' || eff.adj?.topKind === 'closed'
+							? '#c4281c'
+							: eff.adj?.topKind === 'redev'
+								? '#475569'
+								: '#0e7c4f'}
 					{@const isDimmed = Boolean(
 						(activeStreetSlug && !isActive && !isSameStreet) ||
-							(safetySpotlight && !isSafetySeg && !isActive)
+							(safetySpotlight && !isSafetySeg && !isActive) ||
+							(activitySpotlight && !isActivitySeg && !isActive)
 					)}
 					{@const color = isActive && eff.rate === 0 ? '#3f3f3c' : segColor(eff.rate)}
 					{@const sw = segWidth(eff.rate, isActive, isSameStreet)}
@@ -1032,14 +1110,26 @@
 							}
 						}}
 					>
-						{#if isSafetySeg && !isActive}
-							<!-- Whisper-quiet architectural amber underlay marking 2029 Vision Zero Priority Corridor blocks -->
+						{#if safetySpotlight && isSafetySeg && !isActive}
+							<!-- Explicit amber underlay only when Street Safety overlay is turned on -->
 							<path
 								d={item.d}
 								fill="none"
 								stroke="#f59e0b"
-								stroke-opacity={safetySpotlight ? 0.48 : 0.2}
-								stroke-width={safetySpotlight ? sw + 7 : sw + 5}
+								stroke-opacity="0.48"
+								stroke-width={sw + 7}
+								stroke-linecap="round"
+								stroke-linejoin="round"
+								class="vz-underlay"
+							/>
+						{:else if activitySpotlight && isActivitySeg && !isActive}
+							<!-- Explicit live-change halo when 2026 Changes overlay is turned on -->
+							<path
+								d={item.d}
+								fill="none"
+								stroke={activityUnderlayColor}
+								stroke-opacity="0.34"
+								stroke-width={sw + 7}
 								stroke-linecap="round"
 								stroke-linejoin="round"
 								class="vz-underlay"
@@ -1101,9 +1191,10 @@
 			<g class="neighbor-pills-layer" clip-path="url(#map-frame-clip)">
 				{#each blueprint.neighbors as item (item.nb.id)}
 					{@const isNbHot = activeNeighborId === item.nb.id}
+					{@const nbLiveRate = liveClusterRateById[item.nb.id] ?? item.nb.vacancy_rate}
 					{#if item.showAtRest || isNbHot}
 						{@const txt = isNbHot
-							? `${item.label} · ${pct(item.nb.vacancy_rate, 1)} (${item.diffText}) ↗`
+							? `${item.label} · ${pct(nbLiveRate, 1)} (${item.diffText}) ↗`
 							: `${item.label} · ${item.rateText} ↗`}
 						{@const restW = Math.max(item.pillW + 12, txt.length * 6.2 + 20)}
 						{@const w = isNbHot ? Math.max(restW, Math.min(FRAME_R - FRAME_L - 20, txt.length * 6.3 + 26)) : restW}
@@ -1171,11 +1262,11 @@
 								? ` · ${item.seg.vacantDelta > 0 ? `+${item.seg.vacantDelta}` : item.seg.vacantDelta} vs '24`
 								: ''}
 						{@const liveBits = [
-							adj && adj.reopenedCount > 0 ? `${adj.reopenedCount} reopened '26` : '',
+							adj && adj.reopenedCount > 0 ? `${adj.reopenedCount} reopened ${liveLabels.shortRange}` : '',
 							adj && adj.evictedCount > 0
-								? `${adj.evictedCount} evicted '26`
+								? `${adj.evictedCount} evicted ${liveLabels.shortRange}`
 								: adj && adj.closedCount > 0
-									? `${adj.closedCount} closed '26`
+									? `${adj.closedCount} closed ${liveLabels.shortRange}`
 									: '',
 							adj && adj.redevCount > 0 ? `${adj.redevCount} demo/redev` : '',
 							adj && adj.filingCount > 0 && adj.reopenedCount === 0 && adj.closedCount === 0
@@ -1440,31 +1531,135 @@
 		display: inline-block;
 	}
 
-	.lg-item.safety-lg {
-		border: 1px solid transparent;
+	.bp-overlays {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		padding: 2px 3px 2px 7px;
+		background: var(--quiet);
+		border-radius: 6px;
+		font-family: var(--font-mono);
+		font-size: 10px;
+	}
+
+	.ov-label {
+		color: var(--muted-light);
+		font-size: 9.5px;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		margin-right: 3px;
+	}
+
+	.ov-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		border: 0;
 		background: transparent;
+		color: var(--muted);
 		font-family: inherit;
-		font-size: inherit;
-		color: #b45309;
-		padding: 1px 6px 1px 6px;
-		margin: -1px 0;
+		font-size: 10px;
+		font-weight: 500;
+		padding: 3px 7px;
 		border-radius: 4px;
 		cursor: pointer;
-		transition: background 0.12s ease, border-color 0.12s ease;
+		white-space: nowrap;
+		transition: background 0.12s ease, color 0.12s ease;
 	}
 
-	.lg-item.safety-lg:hover,
-	.lg-item.safety-lg.active {
+	.ov-btn:hover {
+		color: var(--ink);
+	}
+
+	.ov-btn.active {
+		background: var(--panel);
+		color: var(--ink);
+		font-weight: 600;
+		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+	}
+
+	.ov-btn.is-safety.active {
 		background: #fffbeb;
-		border-color: rgba(217, 119, 6, 0.4);
+		color: #92400e;
 	}
 
-	.lg-item i.lg-safety-line {
-		width: 11px;
-		height: 5px;
-		border-radius: 2px;
-		background: rgba(245, 158, 11, 0.42);
-		border: 1px solid #d97706;
+	.ov-btn.is-activity.active {
+		background: #f0faf5;
+		color: #0e6e48;
+	}
+
+	.ov-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		display: inline-block;
+	}
+
+	.ov-dot.safety {
+		background: #d97706;
+	}
+
+	.ov-dot.activity {
+		background: #0e7c4f;
+	}
+
+	.bp-overlay-banner {
+		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		padding: 7px 16px;
+		font-size: 11.5px;
+		line-height: 1.35;
+		border-bottom: 1px solid var(--rule);
+	}
+
+	.bp-overlay-banner.is-safety {
+		background: #fffbeb;
+		color: #78350f;
+	}
+
+	.bp-overlay-banner.is-activity {
+		background: #f0faf5;
+		color: #0e5a3c;
+	}
+
+	.ob-copy strong {
+		font-weight: 600;
+	}
+
+	.ob-actions {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		font-family: var(--font-mono);
+		font-size: 10px;
+	}
+
+	.ob-link {
+		color: inherit;
+		font-weight: 600;
+		text-decoration: underline;
+		text-underline-offset: 2px;
+		white-space: nowrap;
+	}
+
+	.ob-clear {
+		border: 1px solid currentColor;
+		background: rgba(255, 255, 255, 0.72);
+		color: inherit;
+		font-family: inherit;
+		font-size: 10px;
+		font-weight: 600;
+		padding: 2px 7px;
+		border-radius: 4px;
+		cursor: pointer;
+	}
+
+	.ob-clear:hover {
+		background: #ffffff;
 	}
 
 	.vz-underlay {

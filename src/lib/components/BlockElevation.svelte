@@ -14,7 +14,12 @@
 		SegmentSummary,
 		TenantRecord
 	} from '$lib/types';
-	import { adjustLotForCurrentTruth, type AdjustedLotResult } from '$lib/currentVacancy';
+	import {
+		adjustLotForCurrentTruth,
+		computePostDofTimelineYears,
+		getLivePeriodLabels,
+		type AdjustedLotResult
+	} from '$lib/currentVacancy';
 
 	interface Props {
 		segment: SegmentDetail;
@@ -48,12 +53,55 @@
 		clusterId
 	}: Props = $props();
 
-	// Single best current truth per lot (folds verified post-DOF reopenings & closings/evictions directly onto facades)
+	const liveLabels = $derived(getLivePeriodLabels(dofYear));
+	const latestAvailYear = $derived(
+		availableYears.length > 0 ? Math.max(...availableYears) : dofYear
+	);
+
+	// ⏳ Block Time Machine: official annual DOF stops (2019–2025) + dated post-DOF live stops (2026 Est., 2027 Est.…)
+	const postDofYears = $derived(
+		computePostDofTimelineYears({
+			dofYear: latestAvailYear,
+			lots: [...sideA, ...sideB],
+			signals: { openingsByBbl, closingsByBbl, liveByBbl }
+		})
+	);
+	const dofTimelineYears = $derived.by(() => {
+		if (availableYears.length >= 2) return availableYears;
+		if (postDofYears.length > 0) return [latestAvailYear];
+		return [] as number[];
+	});
+	const timelineYears = $derived([...dofTimelineYears, ...postDofYears]);
+	const latestStop = $derived(
+		postDofYears.length > 0 ? postDofYears[postDofYears.length - 1] : latestAvailYear
+	);
+
+	let selectedYear = $state<number>(2025);
+	let isPlaying = $state<boolean>(false);
+	let tmTouched = $state<boolean>(false);
+	let playTimer: ReturnType<typeof setInterval> | null = null;
+
+	const isViewingPostDof = $derived(selectedYear > latestAvailYear);
+	const isViewingNow = $derived(selectedYear === latestStop);
+
+	// Single best truth per lot as of `selectedYear` (only signals dated <= selectedYear apply on post-DOF stops)
 	const adjustedSideA = $derived(
-		sideA.map((l) => adjustLotForCurrentTruth(l, { openingsByBbl, closingsByBbl, liveByBbl }))
+		sideA.map((l) =>
+			adjustLotForCurrentTruth(
+				l,
+				{ openingsByBbl, closingsByBbl, liveByBbl },
+				{ asOfYear: isViewingPostDof ? selectedYear : latestStop, dofYear: latestAvailYear }
+			)
+		)
 	);
 	const adjustedSideB = $derived(
-		sideB.map((l) => adjustLotForCurrentTruth(l, { openingsByBbl, closingsByBbl, liveByBbl }))
+		sideB.map((l) =>
+			adjustLotForCurrentTruth(
+				l,
+				{ openingsByBbl, closingsByBbl, liveByBbl },
+				{ asOfYear: isViewingPostDof ? selectedYear : latestStop, dofYear: latestAvailYear }
+			)
+		)
 	);
 	const adjustedByLotId = $derived.by(() => {
 		const m = new Map<string, AdjustedLotResult>();
@@ -61,37 +109,13 @@
 		for (const r of adjustedSideB) m.set(r.lot.id, r);
 		return m;
 	});
-	const hasCurrentLiveChanges = $derived(
-		adjustedSideA.some((r) => r.changed) || adjustedSideB.some((r) => r.changed)
-	);
 
-	// ⏳ Block Time Machine (playable scrubber across DOF years + 'Now' when post-DOF changes exist)
-	const NOW_YEAR = 9999;
-	const latestAvailYear = $derived(
-		availableYears.length > 0 ? Math.max(...availableYears) : dofYear
-	);
-	const latestStop = $derived(hasCurrentLiveChanges ? NOW_YEAR : latestAvailYear);
-	let selectedYear = $state<number>(2025);
-	let isPlaying = $state<boolean>(false);
-	let tmTouched = $state<boolean>(false);
-	let playTimer: ReturnType<typeof setInterval> | null = null;
-
-	const timelineYears = $derived.by(() => {
-		if (availableYears.length >= 2) {
-			return hasCurrentLiveChanges ? [...availableYears, NOW_YEAR] : availableYears;
-		}
-		if (hasCurrentLiveChanges) {
-			return [dofYear, NOW_YEAR];
-		}
-		return [] as number[];
-	});
-
-	const isViewingNow = $derived(
-		selectedYear === NOW_YEAR || (!hasCurrentLiveChanges && selectedYear >= latestAvailYear)
-	);
+	function isPostDofYear(yr: number): boolean {
+		return yr > latestAvailYear;
+	}
 
 	function formatStopLabel(yr: number): string {
-		return yr === NOW_YEAR ? 'Now' : String(yr);
+		return isPostDofYear(yr) ? `${yr} Est.` : String(yr);
 	}
 
 	function stopPlayback() {
@@ -198,8 +222,12 @@
 	}
 
 	function projectLotToYear(lot: BlockLot, year: number): BlockLot {
-		if (year === NOW_YEAR) {
-			return adjustedByLotId.get(lot.id)?.lot ?? lot;
+		if (year > latestAvailYear) {
+			return adjustLotForCurrentTruth(
+				lot,
+				{ openingsByBbl, closingsByBbl, liveByBbl },
+				{ asOfYear: year, dofYear: latestAvailYear }
+			).lot;
 		}
 		if (year >= latestAvailYear) return lot;
 		const bbls = new Set<string>();
@@ -241,14 +269,14 @@
 	}
 
 	const displaySideA = $derived(
-		isViewingNow
+		isViewingPostDof
 			? adjustedSideA.map((r) => r.lot)
 			: selectedYear >= latestAvailYear
 				? sideA
 				: sideA.map((l) => projectLotToYear(l, selectedYear))
 	);
 	const displaySideB = $derived(
-		isViewingNow
+		isViewingPostDof
 			? adjustedSideB.map((r) => r.lot)
 			: selectedYear >= latestAvailYear
 				? sideB
@@ -363,7 +391,7 @@
 	}
 
 	function getLotAdj(lot: BlockLot): AdjustedLotResult | null {
-		if (!isViewingNow) return null;
+		if (!isViewingPostDof) return null;
 		return adjustedByLotId.get(lot.id) ?? null;
 	}
 
@@ -552,39 +580,63 @@
 		return true;
 	}
 
-	const legendItems = $derived.by(() => {
+	const legendGroups = $derived.by(() => {
 		const all = [...displaySideA, ...displaySideB];
-		const defs: Array<{ key: SpotlightKey; sw: string; label: string }> = [
-			{ key: 'chronic', sw: 'chronic', label: '3+ yr empty' },
-			{ key: 'closed', sw: 'closed-live', label: `Closed / Evicted since ${dofYear}` },
-			{ key: 'vacant', sw: 'vacant', label: 'Vacant' },
-			{ key: 'reopened', sw: 'reopened', label: `Reopened since ${dofYear}` },
-			{ key: 'redev', sw: 'redev', label: 'Demo / Redev' },
-			{ key: 'filing', sw: 'filing', label: `Post-${dofYear} filing` },
-			{ key: 'occupied', sw: 'occupied', label: 'Open' },
-			{ key: 'mixed', sw: 'mixed', label: 'Mixed' },
-			{ key: 'residential', sw: 'residential', label: 'Residential' },
-			{ key: 'rentstab', sw: 'rentstab', label: 'Rent-Stab' },
-			{ key: 'civic', sw: 'civic', label: 'Civic' }
+		const statusDefs: Array<{ key: SpotlightKey; sw: string; label: string; title: string }> = [
+			{ key: 'vacant', sw: 'vacant', label: 'Vacant', title: 'Vacant storefronts' },
+			{ key: 'occupied', sw: 'occupied', label: 'Open', title: 'Occupied storefronts' },
+			{ key: 'mixed', sw: 'mixed', label: 'Mixed', title: 'Mixed open & vacant storefronts' },
+			{ key: 'residential', sw: 'residential', label: 'Res', title: 'Residential-only buildings' },
+			{ key: 'civic', sw: 'civic', label: 'Civic', title: 'Civic / institutional / park lots' }
 		];
-		return defs
-			.map((d) => ({ ...d, count: all.filter((l) => lotMatchesSpotlight(l, d.key)).length }))
-			.filter((d) => d.count > 0);
+		const signalDefs: Array<{ key: SpotlightKey; sw: string; label: string; title: string }> = [
+			{ key: 'chronic', sw: 'chronic', label: '3+ yr', title: 'Empty 3+ consecutive years' },
+			{ key: 'closed', sw: 'closed-live', label: `Closed ${liveLabels.shortRange}`, title: `Closed or evicted since DOF ${dofYear}` },
+			{ key: 'reopened', sw: 'reopened', label: `Reopened ${liveLabels.shortRange}`, title: `Verified reopened since DOF ${dofYear}` },
+			{ key: 'redev', sw: 'redev', label: 'Redev', title: 'Demolition or redevelopment' },
+			{ key: 'filing', sw: 'filing', label: `${liveLabels.shortRange} Filing`, title: `Post-${dofYear} commercial filing` },
+			{ key: 'rentstab', sw: 'rentstab', label: 'Rent-Stab', title: 'Buildings with registered rent-stabilized units' }
+		];
+		const mapGroup = (defs: typeof statusDefs) =>
+			defs
+				.map((d) => ({ ...d, count: all.filter((l) => lotMatchesSpotlight(l, d.key)).length }))
+				.filter((d) => d.count > 0);
+		return {
+			status: mapGroup(statusDefs),
+			signals: mapGroup(signalDefs)
+		};
 	});
 </script>
 
 <section class="elevation-card surface">
-	<!-- Compact Top Meta + Interactive Spotlight Legend Row -->
+	<!-- Compact Top Meta + Grouped Interactive Spotlight Legend Row -->
 	<div class="elev-meta-bar">
 		<div class="elev-legend" role="group" aria-label="Spotlight buildings by status">
-			{#each legendItems as item (item.key)}
+			{#each legendGroups.status as item (item.key)}
 				<button
 					type="button"
 					class="leg leg-btn"
 					class:active={spotlight === item.key}
 					class:dimmed={spotlight !== null && spotlight !== item.key}
 					onclick={() => (spotlight = spotlight === item.key ? null : item.key)}
-					title="Click to spotlight {item.label.toLowerCase()} buildings on this block"
+					title="Click to spotlight: {item.title}"
+				>
+					<i class="sw {item.sw}"></i>
+					<span>{item.label}</span>
+					<em class="leg-cnt">{item.count}</em>
+				</button>
+			{/each}
+			{#if legendGroups.status.length > 0 && legendGroups.signals.length > 0}
+				<span class="leg-div" aria-hidden="true"></span>
+			{/if}
+			{#each legendGroups.signals as item (item.key)}
+				<button
+					type="button"
+					class="leg leg-btn"
+					class:active={spotlight === item.key}
+					class:dimmed={spotlight !== null && spotlight !== item.key}
+					onclick={() => (spotlight = spotlight === item.key ? null : item.key)}
+					title="Click to spotlight: {item.title}"
 				>
 					<i class="sw {item.sw}"></i>
 					<span>{item.label}</span>
@@ -593,7 +645,7 @@
 			{/each}
 			{#if spotlight}
 				<button type="button" class="leg-clear" onclick={() => (spotlight = null)}>
-					Show all ×
+					All ×
 				</button>
 			{/if}
 		</div>
@@ -601,7 +653,7 @@
 			{#if loading}
 				Loading NYC PLUTO lots…
 			{:else if plutoLoaded}
-				{sideA.length + sideB.length} buildings ({sideA.length} {sideALabel} · {sideB.length} {sideBLabel})
+				{sideA.length + sideB.length} bldgs ({sideA.length} {sideALabel[0]} · {sideB.length} {sideBLabel[0]})
 			{:else}
 				DOF storefronts only
 			{/if}
@@ -1041,21 +1093,41 @@
 					{isPlaying ? '❚❚ Pause' : '▶ Time Machine'}
 				</button>
 				<div class="tm-years" role="tablist" aria-label="Select year">
-					{#each timelineYears as yr}
+					{#each dofTimelineYears as yr (yr)}
 						<button
 							type="button"
 							role="tab"
 							aria-selected={selectedYear === yr}
 							class="tm-yr"
-							class:is-now={yr === NOW_YEAR}
 							class:active={selectedYear === yr}
 							onclick={() => {
 								stopPlayback();
 								tmTouched = true;
 								selectedYear = yr;
 							}}
+							title="Official NYC DOF {yr} annual landlord filings"
 						>
-							{formatStopLabel(yr)}
+							{yr}
+						</button>
+					{/each}
+					{#if dofTimelineYears.length > 0 && postDofYears.length > 0}
+						<span class="tm-sep" aria-hidden="true"></span>
+					{/if}
+					{#each postDofYears as yr (yr)}
+						<button
+							type="button"
+							role="tab"
+							aria-selected={selectedYear === yr}
+							class="tm-yr is-est"
+							class:active={selectedYear === yr}
+							onclick={() => {
+								stopPlayback();
+								tmTouched = true;
+								selectedYear = yr;
+							}}
+							title="DOF {latestAvailYear} baseline updated with verified {yr} openings, closings, and filings"
+						>
+							<i class="tm-est-dot" aria-hidden="true"></i>{yr} Est.
 						</button>
 					{/each}
 				</div>
@@ -1152,7 +1224,18 @@
 		gap: 2px;
 	}
 
+	.tm-sep {
+		width: 1px;
+		height: 14px;
+		background: var(--line);
+		margin: 0 4px;
+		flex: none;
+	}
+
 	.tm-yr {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
 		border: 0;
 		background: transparent;
 		font-family: var(--font-mono);
@@ -1170,10 +1253,26 @@
 		color: var(--ink);
 	}
 
+	.tm-yr.is-est {
+		color: #0e6e48;
+	}
+
+	.tm-est-dot {
+		width: 5px;
+		height: 5px;
+		border-radius: 50%;
+		background: #0e7c4f;
+		display: inline-block;
+	}
+
 	.tm-yr.active {
 		background: var(--ink);
 		color: #ffffff;
 		font-weight: 600;
+	}
+
+	.tm-yr.is-est.active .tm-est-dot {
+		background: #4ade80;
 	}
 
 	.tm-stat {
@@ -1273,10 +1372,18 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 12px;
+		gap: 4px 6px;
 		font-family: var(--font-mono);
 		font-size: 10.5px;
 		color: var(--muted);
+	}
+
+	.leg-div {
+		width: 1px;
+		height: 12px;
+		background: var(--line);
+		margin: 0 3px;
+		flex: none;
 	}
 
 	.leg {
@@ -1361,6 +1468,16 @@
 
 	.sw.chronic {
 		background: #6b0f1a;
+	}
+
+	.sw.closed-live {
+		background: repeating-linear-gradient(
+			-45deg,
+			#b42318 0px,
+			#b42318 2px,
+			#f5a49c 2px,
+			#f5a49c 4px
+		);
 	}
 
 	.sw.reopened {

@@ -14,8 +14,34 @@ export function numFmt(v: number | null | undefined): string {
 	return Math.round(v).toLocaleString('en-US');
 }
 
-export function streetViewUrl(lat: number, lng: number): string {
-	return `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat},${lng}`;
+export function streetViewUrl(
+	lat: number,
+	lng: number,
+	opts?: {
+		heading?: number | null;
+		pitch?: number | null;
+		panoId?: string | null;
+		cameraLat?: number | null;
+		cameraLng?: number | null;
+	}
+): string {
+	const vLat =
+		opts?.cameraLat != null && Number.isFinite(opts.cameraLat) ? opts.cameraLat : lat;
+	const vLng =
+		opts?.cameraLng != null && Number.isFinite(opts.cameraLng) ? opts.cameraLng : lng;
+	const params = new URLSearchParams({
+		api: '1',
+		map_action: 'pano',
+		viewpoint: `${vLat},${vLng}`
+	});
+	if (opts?.panoId) params.set('pano', opts.panoId);
+	if (opts?.heading != null && Number.isFinite(opts.heading)) {
+		params.set('heading', String(Math.round(opts.heading * 10) / 10));
+	}
+	if (opts?.pitch != null && Number.isFinite(opts.pitch)) {
+		params.set('pitch', String(Math.round(opts.pitch)));
+	}
+	return `https://www.google.com/maps/@?${params.toString()}`;
 }
 
 export function rateTone(rate: number): 'hot' | 'steady' | 'thriving' {

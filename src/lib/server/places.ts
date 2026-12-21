@@ -10,21 +10,39 @@ export interface LivePlaceSignal {
 	isGroundFloorRetail: boolean;
 	distanceM: number | null;
 	mapsUrl: string | null;
+	websiteUrl: string | null;
 	openNow: boolean | null;
 	photoName: string | null;
 }
 
 const placesCache = new PersistentCache<LivePlaceSignal[]>(
-	'google-places-live-v6',
+	'google-places-live-v8',
 	1000 * 60 * 60 * 48, // 48h fresh
 	2000
 );
 
 const FIELD_MASK =
-	'places.displayName,places.formattedAddress,places.businessStatus,places.rating,places.userRatingCount,places.primaryTypeDisplayName,places.types,places.location,places.googleMapsUri,places.currentOpeningHours.openNow,places.photos.name';
+	'places.displayName,places.formattedAddress,places.businessStatus,places.rating,places.userRatingCount,places.primaryTypeDisplayName,places.types,places.location,places.googleMapsUri,places.websiteUri,places.currentOpeningHours.openNow,places.photos.name';
+
+const AGGREGATOR_HOST_RE =
+	/(?:^|\.)(?:yelp\.com|mapquest\.com|yellowpages\.com|tripadvisor\.com|foursquare\.com|locu\.com|menupages\.com|seamless\.com|grubhub\.com|doordash\.com|ubereats\.com|postmates\.com|allmenus\.com|restaurantguru\.com|singleplatform\.com|groupon\.com|opentable\.com|resy\.com|zomato\.com|facebook\.com|google\.com|goo\.gl)$/i;
+
+function sanitizeWebsiteUrl(raw: string | undefined): string | null {
+	const s = (raw || '').trim();
+	if (!s) return null;
+	try {
+		const u = new URL(s);
+		if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+		const host = u.hostname.toLowerCase();
+		if (!host || AGGREGATOR_HOST_RE.test(host)) return null;
+		return u.toString();
+	} catch {
+		return null;
+	}
+}
 
 const NON_STOREFRONT_TYPE_RE =
-	/\b(corporate|office|employment|recruiting|staffing|consultant|consulting|lawyer|attorney|law\s+firm|legal|accounting|accountant|financial|investment|venture|real\s+estate\s+agency|marketing|advertising|public\s+relations|software|technology|media\s+company|holding|non-?profit|foundation|association|coworking|architect|engineering|insurance\s+agency|executive\s+search|talent\s+agency|public\s+bathroom|restroom|toilet|public_bath|tourist\s+attraction|tourist_attraction|park|playground|dog_park|historical_landmark|landmark|monument|scenic_spot|observation_deck|plaza|sports\s+school|martial\s+arts|dance\s+school|music\s+school|language\s+school)\b/i;
+	/\b(wholesaler|wholesale|showroom|manufacturer|distributor|importer|exporter|supplier|apparel\s+company|garment|textile|fashion\s+design|logistics|freight|corporate|office|employment|recruiting|staffing|consultant|consulting|lawyer|attorney|law\s+firm|legal|accounting|accountant|financial|investment|venture|real\s+estate\s+agency|marketing|advertising|public\s+relations|software|technology|media\s+company|holding|non-?profit|foundation|association|coworking|architect|engineering|insurance\s+agency|executive\s+search|talent\s+agency|public\s+bathroom|restroom|toilet|public_bath|tourist\s+attraction|tourist_attraction|park|playground|dog_park|historical_landmark|landmark|monument|scenic_spot|observation_deck|plaza|sports\s+school|martial\s+arts|dance\s+school|music\s+school|language\s+school)\b/i;
 
 const UPPER_FLOOR_ADDR_RE =
 	/(?:\b(?:suite|ste|floor|fl|room|rm|apt|unit)\s*\.?\s*[2-9]\d*[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*[2-9]\d{1,3}[a-z]?\b)/i;
@@ -39,7 +57,7 @@ function isLikelyGroundFloorRetail(p: RawPlace): boolean {
 	const combinedType = `${primary} ${types}`;
 
 	if (NON_STOREFRONT_TYPE_RE.test(primary)) return false;
-	if (/\b(?:employment_agency|corporate_office|consultant|lawyer|accounting|insurance_agency|public_bath|restroom|tourist_attraction|park|playground|dog_park|historical_landmark|monument|plaza)\b/i.test(types)) {
+	if (/\b(?:wholesaler|manufacturer|employment_agency|corporate_office|consultant|lawyer|accounting|insurance_agency|public_bath|restroom|tourist_attraction|park|playground|dog_park|historical_landmark|monument|plaza)\b/i.test(types)) {
 		return false;
 	}
 	if (/\b(?:bathroom|restroom|toilet|washroom|moneygram|western\s+union|coinstar|keyme|minute\s*key|amazon\s+hub|ups\s+access\s+point|fedex\s+onsite|studio\s+apartment|careers|recruiting|staffing|partners\s+llc|capital|advisors|holdings|ventures|consulting)\b/i.test(name)) {
@@ -94,6 +112,7 @@ interface RawPlace {
 	types?: string[];
 	location?: { latitude?: number; longitude?: number };
 	googleMapsUri?: string;
+	websiteUri?: string;
 	currentOpeningHours?: { openNow?: boolean };
 	photos?: Array<{ name?: string }>;
 }
@@ -277,6 +296,7 @@ function mapAndFilterPlaces(
 			isGroundFloorRetail: isLikelyGroundFloorRetail(p),
 			distanceM: dist,
 			mapsUrl: p.googleMapsUri?.trim() || null,
+			websiteUrl: sanitizeWebsiteUrl(p.websiteUri),
 			openNow:
 				typeof p.currentOpeningHours?.openNow === 'boolean'
 					? p.currentOpeningHours.openNow

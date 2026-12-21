@@ -11,7 +11,7 @@ import { PersistentCache } from '$lib/server/cache';
 import type { RequestHandler } from './$types';
 
 const blockBriefCache = new PersistentCache<{ summary: string; model: string }>(
-	'ai-block-brief-v2',
+	'ai-block-brief-v3',
 	1000 * 60 * 60 * 24, // 24h fresh
 	2500,
 	1000 * 60 * 60 * 24 * 14 // 14d SWR
@@ -49,13 +49,19 @@ interface BlockBriefBody {
 	priorityCorner?: string | null;
 }
 
-const SYSTEM_PROMPT = `You are a neutral NYC real estate and streetscape analyst writing a crisp 2-sentence "Block Note" for a single NYC block elevation.
+function buildSystemPrompt(hasSafetyInfo: boolean): string {
+	const safetyRule = hasSafetyInfo
+		? ' Briefly mention its 2029 Vision Zero Priority Corridor or Priority Intersection status from the data.'
+		: '';
+	return `You are a neutral NYC real estate and streetscape analyst writing a crisp 2-sentence "Block Note" for a single NYC block elevation.
 
 Rules:
 - Strictly factual and neutral — never editorialize, preach, or use hype adjectives ("vibrant", "bustling", "charming", "struggling").
-- Maximum 2 tight plain-text sentences (under 48 words total). No bullets, no markdown, no preamble.
-- Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, schools/civic sites, retail density, rent-stabilized count if notable) and briefly note if it sits on a 2029 Vision Zero Priority Corridor or Priority Intersection when provided.
-- Sentence 2: State the exact storefront VACANCY rate vs. 2024 or the surrounding area (CRITICAL: 0 of N vacant means 0% vacancy / 100% fully leased — NEVER say "0% occupancy"!). Name any confirmed 2026 reopenings, commercial evictions/closings, active filings, or 3+ yr chronic vacancies if provided (deduplicate repeated tenant names).`;
+- Maximum 2 tight plain-text sentences (under 46 words total). No bullets, no markdown, no preamble.
+- NEVER mention missing, unprovided, or absent datasets (e.g. never say "status was not provided" or "no data on file"). Only report facts explicitly present in the input.
+- Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, offices, schools/civic sites, rent-stabilized count if notable).${safetyRule}
+- Sentence 2: State the exact storefront VACANCY rate vs. 2024 or the surrounding area (CRITICAL: 0 of N vacant means 0% vacancy / 100% fully leased — NEVER say "0% occupancy"!). Name any confirmed 2026 reopenings, commercial evictions/closings, active filings, or 3+ yr chronic vacancies if provided (skip opaque LLC/address-only corporate names and just cite the street address instead; deduplicate repeated names).`;
+}
 
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const apiKey = getOpenRouterKey(platform);
@@ -152,6 +158,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		);
 	}
 
+	const hasSafetyInfo = Boolean(body.safetyCorridor?.name || body.priorityCorner);
+	const systemPrompt = buildSystemPrompt(hasSafetyInfo);
 	const model = getFastModel(platform);
 	const acceptsStream = (request.headers.get('accept') || '').includes('ndjson');
 
@@ -162,7 +170,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				streamOpenRouter({
 					apiKey,
 					model,
-					system: SYSTEM_PROMPT,
+					system: systemPrompt,
 					user: lines.join('\n'),
 					temperature: 0.15,
 					maxTokens: 140,
@@ -201,7 +209,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				const res = await streamOpenRouter({
 					apiKey,
 					model,
-					system: SYSTEM_PROMPT,
+					system: systemPrompt,
 					user: lines.join('\n'),
 					temperature: 0.15,
 					maxTokens: 140,

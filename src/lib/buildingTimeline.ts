@@ -87,12 +87,18 @@ export function buildTenantEras(
 	dossier: BuildingDossier,
 	livePlaces: BuildingLivePlace[],
 	liveReconciliation: LiveReconciliation | null,
-	chartYears: number[]
+	chartYears: number[],
+	extraFormerTenants: Array<{
+		name: string;
+		category: string;
+		firstDate: string | null;
+		lastDate: string | null;
+	}> = []
 ): TenantEraBar[] {
 	if (chartYears.length === 0) return [];
 	const minYr = chartYears[0];
 	const maxYr = chartYears[chartYears.length - 1];
-	const historicalFloor = minYr - 4; // include notable former tenants right before the 2019 DOF window (e.g. 2015–2018)
+	const historicalFloor = 1980; // surface multi-decade former storefronts (SLA Archive 1981+, Sidewalk Café, Web, OATH)
 	const seen: string[] = [];
 	const bars: TenantEraBar[] = [];
 
@@ -171,7 +177,7 @@ export function buildTenantEras(
 		);
 	}
 
-	// 2. City-registered tenants (DOHMH, DCWP, Open Restaurants, OATH)
+	// 2. City-registered tenants (DOHMH, DCWP, SLA Archive, Sidewalk Café, Open Restaurants, OATH)
 	for (const t of dossier.tenants) {
 		const y1 = parseYearFromDate(t.firstDate) || parseYearFromDate(t.lastDate);
 		const y2 = parseYearFromDate(t.lastDate) || y1;
@@ -187,7 +193,19 @@ export function buildTenantEras(
 					? `${start}`
 					: `${start}–${end}`;
 		addBar(t.name, t.category, t.status, start, end, rangeLabel);
-		if (bars.length >= 6) break;
+		if (bars.length >= 8) break;
+	}
+
+	// 3. Verified web-grounded former tenants (fills pre-2012 or non-liquor gaps)
+	for (const wt of extraFormerTenants) {
+		const y1 = parseYearFromDate(wt.firstDate) || parseYearFromDate(wt.lastDate);
+		const y2 = parseYearFromDate(wt.lastDate) || y1;
+		if (!y1 || !y2) continue;
+		const start = Math.min(y1, y2);
+		const end = Math.max(y1, y2);
+		const rangeLabel = start === end ? `${start}` : `${start}–${end}`;
+		addBar(wt.name, wt.category || 'Former Storefront', 'former', start, end, rangeLabel);
+		if (bars.length >= 8) break;
 	}
 
 	// Sort former/recent chronologically first, then active/live chronologically
@@ -198,7 +216,7 @@ export function buildTenantEras(
 		if (ca !== cb) return ca - cb;
 		return a.startYear - b.startYear || a.endYear - b.endYear;
 	});
-	return bars.slice(0, 6);
+	return bars.slice(0, 7);
 }
 
 /**

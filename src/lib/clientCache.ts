@@ -7,6 +7,7 @@ import type {
 	ClusterShard,
 	LandlordXrayResponse,
 	LiveReconciliation,
+	StreetViewAlternatesResponse,
 	StreetViewAuditResult
 } from '$lib/types';
 
@@ -17,6 +18,7 @@ export interface CachedFieldNote {
 	verdictTag?: string;
 	summary: string;
 	storyBeats?: import('$lib/types').BuildingStoryBeat[];
+	formerTenants?: import('$lib/historicalTenants').ParsedFormerTenant[];
 	citations: Array<{ title: string; url: string }>;
 	webGrounded: boolean;
 	liveReconciliation?: LiveReconciliation | null;
@@ -83,6 +85,17 @@ export const residentialClientCache = new ClientCache<import('$lib/types').Resid
 );
 export const fieldNoteClientCache = new ClientCache<CachedFieldNote>(1000 * 60 * 30, 120);
 export const visionAuditClientCache = new ClientCache<StreetViewAuditResult>(1000 * 60 * 30, 120);
+export const streetViewAlternatesClientCache = new ClientCache<StreetViewAlternatesResponse>(
+	1000 * 60 * 30,
+	120
+);
+export const vacancyDiagnosisClientCache = new ClientCache<
+	import('$lib/types').VacancyDiagnosisResult
+>(1000 * 60 * 30, 120);
+export const historicPhotoClientCache = new ClientCache<import('$lib/types').HistoricPhotoResponse>(
+	1000 * 60 * 60,
+	200
+);
 export const clusterBriefClientCache = new ClientCache<CachedClusterBrief>(1000 * 60 * 30, 80);
 
 export function getClusterShard(

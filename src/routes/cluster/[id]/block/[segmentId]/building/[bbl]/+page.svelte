@@ -11,11 +11,15 @@
 		BuildingListingSignal,
 		BuildingLivePlace,
 		BuildingStoryBeat,
+		BuildingTenantItem,
 		LandlordXrayResponse,
 		LiveReconciliation,
 		ResidentialProfile,
-		StreetViewAuditResult
+		StreetViewAuditResult,
+		VacancyDiagnosisResult
 	} from '$lib/types';
+	import type { ParsedFormerTenant } from '$lib/historicalTenants';
+	import { VACANCY_ARCHETYPE_META } from '$lib/vacancyDiagnosis';
 	import {
 		buildTenantEras,
 		buildUnifiedTimeline,
@@ -25,6 +29,7 @@
 		type TimelineEventKind
 	} from '$lib/buildingTimeline';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
+	import { formatStreetViewAddress } from '$lib/streetView';
 	import {
 		extractNotableBuildingSignals,
 		type NotableBuildingSignal
@@ -45,6 +50,7 @@
 		getMergedLiveReconciliations,
 		recordClientReconciliation,
 		residentialClientCache,
+		vacancyDiagnosisClientCache,
 		visionAuditClientCache,
 		warmBuilding,
 		xrayClientCache
@@ -55,6 +61,16 @@
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
+	import LinkedProse from '$lib/components/LinkedProse.svelte';
+	import StorefrontCheckIn from '$lib/components/StorefrontCheckIn.svelte';
+	import BuildingAskBar from '$lib/components/BuildingAskBar.svelte';
+	import { generateBuildingQuestions } from '$lib/buildingQuestions';
+	import {
+		expandStreetVariants,
+		googleMapsBuildingUrl,
+		resolveBusinessLink,
+		type ProseLinkTarget
+	} from '$lib/proseLinks';
 
 	let { data }: { data: PageData } = $props();
 
@@ -96,14 +112,13 @@
 	let loadError = $state('');
 	let dossierRetry = $state<{ bbl: string; nonce: number } | null>(null);
 
-	type EvidenceTab = 'timeline' | 'tenants' | 'permits' | 'acris' | 'oath' | 'c311';
+	type EvidenceTab = 'timeline' | 'money' | 'health' | 'tenants';
 	let activeTab = $state<EvidenceTab>('timeline');
+	let healthSubFilter = $state<'all' | 'permits' | 'oath' | 'c311'>('all');
 	let timelineView = $state<'highlights' | 'full'>('highlights');
 	let timelineFilter = $state<'all' | TimelineEventKind>('all');
 	let showRawDofTable = $state(false);
 	let showAllRows = $state(false);
-	let hoveredYear = $state<number | null>(null);
-	let pinnedYear = $state<number | null>(null);
 	let unitDrawer = $state<{ year: number; unitIdx: number | null; filter: 'all' | 'vacant' } | null>(null);
 	let evidenceEl = $state<HTMLElement | null>(null);
 
@@ -112,6 +127,7 @@
 		verdictTag?: string;
 		summary: string;
 		storyBeats?: BuildingStoryBeat[];
+		formerTenants?: ParsedFormerTenant[];
 		citations: Array<{ title: string; url: string }>;
 		webGrounded: boolean;
 		liveReconciliation?: LiveReconciliation | null;
@@ -125,6 +141,10 @@
 	let aiFieldVerifying = $state(false);
 	let earlyPlaces = $state<{ bbl: string; places: BuildingLivePlace[]; rec: LiveReconciliation | null } | null>(null);
 	let aiConfigured = $state(true);
+
+	// 🔬 AI "Why Is This Storefront Empty?" Diagnosis (structured archetype + plain-English verdict for vacant storefronts)
+	let vacancyDiagnosis = $state<VacancyDiagnosisResult | null>(null);
+	let vacancyDiagnosisLoading = $state(false);
 
 	// 🔍 Landlord X-Ray (unmasks shell LLCs via NYC HPD + NYS DOS + finds other empty storefronts in portfolio)
 	let xray = $state<LandlordXrayResponse | null>(null);
@@ -415,14 +435,23 @@
 				leaseExpiries: [...new Set(y.units.map((u) => u.leaseExpiry).filter(Boolean) as string[])].slice(0, 2),
 				construction: y.units.some((u) => u.construction)
 			})),
-			tenants: d.tenants.slice(0, 6).map((t) => ({
-				name: t.name,
-				category: t.category,
-				source: t.source,
-				status: t.status,
-				firstDate: t.firstDate,
-				lastDate: t.lastDate
-			})),
+			tenants: [...d.tenants]
+				.sort((a, b) => {
+					const score = (t: BuildingTenantItem) =>
+						(t.status === 'active' ? 100 : 0) +
+						(t.source === 'SLA_ARCHIVE' || t.source === 'SIDEWALK_CAFE' ? 50 : 0) +
+						(t.source === 'OPEN_RESTAURANTS' ? 30 : 0);
+					return score(b) - score(a);
+				})
+				.slice(0, 12)
+				.map((t) => ({
+					name: t.name,
+					category: t.category,
+					source: t.source,
+					status: t.status,
+					firstDate: t.firstDate,
+					lastDate: t.lastDate
+				})),
 			permits: d.permits.slice(0, 4).map((p) => ({
 				date: p.date,
 				jobType: p.jobType,
@@ -563,6 +592,7 @@
 					verdictTag?: string;
 					summary?: string;
 					storyBeats?: BuildingStoryBeat[];
+					formerTenants?: ParsedFormerTenant[];
 					citations?: Array<{ title: string; url: string }>;
 					webGrounded?: boolean;
 					liveReconciliation?: LiveReconciliation | null;
@@ -588,6 +618,7 @@
 						verdictTag: res.verdictTag,
 						summary: res.summary,
 						storyBeats: res.storyBeats,
+						formerTenants: res.formerTenants,
 						citations: res.citations || [],
 						webGrounded: Boolean(res.webGrounded),
 						liveReconciliation: res.liveReconciliation ?? null,
@@ -722,8 +753,7 @@
 		let cancelled = false;
 		loadError = '';
 		showAllRows = false;
-		hoveredYear = null;
-		pinnedYear = null;
+		healthSubFilter = 'all';
 		unitDrawer = null;
 
 		const applyDossier = (json: BuildingDossier) => {
@@ -884,14 +914,27 @@
 	const ogImageUrl = $derived.by(() => {
 		const addr = ssrDossier?.address || (instantPreview.hasExactAddress ? instantPreview.address : '');
 		const boro = ssrDossier?.borough || cluster.borough;
+		const zip = ssrDossier?.zipcode || '';
 		const lat = ssrDossier?.lat ?? instantPreview.lat;
 		const lng = ssrDossier?.lng ?? instantPreview.lng;
+		const params = new URLSearchParams();
+		if (ssrDossier?.streetViewPanoId) {
+			params.set('pano', ssrDossier.streetViewPanoId);
+		}
+		if (ssrDossier?.streetViewHeading != null && Number.isFinite(ssrDossier.streetViewHeading)) {
+			params.set('heading', String(ssrDossier.streetViewHeading));
+		}
+		if (ssrDossier?.streetViewPitch != null && Number.isFinite(ssrDossier.streetViewPitch)) {
+			params.set('pitch', String(ssrDossier.streetViewPitch));
+		}
 		if (addr && !addr.startsWith('BBL ')) {
-			const params = new URLSearchParams({ address: `${addr}, ${boro}, NY` });
-			if (lat != null && lng != null) {
-				params.set('lat', String(lat));
-				params.set('lng', String(lng));
-			}
+			params.set('address', formatStreetViewAddress(addr, boro, zip));
+		}
+		if (lat != null && lng != null) {
+			params.set('lat', String(lat));
+			params.set('lng', String(lng));
+		}
+		if (params.has('pano') || params.has('address')) {
 			return `https://nycstorefront.com/api/streetview?${params.toString()}`;
 		}
 		return 'https://nycstorefront.com/og-card.png';
@@ -918,6 +961,7 @@
 	const nycBisUrl = $derived(
 		`https://a810-bisweb.nyc.gov/bisweb/PropertyBrowseByBBLServlet?allborough=${bbl[0]}&allblock=${parseInt(bbl.slice(1, 6), 10)}&alllot=${parseInt(bbl.slice(6, 10), 10)}`
 	);
+	const acrisSearchUrl = 'https://a836-acris.nyc.gov/DS/DocumentSearch/BBL';
 
 	// Current storefront status summary
 	const currentStatus = $derived.by(() => {
@@ -1455,9 +1499,316 @@
 
 	const chartYearList = $derived(timelineYears.map((t) => t.year));
 
+	const webFormerTenants = $derived(
+		aiFieldNote?.bbl === dossier?.bbl && aiFieldNote?.formerTenants?.length
+			? aiFieldNote.formerTenants
+			: []
+	);
+
+	const mergedTenants = $derived.by<BuildingTenantItem[]>(() => {
+		if (!dossier) return [];
+		const list: BuildingTenantItem[] = [...dossier.tenants];
+		const fold = (s: string) =>
+			s
+				.normalize('NFD')
+				.replace(/[\u0300-\u036f]/g, '')
+				.toLowerCase()
+				.replace(/[^a-z0-9]/g, '');
+		const seen = list.map((t) => fold(t.name));
+		for (const wt of webFormerTenants) {
+			const k = fold(wt.name);
+			if (!k) continue;
+			const dup = seen.some(
+				(s) => s === k || (s.length >= 4 && k.length >= 4 && (s.includes(k) || k.includes(s)))
+			);
+			if (dup) continue;
+			seen.push(k);
+			list.push({
+				name: wt.name,
+				category: wt.category || 'Former Storefront',
+				source: 'WEB_ARCHIVE',
+				status: 'former',
+				firstDate: wt.firstDate,
+				lastDate: wt.lastDate,
+				inspections: 0
+			});
+		}
+		return list;
+	});
+
+	const activeTenantsList = $derived(mergedTenants.filter((t) => t.status === 'active'));
+	const formerTenantsList = $derived(
+		mergedTenants
+			.filter((t) => t.status !== 'active')
+			.sort((a, b) => {
+				const da = a.lastDate || a.firstDate || '';
+				const db = b.lastDate || b.firstDate || '';
+				return db.localeCompare(da);
+			})
+	);
+
 	const tenantEras = $derived.by(() => {
 		if (!dossier) return [];
-		return buildTenantEras(dossier, activeLivePlaces, liveReconciliation, chartYearList);
+		return buildTenantEras(
+			dossier,
+			activeLivePlaces,
+			liveReconciliation,
+			chartYearList,
+			webFormerTenants
+		);
+	});
+
+	const isCurrentlyVacantForDiagnosis = $derived.by(() => {
+		if (!dossier || isResidentialOnly || isCivicBuilding) return false;
+		if (
+			liveReconciliation?.status === 'reopened' ||
+			liveReconciliation?.status === 'demolished' ||
+			liveReconciliation?.status === 'redevelopment'
+		) {
+			return false;
+		}
+		if (liveReconciliation?.status === 'closed' || liveReconciliation?.status === 'vacant') {
+			return true;
+		}
+		const latest = dossier.dofHistory[0];
+		return Boolean(latest && latest.vacant > 0);
+	});
+
+	const cleanedFieldSummary = $derived(
+		aiFieldNote?.summary
+			? aiFieldNote.summary
+					.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
+					.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
+					.replace(/\s+([.,;:])/g, '$1')
+					.replace(/,\s*\./g, '.')
+			: ''
+	);
+
+	$effect(() => {
+		const targetBbl = dossierBbl;
+		const shouldRun = isCurrentlyVacantForDiagnosis;
+		if (!targetBbl || !shouldRun) {
+			vacancyDiagnosis = null;
+			vacancyDiagnosisLoading = false;
+			return;
+		}
+		// Wait until Field Note finishes streaming so Diagnosis stays 100% consistent with live web findings
+		if (aiFieldLoading || aiFieldStreaming) return;
+
+		const d = untrack(() => dossier);
+		if (!d || d.bbl !== targetBbl) return;
+
+		const latest = d.dofHistory[0];
+		const opSig = openingSignal;
+		const clSig = closingSignal;
+		const xr = xray;
+		const resProf = residentialProfile;
+		const fnVerdict = aiFieldNote?.bbl === targetBbl ? aiFieldNote?.verdictTag ?? null : null;
+		const fnSummary = aiFieldNote?.bbl === targetBbl ? cleanedFieldSummary || null : null;
+		const listing = aiFieldNote?.bbl === targetBbl ? aiFieldNote?.listing ?? null : null;
+		const cacheKey = `${targetBbl}:${latest?.vacant ?? 0}:${opSig?.kind ?? '-'}:${clSig?.kind ?? '-'}:${xr?.vacantStorefronts ?? '-'}:${listing?.status ?? '-'}:${fnVerdict ?? '-'}`;
+
+		const cached = vacancyDiagnosisClientCache.get(cacheKey);
+		if (cached) {
+			vacancyDiagnosis = cached;
+			vacancyDiagnosisLoading = false;
+			return;
+		}
+
+		const controller = new AbortController();
+		vacancyDiagnosisLoading = true;
+
+		const payload = {
+			bbl: targetBbl,
+			address: d.address,
+			borough: d.borough,
+			clusterName: cluster.name,
+			streetName: seg.streetName,
+			between: seg.between,
+			vacantUnits: latest?.vacant ?? 1,
+			totalUnits: latest?.total ?? 1,
+			consecutiveVacantYears: d.consecutiveVacantYears ?? 0,
+			retailAreaSqft: d.retailAreaSqft,
+			yearBuilt: d.yearBuilt,
+			floors: d.floors,
+			zoning: d.zoning,
+			bldgClass: d.bldgClass,
+			historicDistrict: d.historicDistrict ?? null,
+			landmarkName: d.landmarkName ?? null,
+			builtFar: d.builtFar ?? null,
+			maxAllowedFar: d.maxAllowedFar ?? null,
+			unusedFarRatio: d.unusedFarRatio ?? null,
+			activeSidewalkShed: d.activeSidewalkShed
+				? {
+						issuedDate: d.activeSidewalkShed.issuedDate,
+						daysActive: d.activeSidewalkShed.daysUp
+					}
+				: null,
+			recentPermits: (d.permits || []).slice(0, 5).map((p) => ({
+				date: p.date,
+				jobType: p.jobType,
+				workType: p.workType,
+				description: p.description
+			})),
+			lastSale: activeLastSale,
+			oathCount: d.oathCases?.length ?? 0,
+			complaints311Count: d.complaints311?.length ?? 0,
+			taxLien: Boolean(resProf?.taxLien),
+			facadeUnsafe: Boolean(resProf?.facadeSafety?.status?.toLowerCase().includes('unsafe')),
+			evictionCount: resProf?.marshalEvictions?.commercial ?? 0,
+			openingSignal: opSig
+				? { kind: opSig.kind, label: opSig.label, detail: opSig.detail, date: opSig.date }
+				: null,
+			closingSignal: clSig
+				? { kind: clSig.kind, label: clSig.label, detail: clSig.detail, date: clSig.date }
+				: null,
+			listing: listing
+				? { status: listing.status, askingRent: listing.askingRent, broker: listing.broker }
+				: null,
+			landlordPortfolio:
+				xr && xr.totalBuildings >= 2
+					? {
+							entityName: xr.entityName,
+							totalBuildings: xr.totalBuildings,
+							totalStorefronts: xr.totalStorefronts,
+							vacantStorefronts: xr.vacantStorefronts
+						}
+					: null,
+			formerTenants: (d.tenants || [])
+				.filter((t) => t.status === 'former' || t.status === 'recent')
+				.slice(0, 4)
+				.map((t) => t.name),
+			blockRate: seg.rate,
+			clusterRate: cluster.vacancy_rate,
+			fieldNoteVerdict: fnVerdict,
+			fieldNoteSummary: fnSummary
+		};
+
+		fetch('/api/ai/vacancy-diagnosis', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload),
+			signal: controller.signal
+		})
+			.then((r) => (r.ok ? r.json() : null))
+			.then((res: VacancyDiagnosisResult | null) => {
+				if (!controller.signal.aborted && res?.bbl === targetBbl) {
+					vacancyDiagnosisClientCache.set(cacheKey, res);
+					vacancyDiagnosis = res;
+				}
+			})
+			.catch(() => {})
+			.finally(() => {
+				if (!controller.signal.aborted) vacancyDiagnosisLoading = false;
+			});
+
+		return () => controller.abort();
+	});
+
+	const buildingMapsUrl = $derived(
+		dossier
+			? googleMapsBuildingUrl({
+					address: dossier.address,
+					borough: dossier.borough,
+					zipcode: dossier.zipcode,
+					lat: dossier.lat,
+					lng: dossier.lng
+				})
+			: null
+	);
+
+	const buildingProseTargets = $derived.by<ProseLinkTarget[]>(() => {
+		const targets: ProseLinkTarget[] = [];
+		const citations = aiFieldNote?.bbl === dossier?.bbl ? aiFieldNote?.citations ?? [] : [];
+
+		// 1. Active verified businesses -> official website (or Google Maps fallback)
+		const bizCandidates: string[] = [];
+		for (const p of activeLivePlaces) {
+			if (p.businessStatus === 'OPERATIONAL' && p.isGroundFloorRetail && p.name) {
+				bizCandidates.push(p.name);
+			}
+		}
+		if (liveReconciliation?.status === 'reopened' && liveReconciliation.businessName) {
+			bizCandidates.push(liveReconciliation.businessName);
+		}
+		for (const era of tenantEras) {
+			if (era.status === 'live' || era.status === 'active') {
+				bizCandidates.push(era.name);
+			}
+		}
+		const seenBiz = new Set<string>();
+		for (const rawName of bizCandidates) {
+			const name = rawName.trim();
+			const norm = name.toLowerCase();
+			if (!name || name.length < 3 || seenBiz.has(norm)) continue;
+			seenBiz.add(norm);
+			const link = resolveBusinessLink(name, activeLivePlaces, citations);
+			if (!link) continue;
+			targets.push({
+				key: `biz:${norm}`,
+				aliases: [name],
+				href: link.href,
+				external: true,
+				title: link.isOfficialSite ? `Visit ${name} (${link.label})` : `View ${name} on Google Maps`,
+				kind: link.isOfficialSite ? 'business' : 'maps',
+				priority: 65
+			});
+		}
+
+		// 2. Other buildings in the landlord's portfolio (from Landlord X-Ray)
+		for (const b of xray?.buildings ?? []) {
+			if (b.isCurrent || !b.href || !b.address) continue;
+			targets.push({
+				key: `bldg:${b.bbl}`,
+				aliases: expandStreetVariants(b.address, false),
+				href: b.href,
+				title: `Inspect ${b.address} (same landlord portfolio)`,
+				kind: 'building',
+				priority: 60
+			});
+		}
+
+		// 3. Current block & parent cluster & council district
+		if (seg.streetName) {
+			targets.push({
+				key: `block:${seg.id}`,
+				aliases: expandStreetVariants(seg.streetName, false),
+				href: `/cluster/${cluster.id}/block/${seg.id}`,
+				title: `Walk ${seg.streetName} (${seg.between})`,
+				kind: 'block',
+				priority: 30
+			});
+		}
+		if (cluster.name) {
+			const cAliases = [cluster.name];
+			const shortCluster = cluster.name.split(':')[0]?.trim();
+			if (shortCluster && shortCluster.length >= 4 && shortCluster !== cluster.name) {
+				cAliases.push(shortCluster);
+			}
+			targets.push({
+				key: `cluster:${cluster.id}`,
+				aliases: cAliases,
+				href: `/cluster/${cluster.id}`,
+				title: `Open ${cluster.name}`,
+				kind: 'cluster',
+				priority: 25
+			});
+		}
+		if (dossier?.councilDistrict) {
+			targets.push({
+				key: `district:${dossier.councilDistrict}`,
+				aliases: [
+					`Council District ${dossier.councilDistrict}`,
+					`District ${dossier.councilDistrict}`
+				],
+				href: `/district/${dossier.councilDistrict}`,
+				title: `Open NYC Council District ${dossier.councilDistrict} scorecard`,
+				kind: 'district',
+				priority: 28
+			});
+		}
+
+		return targets;
 	});
 
 	const yearEventsMap = $derived.by(() => {
@@ -1504,27 +1855,6 @@
 	});
 
 	const activeStoryBeats = $derived(aiStoryBeats ?? compressedHighlights);
-
-	const maxTimelineUnits = $derived(
-		Math.max(1, ...timelineYears.map((t) => t.rec?.total ?? 0))
-	);
-
-	// Active year for the interactive strip underneath the occupancy bar chart.
-	// If 2026 Live only repeats the live Places already shown as chips above (and isn't a post-DOF event),
-	// default to the latest DOF year so the user sees the rich unit breakdown without duplicate text.
-	const inspectedYearCell = $derived.by(() => {
-		const liveCol = timelineYears.find((c) => c.isLive);
-		const liveRepeatsChips = Boolean(
-			liveCol?.liveDetail?.startsWith('Live ground-floor businesses') &&
-				tenantEras.some((e) => e.status === 'live' || e.status === 'active')
-		);
-		const defaultYr =
-			hasLive2026Column && !liveRepeatsChips
-				? 2026
-				: dossier?.dofHistory[0]?.year ?? latestDofYear;
-		const targetYr = hoveredYear ?? pinnedYear ?? defaultYr;
-		return timelineYears.find((c) => c.year === targetYr) ?? timelineYears[timelineYears.length - 1];
-	});
 
 	// Order units in a year's DOF record with vacant units first so red bars map 1-to-1 to rows
 	function orderedUnits(rec: BuildingDofYear | null | undefined) {
@@ -1578,7 +1908,6 @@
 	}
 
 	function openUnitDrawer(year: number, unitIdx: number | null = null, filter: 'all' | 'vacant' = 'all') {
-		pinnedYear = year;
 		if (
 			unitDrawer &&
 			unitDrawer.year === year &&
@@ -1592,13 +1921,151 @@
 	}
 
 	function jumpToFullDofHistory() {
-		activeTab = 'timeline';
-		timelineView = 'full';
-		timelineFilter = 'all';
+		activeTab = 'tenants';
 		showRawDofTable = true;
 		showAllRows = true;
 		evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 	}
+
+	const suggestedQuestions = $derived.by(() => {
+		if (!dossier) return [];
+		return generateBuildingQuestions({
+			dossier,
+			xray,
+			residential: residentialProfile,
+			acrisItems: activeAcrisItems,
+			latestMortgage: activeLatestMortgage,
+			lastSale: activeLastSale,
+			hasOpeningSignal: Boolean(openingSignal),
+			hasClosingSignal: Boolean(closingSignal)
+		});
+	});
+
+	function buildAskContext(): string {
+		if (!dossier) return '';
+		const lines: string[] = [
+			`Address: ${dossier.address} (${dossier.borough}, ZIP ${dossier.zipcode || 'n/a'}), BBL ${dossier.bbl}, Block ${seg.streetName} (${seg.between}), Cluster ${cluster.name} (${pct(cluster.vacancy_rate, 1)} vacancy; block ${pct(seg.rate, 1)}).`,
+			`Structure: built ${dossier.yearBuilt || 'n/a'}, ${dossier.floors || 'n/a'} floors, class ${dossier.bldgClass || 'n/a'} (${dossier.landUseLabel}), zoning ${dossier.zoning || 'n/a'}, lot ${dossier.lotFrontFt || '?'}x${dossier.lotDepthFt || '?'} ft, retail area ${dossier.retailAreaSqft ? `${numFmt(dossier.retailAreaSqft)} sq ft` : 'unlisted'}, units ${dossier.unitsRes} res / ${Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm, assessed ${moneyFmt(dossier.assessedTotal)}.`,
+			`Owner: ${dossier.ownerName}.`
+		];
+		if (dossier.builtFar != null && dossier.maxAllowedFar != null) {
+			lines.push(
+				`FAR / Air Rights: built ${dossier.builtFar.toFixed(1)} of ${dossier.maxAllowedFar.toFixed(1)} max (${dossier.unusedFarRatio != null ? Math.round(dossier.unusedFarRatio * 100) : 0}% unused).`
+			);
+		}
+		if (dossier.historicDistrict || dossier.landmarkName) {
+			lines.push(`Historic/Landmark: ${dossier.historicDistrict || dossier.landmarkName}.`);
+		}
+		if (dossier.dofHistory.length > 0) {
+			lines.push(
+				`DOF Storefront History: ${dossier.dofHistory
+					.slice(0, 7)
+					.map((y) => `${y.year}: ${y.vacant}/${y.total} empty`)
+					.join(', ')} (consecutive vacant yrs: ${dossier.consecutiveVacantYears}).`
+			);
+		}
+		if (cleanedFieldSummary) {
+			lines.push(`Live Field Note (${aiFieldNote?.verdictTag || 'summary'}): ${cleanedFieldSummary}`);
+		}
+		if (openingSignal) {
+			lines.push(`Post-DOF opening/permit signal: ${openingSignal.label} (${openingSignal.sources.join('+')} ${openingSignal.date || ''}) — ${openingSignal.detail || ''}`);
+		}
+		if (closingSignal) {
+			lines.push(`Post-DOF closing/eviction signal: ${closingSignal.label} (${closingSignal.sources.join('+')} ${closingSignal.date || ''}) — ${closingSignal.detail || ''}`);
+		}
+		if (liveReconciliation) {
+			lines.push(`Live verified status: ${liveReconciliation.status} — ${liveReconciliation.businessName} (source: ${liveReconciliation.source}${liveReconciliation.note ? `, note: ${liveReconciliation.note}` : ''}).`);
+		}
+		if (activeLivePlaces.length > 0) {
+			lines.push(
+				`Live Google Places: ${activeLivePlaces
+					.map((p) => `${p.name} (${p.businessStatus}${p.rating ? `, ${p.rating}★/${p.reviewCount ?? 0}` : ''})`)
+					.join('; ')}.`
+			);
+		}
+		if (dossier.tenants.length > 0) {
+			lines.push(
+				`Registered NYC Tenants: ${dossier.tenants
+					.slice(0, 8)
+					.map((t) => `${t.name} [${t.status}, ${t.category}, ${t.source}${t.lastDate ? ` ${t.lastDate.slice(0, 7)}` : ''}]`)
+					.join('; ')}.`
+			);
+		}
+		if (xray) {
+			lines.push(
+				`Landlord X-Ray (${xray.matchedVia}): ${xray.entityName}${xray.businessAddress ? ` (${xray.businessAddress})` : ''} controls ${xray.totalBuildings} NYC buildings (${xray.vacantStorefronts}/${xray.totalStorefronts} storefronts empty). Other buildings: ${xray.buildings
+					.filter((b) => !b.isCurrent)
+					.slice(0, 6)
+					.map((b) => `${b.address} (${b.vacant}/${b.total} empty)`)
+					.join(', ') || 'none'}.`
+			);
+		}
+		if (activeAcrisItems.length > 0) {
+			lines.push(
+				`ACRIS Deeds/Mortgages/Leases: ${activeAcrisItems
+					.slice(0, 6)
+					.map((a) => `${a.date} ${a.label}${a.amount ? ` ${moneyFmt(a.amount)}` : ''}`)
+					.join('; ')}.`
+			);
+		}
+		if (dossier.activeSidewalkShed) {
+			lines.push(
+				`Active DOB Sidewalk Shed: issued ${dossier.activeSidewalkShed.issuedDate}, up ${dossier.activeSidewalkShed.daysUp} days (${dossier.activeSidewalkShed.monthsUp} months), expires ${dossier.activeSidewalkShed.expiredDate}.`
+			);
+		}
+		if (dossier.permits.length > 0) {
+			lines.push(
+				`Recent DOB Permits: ${dossier.permits
+					.slice(0, 5)
+					.map((p) => `${p.date.slice(0, 7)} ${explainPermitType(p.jobType, p.workType)} (${p.status}): ${(p.description || '').slice(0, 90)}`)
+					.join(' | ')}.`
+			);
+		}
+		if (dossier.oathCases.length > 0) {
+			lines.push(
+				`OATH Tickets (${dossier.oathCases.length}): ${dossier.oathCases
+					.slice(0, 4)
+					.map((o) => `${o.date} ${o.agency}: ${o.description.slice(0, 70)}${o.amount ? ` ($${o.amount})` : ''}`)
+					.join(' | ')}.`
+			);
+		}
+		if (dossier.complaints311.length > 0) {
+			lines.push(
+				`311 Reports (${dossier.complaints311.length}): ${dossier.complaints311
+					.slice(0, 4)
+					.map((c) => `${c.date} ${c.type} (${c.descriptor || c.status})`)
+					.join(' | ')}.`
+			);
+		}
+		if (residentialProfile) {
+			const rp = residentialProfile;
+			const bits: string[] = [];
+			if (rp.stats.salesCount > 0 && rp.stats.medianSalePrice) {
+				bits.push(`${rp.stats.salesCount} unit sales, median ${moneyFmt(rp.stats.medianSalePrice)}${rp.stats.medianPricePerSqft ? ` ($${numFmt(rp.stats.medianPricePerSqft)}/sf)` : ''}`);
+			}
+			if (rp.rentStabilization) bits.push(`${rp.rentStabilization.latestUnits} rent-stabilized units (${rp.rentStabilization.latestYear})`);
+			if (rp.energyGrade) bits.push(`LL33 energy grade ${rp.energyGrade.grade} (score ${rp.energyGrade.score})`);
+			if (rp.facadeSafety) bits.push(`LL11 facade: ${rp.facadeSafety.status}`);
+			if (rp.hpdViolations) bits.push(`HPD open violations: ${rp.hpdViolations.openTotal} (${rp.hpdViolations.openClassC} Class C)`);
+			if (rp.taxLien) bits.push(`On NYC Tax Lien Sale list (${rp.taxLien.month})`);
+			if (rp.marshalEvictions && rp.marshalEvictions.total > 0) {
+				bits.push(`Marshal evictions: ${rp.marshalEvictions.total} (${rp.marshalEvictions.commercial} commercial)`);
+			}
+			if (bits.length > 0) lines.push(`Residential & Building Health: ${bits.join('; ')}.`);
+		}
+		return lines.join('\n');
+	}
+
+	const healthSignalsCount = $derived(
+		(dossier?.permits.length ?? 0) +
+			(dossier?.oathCases.length ?? 0) +
+			(dossier?.complaints311.length ?? 0)
+	);
+	const moneySignalsCount = $derived(
+		activeAcrisItems.length +
+			(xray && xray.totalBuildings >= 2 ? 1 : 0) +
+			(residentialProfile?.stats.salesCount ? 1 : 0)
+	);
 
 	const drawerYearRec = $derived.by(() => {
 		if (!unitDrawer || !dossier) return null;
@@ -1739,8 +2206,12 @@
 				bbl: d.bbl,
 				address: d.address,
 				borough: d.borough,
+				zipcode: d.zipcode,
 				lat: d.lat,
 				lng: d.lng,
+				panoId: d.streetViewPanoId ?? null,
+				heading: d.streetViewHeading ?? null,
+				pitch: d.streetViewPitch ?? null,
 				dofVacant: latestDof?.vacant ?? 0,
 				dofTotal: latestDof?.total ?? 0,
 				closed2026: isClosed2026,
@@ -1785,11 +2256,18 @@
 
 	function handleSignalClick(sig: NotableBuildingSignal) {
 		if (sig.action === 'acris') {
-			activeTab = 'acris';
+			activeTab = 'money';
 			showAllRows = false;
 			evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 		} else if (sig.action === 'health') {
-			healthSectionEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			if (isResidentialOnly && healthSectionEl) {
+				healthSectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			} else {
+				activeTab = 'health';
+				healthSubFilter = 'all';
+				showAllRows = false;
+				evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			}
 		}
 	}
 
@@ -1945,12 +2423,22 @@
 							{#if currentStatus}
 								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
-						{:else if liveReconciliation?.status === 'closed'}
-							<span class="status-pill tone-vacant" title="Confirmed closed since DOF {liveReconciliation.dofYear}">
-								Closed · Formerly {liveReconciliation.businessName}
+						{:else if liveReconciliation?.status === 'closed' || liveReconciliation?.status === 'vacant'}
+							<span class="status-pill tone-vacant" title="Confirmed {liveReconciliation.status} since DOF {liveReconciliation.dofYear}">
+								{liveReconciliation.status === 'vacant' ? 'Vacant' : `Closed · Formerly ${liveReconciliation.businessName}`}
 							</span>
 							{#if currentStatus}
 								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+							{/if}
+						{:else if (vacancyDiagnosis?.bbl === dossier.bbl && vacancyDiagnosis.archetype === 'opening_soon') || (aiFieldNote?.bbl === dossier.bbl && aiFieldNote.verdictTag && /buildout|opening|coming\s+soon/i.test(aiFieldNote.verdictTag))}
+							<span
+								class="status-pill tone-reopened"
+								title="Active commercial buildout or incoming lease detected since NYC DOF {latestDofYear}"
+							>
+								Opening soon · Active buildout
+							</span>
+							{#if currentStatus}
+								<span class="status-pill tone-baseline">DOF {latestDofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if currentStatus}
 							<span class="status-pill tone-{currentStatus.tone}">{currentStatus.label}</span>
@@ -2209,39 +2697,23 @@
 						{/if}
 
 						{#if aiFieldNote}
+							{@const diagForBbl = vacancyDiagnosis && vacancyDiagnosis.bbl === dossier.bbl ? vacancyDiagnosis : null}
+							{@const archTone = diagForBbl ? VACANCY_ARCHETYPE_META[diagForBbl.archetype]?.tone ?? 'slate' : 'slate'}
 							<div class="fn-head">
 								<span class="fn-kicker">
 									✦ {isResidentialOnly ? 'Building Note' : 'Field Note'}{aiFieldNote.webGrounded ? ' · NYC Records + Live Web' : ''}
 								</span>
 								{#if aiFieldVerifying}
 									<span class="fn-verdict verifying">Verifying live status…</span>
+								{:else if diagForBbl}
+									<span class="diag-pill tone-{archTone}">{diagForBbl.archetypeLabel}</span>
 								{:else if aiFieldNote.verdictTag}
 									<span class="fn-verdict">{aiFieldNote.verdictTag}</span>
 								{/if}
 							</div>
 							<p class="fn-summary">
-								{aiFieldNote.summary}{#if aiFieldStreaming}<span class="stream-caret" aria-hidden="true"></span>{/if}
+								<LinkedProse text={cleanedFieldSummary} targets={buildingProseTargets} maxInternal={4} maxExternal={2} />{#if aiFieldStreaming}<span class="stream-caret" aria-hidden="true"></span>{/if}
 							</p>
-							{#if aiFieldNote.citations.length > 0}
-								<details class="cite-disclosure">
-									<summary class="cite-summary">
-										{aiFieldNote.citations.length} {aiFieldNote.citations.length === 1 ? 'source' : 'sources'} ▾
-									</summary>
-									<div class="web-cites">
-										{#each aiFieldNote.citations as c}
-											<a
-												href={c.url}
-												target="_blank"
-												rel="noopener noreferrer"
-												class="cite-pill"
-												title={c.url}
-											>
-												{c.title} ↗
-											</a>
-										{/each}
-									</div>
-								</details>
-							{/if}
 						{:else if aiFieldLoading && aiConfigured}
 							<div class="fn-head">
 								<span class="fn-kicker thinking">
@@ -2259,36 +2731,139 @@
 								<p>{line}</p>
 							{/each}
 						{/if}
-					</div>
 
-					<!-- Plain-English Collapsible Filing Note (when fewer commercial units were reported vs. prior year) -->
-					{#if droppedUnitSummary}
-						<details class="dropped-alert">
-							<summary class="da-summary">
-								<span class="da-tag">{droppedUnitSummary.tag}</span>
-								<span class="da-text">
-									<strong>{droppedUnitSummary.headline}</strong>
-									<span class="da-why"> — {droppedUnitSummary.why}</span>
-								</span>
-								{#if droppedUnitSummary.units.length > 0}
-									<span class="da-toggle">
-										{droppedUnitSummary.units.length} {droppedUnitSummary.units.length === 1 ? 'unit' : 'units'} ▾
-									</span>
-								{/if}
-							</summary>
-							{#if droppedUnitSummary.units.length > 0}
-								<div class="da-body">
-									<div class="da-chips">
-										{#each droppedUnitSummary.units as u}
-											<span class="da-chip">{u}</span>
-										{/each}
-									</div>
-									<p class="da-explainer">
-										NYC requires landlords to file ground-floor commercial storefronts once a year. Missing units don’t always mean a vacancy—they often reflect combined spaces, upper-floor suites removed from the retail roll, or unfiled units.
-									</p>
+						<!-- Compact inline Vacancy Diagnosis strip inside the same card (zero competing box or duplicate essay) -->
+						{#if vacancyDiagnosis && vacancyDiagnosis.bbl === dossier.bbl}
+							{@const isIncomingTenant = vacancyDiagnosis.archetype === 'opening_soon'}
+							{@const showSpaceFit =
+								Boolean(vacancyDiagnosis.retailGapNote) &&
+								vacancyDiagnosis.archetype !== 'opening_soon' &&
+								vacancyDiagnosis.archetype !== 'land_bank_redev'}
+							{#if !isIncomingTenant || vacancyDiagnosis.evidence.length > 0}
+								<div class="diag-inline" aria-label={isIncomingTenant ? 'Active buildout signals' : 'Vacancy diagnosis'}>
+									{#if !isIncomingTenant}
+										<p class="diag-inline-line">
+											<span class="diag-inline-k">Why it’s empty:</span>
+											<strong>{vacancyDiagnosis.headline}</strong>
+										</p>
+									{/if}
+									{#if vacancyDiagnosis.evidence.length > 0}
+										<div class="diag-ev">
+											{#each vacancyDiagnosis.evidence as item}
+												<span class="diag-chip">{item}</span>
+											{/each}
+										</div>
+									{/if}
+									{#if showSpaceFit}
+										<p class="diag-gap">
+											<span class="diag-gap-k">Space fit:</span> {vacancyDiagnosis.retailGapNote}
+										</p>
+									{/if}
 								</div>
 							{/if}
-						</details>
+						{/if}
+
+						<!-- Quiet unified footer inside the single Briefing Card: Sources + Filing Note + Photo Check-In -->
+						<div class="story-foot">
+							<div class="sf-disclosures">
+								{#if aiFieldNote && aiFieldNote.citations.length > 0}
+									<details class="cite-disclosure">
+										<summary class="cite-summary">
+											{aiFieldNote.citations.length} {aiFieldNote.citations.length === 1 ? 'source' : 'sources'} ▾
+										</summary>
+										<div class="web-cites">
+											{#each aiFieldNote.citations as c}
+												<a
+													href={c.url}
+													target="_blank"
+													rel="noopener noreferrer"
+													class="cite-pill"
+													title={c.url}
+												>
+													{c.title} ↗
+												</a>
+											{/each}
+										</div>
+									</details>
+								{/if}
+
+								{#if droppedUnitSummary}
+									<details class="dropped-inline">
+										<summary class="di-summary" title="{droppedUnitSummary.headline} — {droppedUnitSummary.why}">
+											<span class="di-dot" aria-hidden="true"></span>
+											<span>{droppedUnitSummary.headline}</span>
+											<span class="di-caret">▾</span>
+										</summary>
+										<div class="di-body">
+											<p class="di-why">{droppedUnitSummary.why}</p>
+											{#if droppedUnitSummary.units.length > 0}
+												<div class="da-chips">
+													{#each droppedUnitSummary.units as u}
+														<span class="da-chip">{u}</span>
+													{/each}
+												</div>
+											{/if}
+											<p class="da-explainer">
+												NYC requires landlords to file ground-floor commercial storefronts once a year. Missing units don’t always mean a vacancy—they often reflect combined spaces, upper-floor suites removed from the retail roll, or unfiled units.
+											</p>
+										</div>
+									</details>
+								{/if}
+							</div>
+
+							<StorefrontCheckIn
+								bbl={dossier.bbl}
+								address={dossier.address}
+								borough={dossier.borough}
+								clusterId={cluster.id}
+								segmentId={seg.id}
+								dofYear={latestDofYear}
+								dofWasOccupied={Boolean(dossier.dofHistory[0] && dossier.dofHistory[0].vacant === 0 && dossier.dofHistory[0].occupied > 0)}
+								{liveReconciliation}
+								compactTrigger
+								showBanner={false}
+								onUpdated={(rec) => {
+									if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl) {
+										aiFieldNote = { ...aiFieldNote, liveReconciliation: rec };
+									}
+									if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl) {
+										earlyPlaces = { ...earlyPlaces, rec };
+									}
+								}}
+							/>
+						</div>
+					</div>
+
+					<!-- Community Photo Provenance / Admin Moderation Strip (renders ONLY when community/admin data or moderator session is active) -->
+					<StorefrontCheckIn
+						bbl={dossier.bbl}
+						address={dossier.address}
+						borough={dossier.borough}
+						clusterId={cluster.id}
+						segmentId={seg.id}
+						dofYear={latestDofYear}
+						dofWasOccupied={Boolean(dossier.dofHistory[0] && dossier.dofHistory[0].vacant === 0 && dossier.dofHistory[0].occupied > 0)}
+						{liveReconciliation}
+						showTrigger={false}
+						onUpdated={(rec) => {
+							if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl) {
+								aiFieldNote = { ...aiFieldNote, liveReconciliation: rec };
+							}
+							if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl) {
+								earlyPlaces = { ...earlyPlaces, rec };
+							}
+						}}
+					/>
+
+					<!-- Context-Aware "Ask This Building" AI over all 25+ loaded datasets + live web -->
+					{#if aiConfigured}
+						<BuildingAskBar
+							bbl={dossier.bbl}
+							address={dossier.address}
+							suggestions={suggestedQuestions}
+							buildContext={buildAskContext}
+							proseTargets={buildingProseTargets}
+						/>
 					{/if}
 
 					<!-- Compact 6-Metric Property Grid (Plain English + official code on hover/subtitle) -->
@@ -2357,9 +2932,40 @@
 						</div>
 					</div>
 
-					<div class="ext-links">
+				</div>
+
+				<div class="hero-media">
+					<BuildingHeroVisual
+						{dossier}
+						aliases={data.initialAliases || []}
+						{liveReconciliation}
+						livePlaces={activeLivePlaces}
+						{visionAudit}
+					/>
+
+					<div class="ext-links under-media">
+						{#if buildingMapsUrl}
+							<a
+								href={buildingMapsUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								title="Open {dossier.address} in Google Maps"
+							>
+								Google Maps ↗
+							</a>
+						{/if}
 						{#if dossier.lat && dossier.lng}
-							<a href={streetViewUrl(dossier.lat, dossier.lng)} target="_blank" rel="noopener noreferrer">
+							<a
+								href={streetViewUrl(dossier.lat, dossier.lng, {
+									panoId: dossier.streetViewPanoId,
+									heading: dossier.streetViewHeading,
+									pitch: dossier.streetViewPitch,
+									cameraLat: dossier.streetViewCameraLat,
+									cameraLng: dossier.streetViewCameraLng
+								})}
+								target="_blank"
+								rel="noopener noreferrer"
+							>
 								Street View ↗
 							</a>
 							<a
@@ -2368,7 +2974,7 @@
 								rel="noopener noreferrer"
 								title="View 1940s NYC Dept. of Records archival tax photo for this lot"
 							>
-								1940s Tax Photo ↗
+								1940s Photo ↗
 							</a>
 						{/if}
 						<a
@@ -2380,6 +2986,14 @@
 							NYC ZoLa ↗
 						</a>
 						<a
+							href={acrisSearchUrl}
+							target="_blank"
+							rel="noopener noreferrer"
+							title="Look up NYC ACRIS deeds & mortgages (BBL {dossier.bbl})"
+						>
+							ACRIS ↗
+						</a>
+						<a
 							href="https://whoownswhat.justfix.org/en/bbl/{dossier.bbl}"
 							target="_blank"
 							rel="noopener noreferrer"
@@ -2387,25 +3001,16 @@
 						>
 							Who Owns What ↗
 						</a>
-						<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">DOB Profile ↗</a>
+						<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">DOB ↗</a>
 						{#if dossier.councilDistrict}
 							<a
 								href="/district/{dossier.councilDistrict}"
 								title="Open NYC Council District {dossier.councilDistrict} storefront scorecard"
 							>
-								Council Dist. {dossier.councilDistrict} →
+								Dist. {dossier.councilDistrict} →
 							</a>
 						{/if}
 					</div>
-				</div>
-
-				<div class="hero-media">
-					<BuildingHeroVisual
-						{dossier}
-						{liveReconciliation}
-						livePlaces={activeLivePlaces}
-						{visionAudit}
-					/>
 				</div>
 			</section>
 
@@ -2429,10 +3034,10 @@
 					</a>
 				</section>
 			{:else}
-			<section class="timeline-card surface">
+			<section class="timeline-card compact-strip surface">
 				<div class="tl-head">
 					<div class="tl-title-wrap">
-						<span class="kicker">Storefront Occupancy · 2019–{timelineEndYear}{hasLive2026Column ? ' (Live)' : ''}</span>
+						<span class="kicker">Storefront History · 2019–{timelineEndYear}{hasLive2026Column ? ' (Live)' : ''}</span>
 						{#if buildingTrajectory}
 							<div class="tl-verdict tone-{buildingTrajectory.tone}">
 								<strong>{buildingTrajectory.badge}</strong>
@@ -2441,57 +3046,69 @@
 						{/if}
 					</div>
 					<span class="tl-legend">
-						<span><i class="sw open"></i>Open unit</span>
-						<span><i class="sw vacant"></i>Vacant unit</span>
+						<span><i class="sw open"></i>Open</span>
+						<span><i class="sw vacant"></i>Vacant</span>
 						{#if hasLive2026Column}
-							<span><i class="sw live"></i>2026 Live</span>
-						{:else}
-							<span><i class="sw none"></i>Unfiled</span>
+							<span><i class="sw live"></i>Live</span>
 						{/if}
+						<span class="tl-click-hint">Click any year for units</span>
 					</span>
 				</div>
 
 				<div
-					class="occ-chart"
+					class="occ-pill-strip"
 					style="--occ-cols: {timelineYears.length}"
 					role="group"
-					aria-label="Interactive yearly storefront occupancy chart from 2019 to {timelineEndYear}"
-					onmouseleave={() => (hoveredYear = null)}
+					aria-label="Compact yearly storefront occupancy from 2019 to {timelineEndYear}"
 				>
 					{#each timelineYears as cell (cell.year)}
 						{@const rec = cell.rec}
-						{@const units = orderedUnits(rec)}
-						{@const useBlocks = maxTimelineUnits <= 6}
-						{@const isActiveYr = inspectedYearCell?.year === cell.year}
 						{@const isDrawerYr = unitDrawer?.year === cell.year}
 						{@const yrEvents = yearEventsMap[cell.year] || []}
-						<div
-							role="button"
-							tabindex="0"
-							class="occ-col state-{cell.state}"
-							class:active={isActiveYr}
+						{@const vacPct = rec && rec.total > 0 ? Math.round((rec.vacant / rec.total) * 100) : 0}
+						{@const occPct = rec && rec.total > 0 ? 100 - vacPct : 0}
+						<button
+							type="button"
+							class="occ-pill state-{cell.state}"
 							class:drawer-open={isDrawerYr}
-							class:live-col={cell.isLive}
-							onmouseenter={() => (hoveredYear = cell.year)}
-							onfocus={() => (hoveredYear = cell.year)}
+							class:live-pill={cell.isLive}
+							disabled={!rec || rec.units.length === 0}
 							onclick={() => {
-								if (rec && rec.units.length > 0) {
-									openUnitDrawer(cell.year, null, 'all');
-								} else {
-									pinnedYear = pinnedYear === cell.year ? null : cell.year;
-									unitDrawer = null;
-								}
+								if (rec && rec.units.length > 0) openUnitDrawer(cell.year, null, 'all');
 							}}
-							onkeydown={(e) => {
-								if (e.key === 'Enter' || e.key === ' ') {
-									e.preventDefault();
-									if (rec && rec.units.length > 0) openUnitDrawer(cell.year, null, 'all');
-								}
-							}}
+							title={cell.isLive
+								? cell.liveDetail || cell.sub
+								: rec
+									? `${cell.year}: ${rec.vacant}/${rec.total} vacant — click to inspect units`
+									: `${cell.year}: No DOF filing`}
 						>
-							<span class="occ-ratio">
+							<div class="op-top">
+								<span class="op-yr">{cell.year}{#if cell.isLive}<sup>*</sup>{/if}</span>
+								{#if yrEvents.length > 0}
+									<span class="op-dots" title={yrEvents.map((e) => e.label).join(' · ')}>
+										{#each yrEvents.slice(0, 3) as ev}
+											<i class="tick-dot tone-{ev.tone}"></i>
+										{/each}
+									</span>
+								{/if}
+							</div>
+							<div class="op-bar" aria-hidden="true">
 								{#if cell.isLive}
-									<span class="live-chip-sm">{cell.ratio}</span>
+									<span class="op-seg live {cell.state}" style="width: 100%"></span>
+								{:else if rec && rec.total > 0}
+									{#if occPct > 0}
+										<span class="op-seg occ" style="width: {occPct}%"></span>
+									{/if}
+									{#if vacPct > 0}
+										<span class="op-seg vac" style="width: {vacPct}%"></span>
+									{/if}
+								{:else}
+									<span class="op-seg empty" style="width: 100%"></span>
+								{/if}
+							</div>
+							<span class="op-sub">
+								{#if cell.isLive}
+									{cell.ratio}
 								{:else if rec}
 									{rec.vacant === 0 ? `${rec.occupied}/${rec.total} open` : `${rec.vacant}/${rec.total} empty`}
 								{:else if cell.state === 'dropped'}
@@ -2500,94 +3117,97 @@
 									—
 								{/if}
 							</span>
-
-							<div class="occ-stage">
-								{#if cell.isLive}
-									<div class="live-bar {cell.state}" title={cell.liveDetail || cell.sub}>
-										<span class="live-dot"></span>
-									</div>
-								{:else if rec && rec.total > 0}
-									{#if useBlocks}
-										<div class="unit-stack">
-											{#each units as u, uIdx}
-												<button
-													type="button"
-													class="u-blk"
-													class:vac={u.vacant}
-													class:occ={!u.vacant}
-													class:selected={isDrawerYr && unitDrawer?.unitIdx === uIdx}
-													style="height: {Math.max(8, Math.floor((62 - (maxTimelineUnits - 1) * 3) / maxTimelineUnits))}px"
-													title="{u.vacant ? 'Vacant' : u.activity}{u.address ? ` · ${u.address}` : ''}{u.leaseExpiry ? ` (Lease ${u.vacant ? 'ended' : 'thru'} ${formatMonthYear(u.leaseExpiry)})` : ''} — click to inspect"
-													aria-label="Inspect {cell.year} {u.vacant ? 'vacant' : 'open'} storefront{u.address ? ` at ${u.address}` : ''}"
-													onclick={(e) => {
-														e.stopPropagation();
-														openUnitDrawer(cell.year, uIdx, 'all');
-													}}
-												></button>
-											{/each}
-										</div>
-									{:else}
-										{@const barH = Math.max(14, Math.round((rec.total / maxTimelineUnits) * 62))}
-										{@const vacH = Math.round((rec.vacant / rec.total) * barH)}
-										{@const occH = barH - vacH}
-										<div class="prop-bar" style="height: {barH}px">
-											{#if vacH > 0}
-												<button
-													type="button"
-													class="pb-vac"
-													style="height: {vacH}px"
-													title="{rec.vacant} vacant storefront{rec.vacant === 1 ? '' : 's'} in {cell.year} — click to inspect"
-													aria-label="Inspect {rec.vacant} vacant storefronts in {cell.year}"
-													onclick={(e) => {
-														e.stopPropagation();
-														openUnitDrawer(cell.year, null, 'vacant');
-													}}
-												></button>
-											{/if}
-											{#if occH > 0}
-												<button
-													type="button"
-													class="pb-occ"
-													style="height: {occH}px"
-													title="{rec.occupied} open storefront{rec.occupied === 1 ? '' : 's'} in {cell.year} — click to inspect"
-													aria-label="Inspect {rec.occupied} open storefronts in {cell.year}"
-													onclick={(e) => {
-														e.stopPropagation();
-														openUnitDrawer(cell.year, null, 'all');
-													}}
-												></button>
-											{/if}
-										</div>
-									{/if}
-								{:else}
-									<div class="u-empty" class:dropped={cell.state === 'dropped'}></div>
-								{/if}
-							</div>
-
-							<div class="occ-foot">
-								<span class="occ-yr">
-									{cell.year}{#if cell.isLive}<sup>*</sup>{/if}
-								</span>
-								<span class="occ-sub" title={cell.sub}>{cell.sub}</span>
-								{#if yrEvents.length > 0}
-									<span class="occ-ticks" title={yrEvents.map((e) => e.label).join(' · ')}>
-										{#each yrEvents as ev}
-											<i class="tick-dot tone-{ev.tone}"></i>
-										{/each}
-									</span>
-								{/if}
-							</div>
-						</div>
+						</button>
 					{/each}
 				</div>
 
-				<!-- Named Tenant Era Chips (Former → Active / Live) -->
+				<!-- On-demand Unit Inspector Drawer (opens cleanly when user clicks any year pill) -->
+				{#if unitDrawer && drawerYearRec}
+					<div class="unit-drawer" role="region" aria-label="{unitDrawer.year} storefront unit details">
+						<div class="ud-head">
+							<div class="ud-title-group">
+								<span class="ud-kicker">{unitDrawer.year} NYC DOF FILING · {drawerYearRec.total} {drawerYearRec.total === 1 ? 'UNIT' : 'UNITS'}</span>
+								{#if drawerYearRec.vacant > 0 && drawerYearRec.occupied > 0}
+									<div class="ud-filters" role="group" aria-label="Filter units">
+										<button
+											type="button"
+											class="ud-fbtn"
+											class:active={unitDrawer.filter === 'vacant'}
+											onclick={() => (unitDrawer = { ...unitDrawer!, filter: 'vacant', unitIdx: null })}
+										>
+											Vacant ({drawerYearRec.vacant})
+										</button>
+										<button
+											type="button"
+											class="ud-fbtn"
+											class:active={unitDrawer.filter === 'all'}
+											onclick={() => (unitDrawer = { ...unitDrawer!, filter: 'all', unitIdx: null })}
+										>
+											All ({drawerYearRec.total})
+										</button>
+									</div>
+								{/if}
+							</div>
+							<div class="ud-actions">
+								<button type="button" class="ud-jump" onclick={jumpToFullDofHistory}>
+									All 2019–{latestDofYear} filings ↓
+								</button>
+								<button
+									type="button"
+									class="ud-close"
+									onclick={() => (unitDrawer = null)}
+									aria-label="Close unit details"
+								>
+									×
+								</button>
+							</div>
+						</div>
+
+						<div class="ud-list">
+							{#each drawerUnits as { u, idx }}
+								{@const track = unitTrackRecord(u.address, unitDrawer.year)}
+								<div
+									class="ud-row"
+									class:vac={u.vacant}
+									class:highlighted={unitDrawer.unitIdx === idx}
+								>
+									<div class="ud-main">
+										<span class="ud-dot" class:vac={u.vacant}></span>
+										<strong class="ud-addr">{u.address || dossier.address}</strong>
+										<span class="ud-pill" class:vac={u.vacant}>{u.vacant ? 'Vacant' : 'Open'}</span>
+										{#if u.construction}
+											<span class="ud-flag">Construction</span>
+										{/if}
+									</div>
+									<div class="ud-meta">
+										{#if !u.vacant && u.activity && u.activity !== 'Commercial'}
+											<span>{u.activity}</span>
+										{:else if u.vacant && u.activity && u.activity !== 'No business reported' && u.activity !== 'Commercial'}
+											<span>Prior: {u.activity}</span>
+										{/if}
+										{#if u.leaseExpiry}
+											<span>Lease {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}</span>
+										{/if}
+										{#if track}
+											<span class="ud-track" class:vac={u.vacant}>{track}</span>
+										{/if}
+										{#if !u.leaseExpiry && !track && (!u.activity || u.activity === 'No business reported' || u.activity === 'Commercial')}
+											<span class="ud-muted">{u.vacant ? 'Reported vacant in DOF filing' : 'Reported occupied in DOF filing'}</span>
+										{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				<!-- Named Tenant Era Chips (Former → Active / Live, right inside the compact strip) -->
 				{#if tenantEras.length > 0}
 					{@const formerEras = tenantEras.filter((e) => e.status === 'former' || e.status === 'recent')}
 					{@const currentEras = tenantEras.filter((e) => e.status === 'live' || e.status === 'active')}
 					<div class="era-section" aria-label="Known storefront tenants by era">
 						<div class="era-head">
-							<span class="era-kicker">KNOWN TENANTS BY ERA</span>
+							<span class="era-kicker">STOREFRONT TENANTS</span>
 							{#if formerEras.length > 0 && currentEras.length > 0}
 								<span class="era-legend">Former → Active</span>
 							{/if}
@@ -2607,173 +3227,52 @@
 								<span class="era-arrow" aria-hidden="true">→</span>
 							{/if}
 							{#each currentEras as era (era.id)}
-								<div
-									class="era-chip status-{era.status}"
-									title="{era.name} ({era.category}) · {era.rangeLabel}"
-								>
-									<span class="era-dot"></span>
-									<strong class="era-name">{era.name}</strong>
-									<span class="era-span">{era.rangeLabel}</span>
-								</div>
-							{/each}
-						</div>
-					</div>
-				{/if}
-
-				<!-- Interactive Year Inspector Strip (updates on hover; click any bar/chip for full unit breakdown) -->
-				{#if inspectedYearCell}
-					{@const inspUnits = orderedUnits(inspectedYearCell.rec)}
-					{@const inspEvents = yearEventsMap[inspectedYearCell.year] || []}
-					<div class="year-inspector-wrap">
-						<div class="year-inspector" aria-live="polite">
-							<span class="yi-yr">{inspectedYearCell.year}{inspectedYearCell.isLive ? ' Live' : ''}</span>
-							{#if inspectedYearCell.isLive}
-								<span class="yi-summary">{inspectedYearCell.liveDetail || inspectedYearCell.sub}</span>
-							{:else if inspectedYearCell.rec}
-								{@const r = inspectedYearCell.rec}
-								<span class="yi-summary">
-									{r.vacant === 0
-										? `All ${r.occupied} ${r.occupied === 1 ? 'storefront' : 'storefronts'} open`
-										: `${r.vacant} of ${r.total} empty`}
-								</span>
-								<div class="yi-units">
-									{#each inspUnits.slice(0, 4) as u, uIdx}
-										{@const addrHint = shortUnitAddr(u.address)}
-										<button
-											type="button"
-											class="yi-chip clickable"
-											class:vac={u.vacant}
-											class:selected={unitDrawer?.year === inspectedYearCell.year && unitDrawer?.unitIdx === uIdx}
-											onclick={() => openUnitDrawer(inspectedYearCell.year, uIdx, 'all')}
-											title="Click to inspect {u.address || 'this unit'}"
+								{@const bizLink = resolveBusinessLink(era.name, activeLivePlaces, aiFieldNote?.bbl === dossier?.bbl ? aiFieldNote?.citations ?? [] : [])}
+								{#if bizLink}
+									<div class="era-chip status-{era.status} has-link">
+										<a
+											href={bizLink.href}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="era-main-link"
+											title="{bizLink.isOfficialSite ? `Visit ${era.name} (${bizLink.label})` : `Open ${era.name} on Google Maps`} · {era.category}"
 										>
-											{u.vacant ? 'Vacant' : u.activity}
-											{#if addrHint}
-												<em>· {addrHint}</em>
-											{/if}
-											{#if u.leaseExpiry}
-												<em>· {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}</em>
-											{/if}
-											{#if u.construction}
-												<em>· Construction</em>
-											{/if}
-										</button>
-									{/each}
-									{#if inspUnits.length > 4}
-										<button
-											type="button"
-											class="yi-more-btn"
-											onclick={() => openUnitDrawer(inspectedYearCell.year, null, 'all')}
-										>
-											+{inspUnits.length - 4} more ▾
-										</button>
-									{:else}
-										<button
-											type="button"
-											class="yi-more-btn"
-											onclick={() => openUnitDrawer(inspectedYearCell.year, null, 'all')}
-										>
-											{unitDrawer?.year === inspectedYearCell.year ? 'Hide details ▴' : 'Details ▾'}
-										</button>
-									{/if}
-								</div>
-							{:else}
-								<span class="yi-summary muted">No city storefront filing on record for {inspectedYearCell.year}.</span>
-							{/if}
-							{#if inspEvents.length > 0}
-								<div class="yi-events">
-									{#each inspEvents as ev}
-										<span class="yi-ev-pill tone-{ev.tone}">{ev.label}</span>
-									{/each}
-								</div>
-							{/if}
-						</div>
-
-						{#if unitDrawer && drawerYearRec}
-							<div class="unit-drawer" role="region" aria-label="{unitDrawer.year} storefront unit details">
-								<div class="ud-head">
-									<div class="ud-title-group">
-										<span class="ud-kicker">{unitDrawer.year} NYC DOF FILING · {drawerYearRec.total} {drawerYearRec.total === 1 ? 'UNIT' : 'UNITS'}</span>
-										{#if drawerYearRec.vacant > 0 && drawerYearRec.occupied > 0}
-											<div class="ud-filters" role="group" aria-label="Filter units">
-												<button
-													type="button"
-													class="ud-fbtn"
-													class:active={unitDrawer.filter === 'vacant'}
-													onclick={() => (unitDrawer = { ...unitDrawer!, filter: 'vacant', unitIdx: null })}
-												>
-													Vacant ({drawerYearRec.vacant})
-												</button>
-												<button
-													type="button"
-													class="ud-fbtn"
-													class:active={unitDrawer.filter === 'all'}
-													onclick={() => (unitDrawer = { ...unitDrawer!, filter: 'all', unitIdx: null })}
-												>
-													All ({drawerYearRec.total})
-												</button>
-											</div>
+											<span class="era-dot"></span>
+											<strong class="era-name">{era.name}</strong>
+											<span class="era-span">{era.rangeLabel}</span>
+											<span class="era-ext-arrow" aria-hidden="true">↗</span>
+										</a>
+										{#if bizLink.isOfficialSite && bizLink.mapsUrl}
+											<a
+												href={bizLink.mapsUrl}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="era-maps-pill"
+												title="Open {era.name} on Google Maps"
+											>
+												Maps
+											</a>
 										{/if}
 									</div>
-									<div class="ud-actions">
-										<button type="button" class="ud-jump" onclick={jumpToFullDofHistory}>
-											All 2019–2025 filings ↓
-										</button>
-										<button
-											type="button"
-											class="ud-close"
-											onclick={() => (unitDrawer = null)}
-											aria-label="Close unit details"
-										>
-											×
-										</button>
+								{:else}
+									<div
+										class="era-chip status-{era.status}"
+										title="{era.name} ({era.category}) · {era.rangeLabel}"
+									>
+										<span class="era-dot"></span>
+										<strong class="era-name">{era.name}</strong>
+										<span class="era-span">{era.rangeLabel}</span>
 									</div>
-								</div>
-
-								<div class="ud-list">
-									{#each drawerUnits as { u, idx }}
-										{@const track = unitTrackRecord(u.address, unitDrawer.year)}
-										<div
-											class="ud-row"
-											class:vac={u.vacant}
-											class:highlighted={unitDrawer.unitIdx === idx}
-										>
-											<div class="ud-main">
-												<span class="ud-dot" class:vac={u.vacant}></span>
-												<strong class="ud-addr">{u.address || dossier.address}</strong>
-												<span class="ud-pill" class:vac={u.vacant}>{u.vacant ? 'Vacant' : 'Open'}</span>
-												{#if u.construction}
-													<span class="ud-flag">Construction</span>
-												{/if}
-											</div>
-											<div class="ud-meta">
-												{#if !u.vacant && u.activity && u.activity !== 'Commercial'}
-													<span>{u.activity}</span>
-												{:else if u.vacant && u.activity && u.activity !== 'No business reported' && u.activity !== 'Commercial'}
-													<span>Prior: {u.activity}</span>
-												{/if}
-												{#if u.leaseExpiry}
-													<span>Lease {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}</span>
-												{/if}
-												{#if track}
-													<span class="ud-track" class:vac={u.vacant}>{track}</span>
-												{/if}
-												{#if !u.leaseExpiry && !track && (!u.activity || u.activity === 'No business reported' || u.activity === 'Commercial')}
-													<span class="ud-muted">{u.vacant ? 'Reported vacant in DOF filing' : 'Reported occupied in DOF filing'}</span>
-												{/if}
-											</div>
-										</div>
-									{/each}
-								</div>
-							</div>
-						{/if}
+								{/if}
+							{/each}
+						</div>
 					</div>
 				{/if}
 			</section>
 			{/if}
 
-			<!-- 2b. Condo / Co-op Stacking Plan, Commercial Compliance, Energy, LL11 & Unit Intelligence -->
-			{#if residentialProfile || (hasResidentialComponent && residentialLoading)}
+			<!-- For Residential-Only Lots, showcase the Stacking Plan directly above the tabs -->
+			{#if isResidentialOnly && (residentialProfile || (hasResidentialComponent && residentialLoading))}
 				<div bind:this={healthSectionEl}>
 					<ResidentialStackingPlan
 						profile={residentialProfile}
@@ -2783,9 +3282,9 @@
 				</div>
 			{/if}
 
-			<!-- 3. Single Compact Tabbed Evidence Panel (replaces 4 giant scrolling lists) -->
+			<!-- 3. Unified 4-Tab Building Intelligence Workbench -->
 			<section class="evidence-card surface" bind:this={evidenceEl}>
-				<div class="ev-tabs" role="tablist" aria-label="Official NYC building records">
+				<div class="ev-tabs" role="tablist" aria-label="Building intelligence records">
 					<button
 						type="button"
 						role="tab"
@@ -2797,9 +3296,35 @@
 							showAllRows = false;
 						}}
 					>
-						Timeline <em>{unifiedTimeline.length}</em>
+						Story &amp; Timeline <em>{unifiedTimeline.length}</em>
 					</button>
-					{#if !isResidentialOnly || dossier.tenants.length > 0}
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'money'}
+						class="ev-tab"
+						class:active={activeTab === 'money'}
+						onclick={() => {
+							activeTab = 'money';
+							showAllRows = false;
+						}}
+					>
+						Ownership &amp; Money {#if moneySignalsCount > 0}<em>{moneySignalsCount}</em>{/if}
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === 'health'}
+						class="ev-tab"
+						class:active={activeTab === 'health'}
+						onclick={() => {
+							activeTab = 'health';
+							showAllRows = false;
+						}}
+					>
+						Permits &amp; Health {#if healthSignalsCount > 0}<em>{healthSignalsCount}</em>{/if}
+					</button>
+					{#if !isResidentialOnly || mergedTenants.length > 0}
 						<button
 							type="button"
 							role="tab"
@@ -2811,63 +3336,9 @@
 								showAllRows = false;
 							}}
 						>
-							Businesses &amp; Licenses <em>{dossier.tenants.length}</em>
+							Tenants &amp; Tax Roll <em>{mergedTenants.length + dossier.dofHistory.length}</em>
 						</button>
 					{/if}
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === 'oath'}
-						class="ev-tab"
-						class:active={activeTab === 'oath'}
-						onclick={() => {
-							activeTab = 'oath';
-							showAllRows = false;
-						}}
-					>
-						City Tickets &amp; Fines <em>{dossier.oathCases.length}</em>
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === 'permits'}
-						class="ev-tab"
-						class:active={activeTab === 'permits'}
-						onclick={() => {
-							activeTab = 'permits';
-							showAllRows = false;
-						}}
-					>
-						Renovation Permits <em>{dossier.permits.length}</em>
-					</button>
-					{#if activeAcrisItems.length > 0}
-						<button
-							type="button"
-							role="tab"
-							aria-selected={activeTab === 'acris'}
-							class="ev-tab"
-							class:active={activeTab === 'acris'}
-							onclick={() => {
-								activeTab = 'acris';
-								showAllRows = false;
-							}}
-						>
-							Deeds &amp; Mortgages <em>{activeAcrisItems.length}</em>
-						</button>
-					{/if}
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === 'c311'}
-						class="ev-tab"
-						class:active={activeTab === 'c311'}
-						onclick={() => {
-							activeTab = 'c311';
-							showAllRows = false;
-						}}
-					>
-						311 Reports <em>{dossier.complaints311.length}</em>
-					</button>
 				</div>
 
 				<div class="ev-body">
@@ -3011,198 +3482,393 @@
 								</button>
 							{/if}
 						{/if}
+						{/if}
 
-						{#if dossier.dofHistory.length > 0}
-							<details class="raw-dof-details" bind:open={showRawDofTable}>
-								<summary class="raw-dof-summary">
-									Raw NYC DOF storefront filings ({dossier.dofHistory.length} years · 2019–{latestDofYear})
-								</summary>
-								<div class="dof-list">
-									{#each dossier.dofHistory as yr (yr.year)}
-										<div class="dof-row">
-											<div class="dr-yr">
-												<strong>{yr.year}</strong>
-												<span class:vac={yr.vacant > 0}>{yr.vacant}/{yr.total} empty</span>
-											</div>
-											<div class="dr-units">
-												{#each yr.units as u}
-													<div class="dr-unit" class:vac={u.vacant}>
-														<span class="du-addr">{u.address}</span>
-														<span class="du-act">
-															{u.activity}
-															{#if u.leaseExpiry}
-																· Lease {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}
-															{/if}
-															{u.construction ? ' · Construction' : ''}
-														</span>
-														<span class="du-pill" class:vac={u.vacant}>{u.vacant ? 'Vacant' : 'Open'}</span>
-													</div>
-												{/each}
-											</div>
-										</div>
-									{/each}
+					{:else if activeTab === 'money'}
+						<div class="tab-stack">
+							<!-- 1. Landlord X-Ray Portfolio -->
+							<div class="tab-group">
+								<div class="tg-head">
+									<span class="tg-kicker">OWNERSHIP &amp; PORTFOLIO</span>
+									{#if hasLinkableOwner}
+										<a
+											href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
+											class="tg-link"
+										>
+											Full landlord scorecard →
+										</a>
+									{/if}
 								</div>
-								<p class="dof-note">
-									Note: NYC DOF's 2023–2025 business-type labels are omitted due to a citywide category-mapping error in NYC Open Data; verified tenant names appear in the Timeline and Businesses &amp; Licenses tabs.
-								</p>
-							</details>
-						{/if}
-						{/if}
+								{#if xray}
+									<div class="money-owner-card">
+										<div>
+											<strong>{xray.entityName}</strong>
+											<span class="moc-sub">
+												Matched via {xray.matchedVia} · {xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'building' : 'buildings'}
+												{#if xray.totalStorefronts > 0}
+													· {xray.vacantStorefronts}/{xray.totalStorefronts} storefronts empty ({pct(xray.vacantStorefronts / xray.totalStorefronts, 0)})
+												{/if}
+											</span>
+											{#if xray.businessAddress}
+												<span class="moc-sub">Office: {xray.businessAddress}</span>
+											{/if}
+										</div>
+									</div>
+									{#if xray.buildings.filter((b) => !b.isCurrent).length > 0}
+										<div class="xr-list">
+											{#each xray.buildings.filter((b) => !b.isCurrent).slice(0, 6) as b}
+												{#if b.href}
+													<a href={b.href} class="xr-row">
+														<div class="xr-b-info">
+															<strong>{b.address}</strong>
+															<span>{b.borough}</span>
+														</div>
+														<div class="xr-b-stat">
+															<span class="xr-badge" class:vac={b.vacant > 0}>
+																{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
+															</span>
+															<span class="xr-go">→</span>
+														</div>
+													</a>
+												{/if}
+											{/each}
+										</div>
+									{/if}
+								{:else}
+									<p class="empty-msg">
+										Recorded owner: <strong>{dossier.ownerName}</strong>.
+										{#if hasLinkableOwner}
+											Open the landlord scorecard above to trace affiliated entities.
+										{/if}
+									</p>
+								{/if}
+							</div>
+
+							<!-- 2. ACRIS Deeds, Mortgages & Commercial Leases -->
+							<div class="tab-group">
+								<div class="tg-head">
+									<span class="tg-kicker">NYC ACRIS DEEDS, MORTGAGES &amp; LEASES ({activeAcrisItems.length})</span>
+									<a href={acrisSearchUrl} target="_blank" rel="noopener noreferrer" class="tg-link">
+										Search ACRIS ↗
+									</a>
+								</div>
+								{#if activeAcrisItems.length === 0}
+									<p class="empty-msg">No recent recorded deeds, mortgages, or commercial leases returned for this BBL.</p>
+								{:else}
+									{@const rows = showAllRows ? activeAcrisItems : activeAcrisItems.slice(0, 6)}
+									<ul class="ev-list">
+										{#each rows as doc}
+											<li class="ev-row">
+												<div class="er-main">
+													<span class="er-date">{doc.date || '—'}</span>
+													<span class="er-agency" title="NYC ACRIS code: {doc.docType}">
+														{doc.label}
+													</span>
+													{#if doc.amount}
+														<span class="er-desc acris-amt">{moneyFmt(doc.amount)}</span>
+													{/if}
+												</div>
+												<div class="er-meta">
+													<a
+														href="https://a836-acris.nyc.gov/DS/DocumentSearch/DocumentImageView?doc_id={encodeURIComponent(doc.documentId)}"
+														target="_blank"
+														rel="noopener noreferrer"
+														class="acris-link"
+														title="Open official NYC ACRIS recorded document"
+													>
+														ACRIS ↗
+													</a>
+												</div>
+											</li>
+										{/each}
+									</ul>
+									{#if activeAcrisItems.length > 6}
+										<button type="button" class="more-btn" onclick={() => (showAllRows = !showAllRows)}>
+											{showAllRows ? 'Show fewer' : `Show all ${activeAcrisItems.length} ACRIS filings`}
+										</button>
+									{/if}
+								{/if}
+							</div>
+
+							<!-- 3. Condo / Co-op Stacking Plan, Unit Sales & Taxes (for mixed/commercial buildings) -->
+							{#if !isResidentialOnly && (residentialProfile || (hasResidentialComponent && residentialLoading))}
+								<div class="tab-group" bind:this={healthSectionEl}>
+									<ResidentialStackingPlan
+										profile={residentialProfile}
+										loading={residentialLoading}
+										buildingAddress={dossier.address}
+									/>
+								</div>
+							{/if}
+						</div>
+
+					{:else if activeTab === 'health'}
+						<div class="tab-stack">
+							<!-- Quick Building Health Summary Strip -->
+							{#if dossier.activeSidewalkShed || residentialProfile?.energyGrade || residentialProfile?.facadeSafety || residentialProfile?.hpdViolations || residentialProfile?.taxLien || (residentialProfile?.marshalEvictions && residentialProfile.marshalEvictions.total > 0)}
+								<div class="health-glance">
+									{#if dossier.activeSidewalkShed}
+										<div class="hg-chip warn">
+											<strong>Sidewalk Shed</strong>
+											<span>Up {dossier.activeSidewalkShed.monthsUp} mo (since {dossier.activeSidewalkShed.issuedDate.slice(0, 7)})</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.facadeSafety}
+										<div class="hg-chip" class:danger={residentialProfile.facadeSafety.status.toLowerCase().includes('unsafe')}>
+											<strong>LL11 Façade</strong>
+											<span>{residentialProfile.facadeSafety.status}</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.energyGrade}
+										<div class="hg-chip">
+											<strong>LL33 Energy</strong>
+											<span>Grade {residentialProfile.energyGrade.grade} ({residentialProfile.energyGrade.score})</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.hpdViolations && residentialProfile.hpdViolations.openTotal > 0}
+										<div class="hg-chip" class:warn={residentialProfile.hpdViolations.openClassC > 0}>
+											<strong>HPD Violations</strong>
+											<span>{residentialProfile.hpdViolations.openTotal} open ({residentialProfile.hpdViolations.openClassC} Class C)</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.taxLien}
+										<div class="hg-chip danger">
+											<strong>Tax Lien</strong>
+											<span>On {residentialProfile.taxLien.month} NYC Lien List</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.marshalEvictions && residentialProfile.marshalEvictions.total > 0}
+										<div class="hg-chip warn">
+											<strong>Marshal Evictions</strong>
+											<span>{residentialProfile.marshalEvictions.total} total ({residentialProfile.marshalEvictions.commercial} comm)</span>
+										</div>
+									{/if}
+								</div>
+							{/if}
+
+							<div class="tl-filters" role="group" aria-label="Filter building permits and health records">
+								<button type="button" class="tl-fchip" class:active={healthSubFilter === 'all'} onclick={() => { healthSubFilter = 'all'; showAllRows = false; }}>
+									All <em>{healthSignalsCount}</em>
+								</button>
+								<button type="button" class="tl-fchip" class:active={healthSubFilter === 'permits'} onclick={() => { healthSubFilter = 'permits'; showAllRows = false; }}>
+									DOB Permits <em>{dossier.permits.length}</em>
+								</button>
+								<button type="button" class="tl-fchip" class:active={healthSubFilter === 'oath'} onclick={() => { healthSubFilter = 'oath'; showAllRows = false; }}>
+									OATH Fines <em>{dossier.oathCases.length}</em>
+								</button>
+								<button type="button" class="tl-fchip" class:active={healthSubFilter === 'c311'} onclick={() => { healthSubFilter = 'c311'; showAllRows = false; }}>
+									311 Reports <em>{dossier.complaints311.length}</em>
+								</button>
+							</div>
+
+							{#if healthSubFilter === 'all' || healthSubFilter === 'permits'}
+								<div class="tab-group">
+									<div class="tg-head">
+										<span class="tg-kicker">DOB RENOVATION &amp; WORK PERMITS ({dossier.permits.length})</span>
+										<a href={nycBisUrl} target="_blank" rel="noopener noreferrer" class="tg-link">NYC DOB ↗</a>
+									</div>
+									{#if dossier.permits.length === 0}
+										<p class="empty-msg">No recent alteration or build-out permits found for this BBL.</p>
+									{:else}
+										{@const rows = showAllRows || healthSubFilter === 'permits' ? dossier.permits : dossier.permits.slice(0, 5)}
+										<ul class="ev-list">
+											{#each rows as pm}
+												<li class="ev-row">
+													<div class="er-main">
+														<span class="er-date">{pm.date || '—'}</span>
+														<span class="er-agency" title="DOB code: {pm.jobType}">
+															{explainPermitType(pm.jobType, pm.workType)}
+														</span>
+														{#if pm.description && pm.description.toUpperCase() !== pm.jobType.toUpperCase()}
+															<span class="er-desc">{pm.description}</span>
+														{/if}
+													</div>
+													<div class="er-meta"><span>{pm.status}</span></div>
+												</li>
+											{/each}
+										</ul>
+									{/if}
+								</div>
+							{/if}
+
+							{#if healthSubFilter === 'all' || healthSubFilter === 'oath'}
+								<div class="tab-group">
+									<span class="tg-kicker">CITY TICKETS &amp; OATH FINES ({dossier.oathCases.length})</span>
+									{#if dossier.oathCases.length === 0}
+										<p class="empty-msg">No OATH violation notices found for this BBL.</p>
+									{:else}
+										{@const rows = showAllRows || healthSubFilter === 'oath' ? dossier.oathCases : dossier.oathCases.slice(0, 5)}
+										<ul class="ev-list">
+											{#each rows as oc}
+												<li class="ev-row">
+													<div class="er-main">
+														<span class="er-date">{oc.date || '—'}</span>
+														<span class="er-agency">{oc.agency}</span>
+														<span class="er-desc">{oc.description}</span>
+													</div>
+													<div class="er-meta">
+														{#if oc.respondent}<span>{oc.respondent}</span>{/if}
+														{#if oc.status}<span>· {oc.status}</span>{/if}
+														{#if oc.amount}<span class="er-amt">${numFmt(oc.amount)}</span>{/if}
+													</div>
+												</li>
+											{/each}
+										</ul>
+									{/if}
+								</div>
+							{/if}
+
+							{#if healthSubFilter === 'all' || healthSubFilter === 'c311'}
+								<div class="tab-group">
+									<span class="tg-kicker">311 SERVICE REQUESTS ({dossier.complaints311.length})</span>
+									{#if dossier.complaints311.length === 0}
+										<p class="empty-msg">No 311 service requests logged since 2023.</p>
+									{:else}
+										{@const rows = showAllRows || healthSubFilter === 'c311' ? dossier.complaints311 : dossier.complaints311.slice(0, 5)}
+										<ul class="ev-list">
+											{#each rows as c}
+												<li class="ev-row">
+													<div class="er-main">
+														<span class="er-date">{c.date || '—'}</span>
+														<span class="er-agency">{c.type}</span>
+														{#if c.descriptor}<span class="er-desc">{c.descriptor}</span>{/if}
+													</div>
+													<div class="er-meta"><span>{c.status}</span></div>
+												</li>
+											{/each}
+										</ul>
+									{/if}
+								</div>
+							{/if}
+						</div>
+
 					{:else if activeTab === 'tenants'}
-						{#if dossier.tenants.length === 0}
-							<p class="empty-msg">
-								No restaurants (DOHMH), retail food stores (NYS Ag &amp; Markets), licensed dispensaries (OCM), or DCWP-licensed businesses registered under this BBL (general offices and non-licensed boutiques aren't listed in these registries).
-							</p>
-						{:else}
-							<ul class="ev-list">
-								{#each dossier.tenants as t}
-									<li class="ev-row">
-										<div class="er-main">
-											<a
-												href={googleMapsPlaceUrl(t.name)}
-												target="_blank"
-												rel="noopener noreferrer"
-												class="biz-link"
-												title="Open {t.name} on Google Maps"
-											>
-												<strong>{t.name}</strong>
-												<span class="biz-ext">↗</span>
-											</a>
-											<span class="er-cat">{t.category}</span>
-										</div>
-										<div class="er-meta">
-											<span class="er-badge" title="NYC {t.source}">{explainSourceTag(t.source)}</span>
-											{#if t.firstDate || t.lastDate}
-												<span>{t.firstDate && t.lastDate && t.firstDate !== t.lastDate ? `${t.firstDate} → ${t.lastDate}` : t.lastDate || t.firstDate}</span>
-											{/if}
-											{#if t.inspections > 0}
-												<span>· {t.inspections} inspections</span>
-											{/if}
-											<span class="er-status {t.status}">{t.status}</span>
-										</div>
-									</li>
-								{/each}
-							</ul>
-						{/if}
-					{:else if activeTab === 'oath'}
-						{#if dossier.oathCases.length === 0}
-							<p class="empty-msg">No OATH violation notices found for this BBL.</p>
-						{:else}
-							{@const rows = showAllRows ? dossier.oathCases : dossier.oathCases.slice(0, 6)}
-							<ul class="ev-list">
-								{#each rows as oc}
-									<li class="ev-row">
-										<div class="er-main">
-											<span class="er-date">{oc.date || '—'}</span>
-											<span class="er-agency">{oc.agency}</span>
-											<span class="er-desc">{oc.description}</span>
-										</div>
-										<div class="er-meta">
-											{#if oc.respondent}<span>{oc.respondent}</span>{/if}
-											{#if oc.status}<span>· {oc.status}</span>{/if}
-											{#if oc.amount}<span class="er-amt">${numFmt(oc.amount)}</span>{/if}
-										</div>
-									</li>
-								{/each}
-							</ul>
-							{#if dossier.oathCases.length > 6}
-								<button type="button" class="more-btn" onclick={() => (showAllRows = !showAllRows)}>
-									{showAllRows ? 'Show fewer' : `Show all ${dossier.oathCases.length} notices`}
-								</button>
+						<div class="tab-stack">
+							<div class="tab-group">
+								<span class="tg-kicker">ACTIVE BUSINESSES ({activeTenantsList.length})</span>
+								{#if activeTenantsList.length === 0}
+									<p class="empty-msg">
+										No currently active restaurants (DOHMH), retail food stores (NYS Ag &amp; Markets), licensed dispensaries (OCM), or DCWP-licensed businesses registered under this BBL.
+									</p>
+								{:else}
+									<ul class="ev-list">
+										{#each activeTenantsList as t}
+											{@const bizLink = resolveBusinessLink(t.name, activeLivePlaces, aiFieldNote?.bbl === dossier?.bbl ? aiFieldNote?.citations ?? [] : [])}
+											<li class="ev-row">
+												<div class="er-main">
+													{#if bizLink}
+														<a
+															href={bizLink.href}
+															target="_blank"
+															rel="noopener noreferrer"
+															class="biz-link"
+															title={bizLink.isOfficialSite ? `Visit ${t.name} (${bizLink.label})` : `Open ${t.name} on Google Maps`}
+														>
+															<strong>{t.name}</strong>
+															<span class="biz-ext">↗</span>
+														</a>
+														{#if bizLink.isOfficialSite && bizLink.mapsUrl}
+															<a
+																href={bizLink.mapsUrl}
+																target="_blank"
+																rel="noopener noreferrer"
+																class="acris-link"
+																title="Open {t.name} on Google Maps"
+															>
+																Maps ↗
+															</a>
+														{/if}
+													{:else}
+														<a
+															href={googleMapsPlaceUrl(t.name)}
+															target="_blank"
+															rel="noopener noreferrer"
+															class="biz-link"
+															title="Search {t.name} on Google Maps"
+														>
+															<strong>{t.name}</strong>
+															<span class="biz-ext">↗</span>
+														</a>
+													{/if}
+													<span class="er-cat">{t.category}</span>
+												</div>
+												<div class="er-meta">
+													<span class="er-badge" title="Source: {t.source}">{explainSourceTag(t.source)}</span>
+													{#if t.firstDate || t.lastDate}
+														<span>{t.firstDate && t.lastDate && t.firstDate.slice(0, 4) !== t.lastDate.slice(0, 4) ? `${t.firstDate.slice(0, 4)}–${t.lastDate.slice(0, 4)}` : (t.lastDate || t.firstDate || '').slice(0, 4)}</span>
+													{/if}
+													{#if t.inspections > 0}
+														<span>· {t.inspections} inspections</span>
+													{/if}
+													<span class="er-status {t.status}">{t.status}</span>
+												</div>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</div>
+
+							{#if formerTenantsList.length > 0}
+								<div class="tab-group">
+									<span class="tg-kicker">WHO USED TO BE HERE · FORMER TENANTS ({formerTenantsList.length})</span>
+									<ul class="ev-list">
+										{#each formerTenantsList as t}
+											{@const y1 = (t.firstDate || '').slice(0, 4)}
+											{@const y2 = (t.lastDate || '').slice(0, 4)}
+											<li class="ev-row">
+												<div class="er-main">
+													<strong>{t.name}</strong>
+													<span class="er-cat">{t.category}</span>
+												</div>
+												<div class="er-meta">
+													<span class="er-badge" title="Historical record from {t.source}">{explainSourceTag(t.source)}</span>
+													{#if y1 || y2}
+														<span>{y1 && y2 && y1 !== y2 ? `${y1}–${y2}` : y2 || y1}</span>
+													{/if}
+													<span class="er-status former">former</span>
+												</div>
+											</li>
+										{/each}
+									</ul>
+								</div>
 							{/if}
-						{/if}
-					{:else if activeTab === 'permits'}
-						{#if dossier.permits.length === 0}
-							<p class="empty-msg">No recent alteration or build-out permits found for this BBL.</p>
-						{:else}
-							{@const rows = showAllRows ? dossier.permits : dossier.permits.slice(0, 6)}
-							<ul class="ev-list">
-								{#each rows as pm}
-									<li class="ev-row">
-										<div class="er-main">
-											<span class="er-date">{pm.date || '—'}</span>
-											<span class="er-agency" title="DOB code: {pm.jobType}">
-												{explainPermitType(pm.jobType, pm.workType)}
-											</span>
-											{#if pm.description && pm.description.toUpperCase() !== pm.jobType.toUpperCase()}
-												<span class="er-desc">{pm.description}</span>
-											{/if}
-										</div>
-										<div class="er-meta">
-											<span>{pm.status}</span>
-										</div>
-									</li>
-								{/each}
-							</ul>
-							{#if dossier.permits.length > 6}
-								<button type="button" class="more-btn" onclick={() => (showAllRows = !showAllRows)}>
-									{showAllRows ? 'Show fewer' : `Show all ${dossier.permits.length} permits`}
-								</button>
+
+							{#if dossier.dofHistory.length > 0}
+								<details class="raw-dof-details" bind:open={showRawDofTable}>
+									<summary class="raw-dof-summary">
+										Raw NYC DOF storefront tax roll ({dossier.dofHistory.length} years · 2019–{latestDofYear})
+									</summary>
+									<div class="dof-list">
+										{#each dossier.dofHistory as yr (yr.year)}
+											<div class="dof-row">
+												<div class="dr-yr">
+													<strong>{yr.year}</strong>
+													<span class:vac={yr.vacant > 0}>{yr.vacant}/{yr.total} empty</span>
+												</div>
+												<div class="dr-units">
+													{#each yr.units as u}
+														<div class="dr-unit" class:vac={u.vacant}>
+															<span class="du-addr">{u.address}</span>
+															<span class="du-act">
+																{u.activity}
+																{#if u.leaseExpiry}
+																	· Lease {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}
+																{/if}
+																{u.construction ? ' · Construction' : ''}
+															</span>
+															<span class="du-pill" class:vac={u.vacant}>{u.vacant ? 'Vacant' : 'Open'}</span>
+														</div>
+													{/each}
+												</div>
+											</div>
+										{/each}
+									</div>
+									<p class="dof-note">
+										Note: NYC DOF’s 2023–2025 business-type labels are omitted due to a citywide category-mapping error in NYC Open Data; verified tenant names appear above and in the Story &amp; Timeline tab.
+									</p>
+								</details>
 							{/if}
-						{/if}
-					{:else if activeTab === 'acris'}
-						{@const acrisRows = activeAcrisItems}
-						{#if acrisRows.length === 0}
-							<p class="empty-msg">No recent recorded deeds, mortgages, or leases found in NYC ACRIS.</p>
-						{:else}
-							{@const rows = showAllRows ? acrisRows : acrisRows.slice(0, 6)}
-							<ul class="ev-list">
-								{#each rows as doc}
-									<li class="ev-row">
-										<div class="er-main">
-											<span class="er-date">{doc.date || '—'}</span>
-											<span class="er-agency" title="NYC ACRIS code: {doc.docType}">
-												{doc.label}
-											</span>
-											{#if doc.amount}
-												<span class="er-desc acris-amt">{moneyFmt(doc.amount)}</span>
-											{/if}
-										</div>
-										<div class="er-meta">
-											<a
-												href="https://a836-acris.nyc.gov/DS/DocumentSearch/DocumentImageView?doc_id={encodeURIComponent(doc.documentId)}"
-												target="_blank"
-												rel="noopener noreferrer"
-												class="acris-link"
-												title="Open official NYC ACRIS recorded document"
-											>
-												ACRIS ↗
-											</a>
-										</div>
-									</li>
-								{/each}
-							</ul>
-							{#if acrisRows.length > 6}
-								<button type="button" class="more-btn" onclick={() => (showAllRows = !showAllRows)}>
-									{showAllRows ? 'Show fewer' : `Show all ${acrisRows.length} filings`}
-								</button>
-							{/if}
-						{/if}
-					{:else if activeTab === 'c311'}
-						{#if dossier.complaints311.length === 0}
-							<p class="empty-msg">No 311 service requests logged for this BBL since 2023.</p>
-						{:else}
-							{@const rows = showAllRows ? dossier.complaints311 : dossier.complaints311.slice(0, 6)}
-							<ul class="ev-list">
-								{#each rows as c}
-									<li class="ev-row">
-										<div class="er-main">
-											<span class="er-date">{c.date || '—'}</span>
-											<span class="er-agency">{c.type}</span>
-											{#if c.descriptor}<span class="er-desc">{c.descriptor}</span>{/if}
-										</div>
-										<div class="er-meta">
-											<span>{c.status}</span>
-										</div>
-									</li>
-								{/each}
-							</ul>
-							{#if dossier.complaints311.length > 6}
-								<button type="button" class="more-btn" onclick={() => (showAllRows = !showAllRows)}>
-									{showAllRows ? 'Show fewer' : `Show all ${dossier.complaints311.length} reports`}
-								</button>
-							{/if}
-						{/if}
+						</div>
 					{/if}
 				</div>
 			</section>
@@ -4126,67 +4792,59 @@
 		border-radius: 3px;
 	}
 
-	.dropped-alert {
-		padding: 8px 12px;
-		background: var(--amber-bg);
-		border: 1px solid #f0cfa0;
-		border-radius: var(--radius-sm);
-		font-size: 12px;
-		color: #6b3f04;
+	.dropped-inline {
+		font-size: 11.5px;
+		color: var(--muted);
 	}
 
-	.da-summary {
-		display: flex;
-		align-items: baseline;
-		gap: 8px;
+	.di-summary {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
 		cursor: pointer;
 		list-style: none;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: #92400e;
+		transition: color 0.12s ease;
 	}
 
-	.da-summary::-webkit-details-marker {
+	.di-summary:hover {
+		color: #78350f;
+	}
+
+	.di-summary::-webkit-details-marker {
 		display: none;
 	}
 
-	.da-tag {
+	.di-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #d97706;
 		flex: none;
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		font-weight: 700;
-		letter-spacing: 0.05em;
-		color: var(--amber);
 	}
 
-	.da-text {
-		flex: 1;
-		min-width: 0;
-		line-height: 1.4;
+	.di-caret {
+		opacity: 0.7;
 	}
 
-	.da-text strong {
-		font-weight: 600;
-		color: #4f2d02;
-	}
-
-	.da-why {
-		color: #7c5218;
-	}
-
-	.da-toggle {
-		flex: none;
-		font-family: var(--font-mono);
-		font-size: 10px;
-		font-weight: 600;
-		color: var(--amber);
-		white-space: nowrap;
-	}
-
-	.da-body {
+	.di-body {
 		margin-top: 8px;
-		padding-top: 8px;
-		border-top: 1px solid rgba(212, 160, 82, 0.38);
+		padding: 9px 11px;
+		border-radius: 6px;
+		background: var(--amber-bg);
+		border: 1px solid #f0cfa0;
 		display: flex;
 		flex-direction: column;
 		gap: 7px;
+	}
+
+	.di-why {
+		margin: 0;
+		font-size: 12px;
+		line-height: 1.45;
+		color: #5c3704;
 	}
 
 	.da-chips {
@@ -4348,144 +5006,142 @@
 		background: var(--red);
 	}
 
-	.sw.none {
-		background: #e2e2dc;
+	.tl-click-hint {
+		padding-left: 6px;
+		border-left: 1px solid var(--rule);
+		color: var(--muted-light);
 	}
 
-	.occ-chart {
+	.timeline-card.compact-strip {
+		padding: 12px 16px;
+		gap: 10px;
+	}
+
+	.occ-pill-strip {
 		display: grid;
 		grid-template-columns: repeat(var(--occ-cols, 7), minmax(0, 1fr));
-		gap: 8px;
-		padding: 10px 10px 8px;
-		background: var(--page);
-		border: 1px solid var(--rule);
-		border-radius: var(--radius-sm);
+		gap: 6px;
 	}
 
-	.occ-col {
-		border: 1px solid transparent;
-		background: transparent;
-		padding: 6px 4px 5px;
-		border-radius: 5px;
-		cursor: pointer;
+	.occ-pill {
 		display: flex;
 		flex-direction: column;
-		align-items: center;
-		gap: 5px;
+		gap: 4px;
+		padding: 6px 8px;
+		border-radius: 7px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		text-align: left;
+		cursor: pointer;
 		min-width: 0;
-		transition: background 0.1s ease, border-color 0.1s ease;
+		transition: border-color 0.12s ease, background 0.12s ease;
 	}
 
-	.occ-col:hover,
-	.occ-col.active {
-		background: var(--panel);
-		border-color: var(--line);
-	}
-
-	.occ-col.drawer-open {
-		background: var(--panel);
+	.occ-pill:hover:not(:disabled) {
 		border-color: var(--ink);
+		background: var(--panel);
 	}
 
-	.year-inspector-wrap {
-		display: flex;
-		flex-direction: column;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--rule);
-		background: var(--page);
-		overflow: hidden;
+	.occ-pill:disabled {
+		cursor: default;
+		opacity: 0.78;
 	}
 
-	.year-inspector {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 8px 10px;
-		padding: 8px 11px;
-		font-size: 12px;
-	}
-
-	.yi-yr {
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		font-weight: 700;
-		color: var(--ink);
-		padding-right: 8px;
-		border-right: 1px solid var(--line);
-	}
-
-	.yi-summary {
-		font-weight: 600;
-		color: var(--ink);
-	}
-
-	.yi-summary.muted {
-		font-weight: 400;
-		color: var(--muted);
-	}
-
-	.yi-units {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 5px;
-		align-items: center;
-	}
-
-	.yi-chip {
-		border: 1px solid transparent;
-		font-family: var(--font-mono);
-		font-size: 10.5px;
-		padding: 2px 7px;
-		border-radius: 4px;
-		background: var(--green-bg);
-		color: var(--green);
-	}
-
-	.yi-chip.clickable {
-		cursor: pointer;
-		transition: border-color 0.1s ease, filter 0.1s ease;
-	}
-
-	.yi-chip.clickable:hover {
-		border-color: currentColor;
-	}
-
-	.yi-chip.selected {
+	.occ-pill.drawer-open {
 		border-color: var(--ink);
+		background: var(--panel);
 		box-shadow: 0 0 0 1px var(--ink);
 	}
 
-	.yi-chip.vac {
-		background: var(--red-bg);
-		color: var(--red);
+	.occ-pill.live-pill {
+		border-color: rgba(14, 124, 79, 0.28);
+		background: #f5fbf8;
 	}
 
-	.yi-chip em {
-		font-style: normal;
-		opacity: 0.85;
+	.op-top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 4px;
 	}
 
-	.yi-more-btn {
-		border: 1px solid var(--rule);
-		background: var(--panel);
-		border-radius: 4px;
-		padding: 2px 7px;
+	.op-yr {
 		font-family: var(--font-mono);
-		font-size: 10.5px;
-		font-weight: 500;
-		color: var(--ink-soft);
-		cursor: pointer;
-		transition: border-color 0.1s ease, color 0.1s ease;
-	}
-
-	.yi-more-btn:hover {
-		border-color: var(--ink);
+		font-size: 11px;
+		font-weight: 700;
 		color: var(--ink);
 	}
 
-	/* Inline Unit Breakdown Drawer (opens when clicking red/green unit bars or inspector chips) */
+	.op-dots {
+		display: inline-flex;
+		align-items: center;
+		gap: 2.5px;
+	}
+
+	.op-bar {
+		width: 100%;
+		height: 6px;
+		border-radius: 99px;
+		background: #e7e5e0;
+		overflow: hidden;
+		display: flex;
+	}
+
+	.op-seg {
+		display: block;
+		height: 100%;
+	}
+
+	.op-seg.occ {
+		background: #1b8057;
+	}
+
+	.op-seg.vac {
+		background: #d9381e;
+	}
+
+	.op-seg.live {
+		background: #0d9488;
+	}
+
+	.op-seg.live.live-closed {
+		background: #c4281c;
+	}
+
+	.op-seg.live.live-redev {
+		background: #64748b;
+	}
+
+	.op-seg.empty {
+		background: transparent;
+	}
+
+	.op-sub {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 600;
+		color: var(--muted);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.occ-pill.state-open .op-sub {
+		color: var(--green);
+	}
+
+	.occ-pill.state-vacant .op-sub {
+		color: var(--red);
+	}
+
+	.occ-pill.state-mixed .op-sub {
+		color: var(--ink);
+	}
+
+	/* Inline Unit Breakdown Drawer (opens on demand when clicking any year pill) */
 	.unit-drawer {
-		border-top: 1px solid var(--rule);
+		border: 1px solid var(--rule);
+		border-radius: var(--radius-sm);
 		background: var(--panel);
 		padding: 10px 12px 11px;
 		display: flex;
@@ -4689,146 +5345,126 @@
 		color: var(--muted);
 	}
 
-	.occ-ratio {
+	/* 3. Compact 4-Tab Building Intelligence Panel */
+	.tab-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+	}
+
+	.tab-group {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.tg-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+
+	.tg-kicker {
 		font-family: var(--font-mono);
 		font-size: 10px;
-		font-weight: 600;
+		font-weight: 700;
+		letter-spacing: 0.06em;
 		color: var(--muted);
-		white-space: nowrap;
 	}
 
-	.occ-col.state-open .occ-ratio {
-		color: var(--green);
+	.tg-link {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink-soft);
+		text-decoration: none;
 	}
 
-	.occ-col.state-vacant .occ-ratio {
-		color: var(--red);
+	.tg-link:hover {
+		color: var(--accent);
+		text-decoration: underline;
 	}
 
-	.occ-col.state-mixed .occ-ratio {
-		color: var(--ink);
-	}
-
-	.occ-stage {
-		width: 100%;
-		height: 66px;
-		display: flex;
-		align-items: flex-end;
-		justify-content: center;
-		padding-bottom: 4px;
-		border-bottom: 1.5px solid var(--line);
-	}
-
-	.unit-stack {
-		width: min(56px, 82%);
+	.money-owner-card {
+		padding: 10px 12px;
+		border-radius: 7px;
+		background: var(--page);
+		border: 1px solid var(--rule);
 		display: flex;
 		flex-direction: column;
 		gap: 3px;
 	}
 
-	.u-blk {
-		width: 100%;
-		border: 0;
-		padding: 0;
-		border-radius: 3px;
+	.money-owner-card strong {
 		display: block;
-		cursor: pointer;
-		transition: transform 0.1s ease, box-shadow 0.1s ease;
-	}
-
-	.u-blk:hover {
-		transform: scaleX(1.06);
-		box-shadow: 0 0 0 1.5px var(--ink);
-		position: relative;
-		z-index: 2;
-	}
-
-	.u-blk.selected {
-		box-shadow: 0 0 0 2px var(--ink);
-		position: relative;
-		z-index: 3;
-	}
-
-	.u-blk.occ,
-	.pb-occ {
-		background: #1b8057;
-	}
-
-	.u-blk.vac,
-	.pb-vac {
-		background: repeating-linear-gradient(
-			-45deg,
-			#d9381e 0px,
-			#d9381e 3px,
-			#b42318 3px,
-			#b42318 5.5px
-		);
-	}
-
-	.prop-bar {
-		width: min(56px, 82%);
-		border-radius: 3px;
-		overflow: hidden;
-		display: flex;
-		flex-direction: column;
-	}
-
-	.pb-vac,
-	.pb-occ {
-		width: 100%;
-		border: 0;
-		padding: 0;
-		display: block;
-		cursor: pointer;
-		transition: filter 0.1s ease;
-	}
-
-	.pb-vac:hover,
-	.pb-occ:hover {
-		filter: brightness(1.12);
-	}
-
-	.u-empty {
-		width: min(56px, 82%);
-		height: 12px;
-		border: 1px dashed #d4d4ce;
-		border-radius: 3px;
-		background: transparent;
-	}
-
-	.u-empty.dropped {
-		border-color: #d97706;
-		background: var(--amber-bg);
-	}
-
-	.occ-foot {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 1px;
-		width: 100%;
-		min-width: 0;
-	}
-
-	.occ-yr {
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		font-weight: 700;
+		font-size: 13.5px;
 		color: var(--ink);
 	}
 
-	.occ-sub {
-		font-family: var(--font-mono);
-		font-size: 9.5px;
+	.moc-sub {
+		display: block;
+		font-size: 12px;
 		color: var(--muted);
-		max-width: 100%;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		text-align: center;
+		line-height: 1.45;
 	}
 
-	/* 3. Compact Tabbed Evidence Panel */
+	.health-glance {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+
+	.hg-chip {
+		padding: 7px 11px;
+		border-radius: 7px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+	}
+
+	.hg-chip strong {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		color: var(--muted);
+	}
+
+	.hg-chip span {
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.hg-chip.warn {
+		background: #fffbeb;
+		border-color: rgba(217, 119, 6, 0.34);
+	}
+
+	.hg-chip.warn span {
+		color: #92400e;
+	}
+
+	.hg-chip.danger {
+		background: var(--red-bg);
+		border-color: rgba(196, 40, 28, 0.32);
+	}
+
+	.hg-chip.danger span {
+		color: var(--red);
+	}
+
+	.ext-links.under-media {
+		margin-top: 8px;
+		padding-top: 0;
+		border-top: 0;
+	}
+
 	.evidence-card {
 		overflow: hidden;
 	}
@@ -5276,6 +5912,49 @@
 		color: var(--green);
 	}
 
+	.era-chip.has-link {
+		padding: 0;
+		gap: 0;
+		overflow: hidden;
+	}
+
+	.era-main-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		padding: 5px 9px 5px 10px;
+		color: inherit;
+		text-decoration: none;
+		transition: background 0.14s ease;
+	}
+
+	.era-main-link:hover {
+		background: rgba(22, 121, 75, 0.08);
+	}
+
+	.era-ext-arrow {
+		font-size: 10px;
+		opacity: 0.6;
+		margin-left: -2px;
+	}
+
+	.era-maps-pill {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		padding: 5px 8px;
+		color: inherit;
+		text-decoration: none;
+		border-left: 1px solid rgba(22, 121, 75, 0.22);
+		opacity: 0.8;
+		transition: background 0.14s ease, opacity 0.14s ease;
+	}
+
+	.era-maps-pill:hover {
+		opacity: 1;
+		background: rgba(22, 121, 75, 0.12);
+	}
+
 	.era-chip.status-former,
 	.era-chip.status-recent {
 		background: var(--quiet);
@@ -5703,9 +6382,9 @@
 		.loading-hero {
 			grid-template-columns: 1fr;
 		}
-		.occ-chart {
+		.occ-pill-strip {
 			grid-template-columns: repeat(4, minmax(0, 1fr));
-			gap: 6px;
+			gap: 5px;
 		}
 		.ev-row {
 			flex-direction: column;
@@ -5781,6 +6460,120 @@
 		background: var(--quiet);
 		border-color: var(--line);
 		color: var(--ink-soft);
+	}
+
+	.diag-inline {
+		margin-top: 10px;
+		padding-top: 10px;
+		border-top: 1px solid var(--rule);
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.diag-inline-line {
+		margin: 0;
+		font-size: 12.75px;
+		line-height: 1.45;
+		color: var(--ink);
+	}
+
+	.diag-inline-k {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--muted);
+		margin-right: 6px;
+	}
+
+	.diag-pill {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		padding: 2px 7px;
+		border-radius: 999px;
+		border: 1px solid var(--rule);
+		background: var(--quiet);
+		color: var(--ink-soft);
+	}
+
+	.diag-pill.tone-green {
+		background: var(--green-bg);
+		border-color: rgba(22, 121, 75, 0.3);
+		color: var(--green);
+	}
+	.diag-pill.tone-indigo {
+		background: #eef2ff;
+		border-color: rgba(79, 70, 229, 0.28);
+		color: #4338ca;
+	}
+	.diag-pill.tone-amber {
+		background: #fffbeb;
+		border-color: rgba(217, 119, 6, 0.32);
+		color: #92400e;
+	}
+	.diag-pill.tone-red {
+		background: var(--red-bg);
+		border-color: rgba(196, 40, 28, 0.28);
+		color: var(--red);
+	}
+
+	.diag-ev {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 5px;
+	}
+
+	.diag-chip {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		padding: 2px 7px;
+		border-radius: 5px;
+		background: var(--quiet);
+		border: 1px solid var(--rule);
+		color: var(--ink-soft);
+	}
+
+	.diag-gap {
+		margin: 0;
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--muted);
+	}
+
+	.diag-gap-k {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		color: var(--ink-soft);
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+
+	.story-foot {
+		margin-top: 10px;
+		padding-top: 8px;
+		border-top: 1px solid var(--rule);
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 10px 14px;
+		flex-wrap: wrap;
+	}
+
+	.sf-disclosures {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px 14px;
+		flex-wrap: wrap;
+		min-width: 0;
+		flex: 1;
+	}
+
+	.story-foot .cite-disclosure {
+		margin-top: 0;
 	}
 
 	@media (max-width: 640px) {

@@ -43,13 +43,42 @@ class LiveReconciliationLedger {
 		return hit;
 	}
 
-	record(rec: LiveReconciliation): void {
+	record(rec: LiveReconciliation): LiveReconciliation | null {
 		const clean = (rec.bbl || '').split('.')[0].trim();
-		if (!/^[1-5]\d{9}$/.test(clean) || !rec.businessName?.trim()) return;
+		if (!/^[1-5]\d{9}$/.test(clean)) return null;
+		const fallbackName =
+			rec.status === 'vacant'
+				? 'Vacant storefront'
+				: rec.status === 'closed'
+					? 'Closed storefront'
+					: rec.status === 'demolished'
+						? 'Demolished'
+						: rec.status === 'redevelopment'
+							? 'Under construction'
+							: '';
+		const bizName = (rec.businessName || fallbackName).trim().slice(0, 80);
+		if (!bizName) return null;
+
+		const existing = this.map.get(clean);
+		const previousRecord =
+			rec.previousRecord !== undefined
+				? rec.previousRecord
+				: existing
+					? {
+							status: existing.status,
+							businessName: existing.businessName,
+							source: existing.source,
+							verifiedAt: existing.verifiedAt,
+							dofYear: existing.dofYear,
+							note: existing.note ?? null
+						}
+					: null;
+
 		const normalized: LiveReconciliation = {
 			...rec,
 			bbl: clean,
-			businessName: rec.businessName.trim().slice(0, 80)
+			businessName: bizName,
+			previousRecord
 		};
 		if (this.map.has(clean)) this.map.delete(clean);
 		this.map.set(clean, normalized);
@@ -59,6 +88,7 @@ class LiveReconciliationLedger {
 			this.map.delete(oldest);
 		}
 		this.schedulePersist();
+		return normalized;
 	}
 
 	delete(bbl: string): void {
@@ -66,6 +96,31 @@ class LiveReconciliationLedger {
 		if (clean && this.map.delete(clean)) {
 			this.schedulePersist();
 		}
+	}
+
+	restorePrevious(bbl: string): LiveReconciliation | null {
+		const clean = (bbl || '').split('.')[0].trim();
+		if (!clean) return null;
+		const existing = this.map.get(clean);
+		if (!existing) return null;
+		if (existing.previousRecord) {
+			const restored: LiveReconciliation = {
+				bbl: clean,
+				status: existing.previousRecord.status,
+				businessName: existing.previousRecord.businessName,
+				source: existing.previousRecord.source,
+				verifiedAt: existing.previousRecord.verifiedAt,
+				dofYear: existing.previousRecord.dofYear,
+				note: existing.previousRecord.note ?? null,
+				previousRecord: null
+			};
+			this.map.set(clean, restored);
+			this.schedulePersist();
+			return restored;
+		}
+		this.map.delete(clean);
+		this.schedulePersist();
+		return null;
 	}
 
 	getAll(): Record<string, LiveReconciliation> {
@@ -105,12 +160,16 @@ export function getLiveReconciliation(bbl: string): LiveReconciliation | null {
 	return getLedger().get(bbl);
 }
 
-export function recordLiveReconciliation(rec: LiveReconciliation): void {
-	getLedger().record(rec);
+export function recordLiveReconciliation(rec: LiveReconciliation): LiveReconciliation | null {
+	return getLedger().record(rec);
 }
 
 export function clearLiveReconciliation(bbl: string): void {
 	getLedger().delete(bbl);
+}
+
+export function restorePreviousReconciliation(bbl: string): LiveReconciliation | null {
+	return getLedger().restorePrevious(bbl);
 }
 
 export function getAllLiveReconciliations(): Record<string, LiveReconciliation> {

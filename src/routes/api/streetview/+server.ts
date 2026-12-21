@@ -1,7 +1,53 @@
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
+import {
+	computeCompassBearing,
+	haversineMeters,
+	isGoogleCapturedPano,
+	type StreetViewMetadataRaw
+} from '$lib/streetView';
 import type { RequestHandler } from './$types';
+
+const VALID_PANO_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+function parseBoundedNumber(raw: string | null, min: number, max: number): number | null {
+	if (raw === null || raw.trim() === '') return null;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n < min || n > max) return null;
+	return Math.round(n * 10) / 10;
+}
+
+async function fetchMetadata(location: string, apiKey: string): Promise<StreetViewMetadataRaw | null> {
+	const metaUrl =
+		'https://maps.googleapis.com/maps/api/streetview/metadata?' +
+		new URLSearchParams({ location, source: 'outdoor', key: apiKey }).toString();
+	try {
+		const res = await globalThis.fetch(metaUrl, {
+			signal: AbortSignal.timeout(3000),
+			headers: { Accept: 'application/json' }
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as StreetViewMetadataRaw;
+	} catch {
+		return null;
+	}
+}
+
+async function fetchStreetViewImage(params: URLSearchParams): Promise<Response | null> {
+	const svUrl = `https://maps.googleapis.com/maps/api/streetview?${params.toString()}`;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 8000);
+	try {
+		const res = await globalThis.fetch(svUrl, { signal: controller.signal });
+		clearTimeout(timer);
+		if (!res.ok) return null;
+		return res;
+	} catch {
+		clearTimeout(timer);
+		return null;
+	}
+}
 
 export const GET: RequestHandler = async ({ url, platform }) => {
 	const apiKey = (
@@ -14,50 +60,132 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 		throw error(503, 'Street View API key not configured');
 	}
 
+	const rawPano = (url.searchParams.get('pano') || '').trim();
+	const pano = VALID_PANO_RE.test(rawPano) ? rawPano : '';
 	const address = (url.searchParams.get('address') || '').trim();
-	const lat = (url.searchParams.get('lat') || '').trim();
-	const lng = (url.searchParams.get('lng') || '').trim();
+	const latStr = (url.searchParams.get('lat') || '').trim();
+	const lngStr = (url.searchParams.get('lng') || '').trim();
+	const latNum = latStr ? Number(latStr) : NaN;
+	const lngNum = lngStr ? Number(lngStr) : NaN;
+	const hasCoords = Number.isFinite(latNum) && Number.isFinite(lngNum);
 
-	// Prefer street address so Google points the camera directly at the building facade
-	const location = address ? address : lat && lng ? `${lat},${lng}` : '';
-	if (!location) {
-		throw error(400, 'Missing address or coordinates');
+	let heading = parseBoundedNumber(url.searchParams.get('heading'), 0, 360);
+	const pitch = parseBoundedNumber(url.searchParams.get('pitch'), -30, 45) ?? 4;
+	const fov = parseBoundedNumber(url.searchParams.get('fov'), 40, 100) ?? 78;
+
+	if (!pano && !address && !hasCoords) {
+		throw error(400, 'Missing pano, address, or coordinates');
 	}
 
-	const params = new URLSearchParams({
-		size: '840x520',
-		scale: '2',
-		fov: '72',
-		pitch: '10',
-		source: 'outdoor',
-		return_error_code: 'true',
-		location,
-		key: apiKey
-	});
-
-	const svUrl = `https://maps.googleapis.com/maps/api/streetview?${params.toString()}`;
-
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), 8000);
-
-	try {
-		const res = await globalThis.fetch(svUrl, { signal: controller.signal });
-		clearTimeout(timer);
-		if (!res.ok) {
-			throw error(404, 'Street View imagery unavailable for this address');
-		}
-		const buf = await res.arrayBuffer();
-		return new Response(buf, {
-			headers: {
-				'Content-Type': res.headers.get('content-type') || 'image/jpeg',
-				'Cache-Control': dev
-					? 'public, max-age=3600'
-					: 'public, max-age=86400, s-maxage=604800'
-			}
+	const baseParams = () =>
+		new URLSearchParams({
+			size: '840x520',
+			scale: '2',
+			fov: String(fov),
+			pitch: String(pitch),
+			return_error_code: 'true',
+			key: apiKey
 		});
-	} catch (e) {
-		clearTimeout(timer);
-		if (e && typeof e === 'object' && 'status' in e) throw e;
-		throw error(502, 'Failed to fetch Street View image');
+
+	let res: Response | null = null;
+
+	// 1. Primary path: lock onto a pre-validated panorama ID & facade-facing heading
+	if (pano) {
+		const params = baseParams();
+		params.set('pano', pano);
+		if (heading !== null) params.set('heading', String(heading));
+		res = await fetchStreetViewImage(params);
 	}
+
+	// 2. Fallback / direct caller path (e.g., rotated pano ID or cold OG image URL without pano)
+	if (!res && (address || hasCoords)) {
+		let resolvedPano = '';
+		let fallbackLocation = hasCoords ? `${latNum},${lngNum}` : address;
+
+		// When both address and parcel coords are supplied without a pre-validated pano,
+		// verify via free metadata that address geocoding didn't jump to another block.
+		if (address && hasCoords && !pano) {
+			const [addrMeta, coordMeta] = await Promise.all([
+				fetchMetadata(address, apiKey),
+				fetchMetadata(`${latNum},${lngNum}`, apiKey)
+			]);
+			const addrLoc = addrMeta?.status === 'OK' ? addrMeta.location : null;
+			const coordLoc = coordMeta?.status === 'OK' ? coordMeta.location : null;
+			const addrDist =
+				addrLoc && typeof addrLoc.lat === 'number' && typeof addrLoc.lng === 'number'
+					? haversineMeters(addrLoc.lat, addrLoc.lng, latNum, lngNum)
+					: Infinity;
+			const coordDist =
+				coordLoc && typeof coordLoc.lat === 'number' && typeof coordLoc.lng === 'number'
+					? haversineMeters(coordLoc.lat, coordLoc.lng, latNum, lngNum)
+					: Infinity;
+			const addrGoogle = isGoogleCapturedPano(addrMeta?.copyright);
+			const coordGoogle = isGoogleCapturedPano(coordMeta?.copyright);
+
+			const useCoord =
+				coordMeta?.status === 'OK' &&
+				coordMeta.pano_id &&
+				coordLoc &&
+				typeof coordLoc.lat === 'number' &&
+				typeof coordLoc.lng === 'number' &&
+				(addrDist > 45 ||
+					(coordGoogle && addrDist > coordDist + 15) ||
+					(!addrGoogle && coordGoogle));
+
+			if (useCoord && coordMeta?.pano_id && coordLoc?.lat != null && coordLoc?.lng != null) {
+				resolvedPano = coordMeta.pano_id;
+				if (heading === null && haversineMeters(coordLoc.lat, coordLoc.lng, latNum, lngNum) >= 2) {
+					heading = computeCompassBearing(coordLoc.lat, coordLoc.lng, latNum, lngNum);
+				}
+			} else if (
+				addrMeta?.status === 'OK' &&
+				addrMeta.pano_id &&
+				addrLoc?.lat != null &&
+				addrLoc?.lng != null &&
+				addrDist <= 55
+			) {
+				resolvedPano = addrMeta.pano_id;
+				if (heading === null && haversineMeters(addrLoc.lat, addrLoc.lng, latNum, lngNum) >= 2) {
+					heading = computeCompassBearing(addrLoc.lat, addrLoc.lng, latNum, lngNum);
+				}
+			} else {
+				fallbackLocation = `${latNum},${lngNum}`;
+			}
+		} else if (!address && hasCoords && heading === null) {
+			const coordMeta = await fetchMetadata(`${latNum},${lngNum}`, apiKey);
+			const cLoc = coordMeta?.status === 'OK' ? coordMeta.location : null;
+			if (coordMeta?.pano_id && cLoc?.lat != null && cLoc?.lng != null) {
+				resolvedPano = coordMeta.pano_id;
+				if (haversineMeters(cLoc.lat, cLoc.lng, latNum, lngNum) >= 2) {
+					heading = computeCompassBearing(cLoc.lat, cLoc.lng, latNum, lngNum);
+				}
+			}
+		} else if (address && !hasCoords) {
+			fallbackLocation = address;
+		}
+
+		const params = baseParams();
+		if (resolvedPano) {
+			params.set('pano', resolvedPano);
+		} else {
+			params.set('location', fallbackLocation);
+			params.set('source', 'outdoor');
+		}
+		if (heading !== null) params.set('heading', String(heading));
+		res = await fetchStreetViewImage(params);
+	}
+
+	if (!res) {
+		throw error(404, 'Street View imagery unavailable for this location');
+	}
+
+	const buf = await res.arrayBuffer();
+	return new Response(buf, {
+		headers: {
+			'Content-Type': res.headers.get('content-type') || 'image/jpeg',
+			'Cache-Control': dev
+				? 'public, max-age=3600'
+				: 'public, max-age=86400, s-maxage=604800'
+		}
+	});
 };

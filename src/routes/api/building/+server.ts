@@ -3,7 +3,24 @@ import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
 import { detectActiveSidewalkShed } from '$lib/buildingSignals';
+import {
+	addressMatchesBuildingFrontages,
+	boroCodeToSlaCounty,
+	cleanArchiveBusinessName,
+	parseHistoricalAddress
+} from '$lib/historicalTenants';
+import {
+	computeParcelEdgeProbePoints,
+	computeRoadwayEscapeProbePoints,
+	distanceToParcelMeters,
+	formatStreetViewAddress,
+	isGoogleCapturedPano,
+	selectBestStreetViewCandidate,
+	shouldSkipAddressGeocode,
+	type StreetViewMetadataRaw
+} from '$lib/streetView';
 import { PersistentCache } from '$lib/server/cache';
+import { lookupCondoBillingBbl } from '$lib/server/condoUnitsIndex';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import { lookupPrebakedTenants } from '$lib/server/tenantsIndex';
@@ -205,7 +222,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v20:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v28:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -265,7 +282,15 @@ async function fetchFreshDossier(
 	const boroUpper = BORO_NAMES[boroCode] || 'MANHATTAN';
 	const boroDisplay = BORO_DISPLAY[boroCode] || 'New York';
 	const isCondoBilling = lotNum >= 7500;
-	const explicitBbls = [rawBbl, ...aliasBbls];
+	// Commercial/residential condo unit BBLs (lots 1001–7499, e.g. 1008351001 at 46 W 34th St)
+	// are NOT indexed in MapPLUTO — MapPLUTO only stores the parent condo billing lot (7501+).
+	const condoParentBbl =
+		!isCondoBilling && lotNum >= 1001 && lotNum < 7500 ? lookupCondoBillingBbl(rawBbl) : null;
+	const plutoBbl = condoParentBbl || rawBbl;
+	const plutoLotNum = parseInt(plutoBbl.slice(6, 10), 10);
+	const plutoLotPad4 = String(plutoLotNum).padStart(4, '0');
+	const plutoLotPad5 = String(plutoLotNum).padStart(5, '0');
+	const explicitBbls = [...new Set([rawBbl, ...(condoParentBbl ? [condoParentBbl] : []), ...aliasBbls])];
 	const explicitBblIn = explicitBbls.map((b) => `'${b}'`).join(',');
 
 	// 1. PLUTO full property profile (includes free historic district, landmark, and zoning FAR air-rights fields!)
@@ -275,7 +300,7 @@ async function fetchFreshDossier(
 		'bbl,address,ownername,zipcode,zonedist1,bldgclass,landuse,yearbuilt,numfloors,lotfront,lotdepth,bldgarea,retailarea,resarea,unitsres,unitstotal,assesstot,assessland,council,latitude,longitude,histdist,landmark,builtfar,commfar,residfar';
 	const plutoWhere = isCondoBilling
 		? `borocode=${boroCode} AND block=${blockNum}`
-		: `borocode=${boroCode} AND block=${blockNum} AND lot=${lotNum}`;
+		: `borocode=${boroCode} AND block=${blockNum} AND lot=${plutoLotNum}`;
 	const plutoUrl = `https://data.cityofnewyork.us/resource/64uk-42ks.json?$select=${encodeURIComponent(plutoSelect)}&$where=${encodeURIComponent(plutoWhere)}&$limit=${isCondoBilling ? 80 : 1}`;
 
 	// 2. Multi-year NYC DOF Storefront Registry
@@ -298,9 +323,11 @@ async function fetchFreshDossier(
 	const c311Url = `https://data.cityofnewyork.us/resource/erm2-nwe9.json?$select=${encodeURIComponent('created_date,incident_address,complaint_type,descriptor,status')}&$where=${encodeURIComponent(c311Where)}&$order=created_date%20DESC&$limit=20`;
 
 	// 5. NYC DOB NOW + Legacy DOB Permits (work_permit + expired_date/expiration_date for 0-extra-call active Sidewalk Shed detection)
-	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('issued_date,expired_date,work_permit,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in ('${lotNum}','${lotPad4}','${lotPad5}')`)}&$order=issued_date%20DESC&$limit=20`;
+	const dobLots = [...new Set([String(lotNum), lotPad4, lotPad5, String(plutoLotNum), plutoLotPad4, plutoLotPad5])];
+	const dobLotIn = dobLots.map((l) => `'${l}'`).join(',');
+	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('issued_date,expired_date,work_permit,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in (${dobLotIn})`)}&$order=issued_date%20DESC&$limit=20`;
 
-	const dobLegacyUrl = `https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=${encodeURIComponent('issuance_date,expiration_date,job_type,work_type,permit_status,permit_subtype,owner_s_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block='${blockPad5}' AND lot='${lotPad5}'`)}&$order=issuance_date%20DESC&$limit=16`;
+	const dobLegacyUrl = `https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=${encodeURIComponent('issuance_date,expiration_date,job_type,work_type,permit_status,permit_subtype,owner_s_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block='${blockPad5}' AND lot in ('${lotPad5}','${plutoLotPad5}')`)}&$order=issuance_date%20DESC&$limit=16`;
 
 	// 6. NYC DOHMH Restaurant Inspections (for condo billing lots, pull block-wide & filter strictly to matched sibling/unit BBLs!)
 	const tenantWhere = isCondoBilling
@@ -311,9 +338,9 @@ async function fetchFreshDossier(
 	const dohmhUrl =
 		'https://data.cityofnewyork.us/resource/43nn-pn8j.json?' +
 		new URLSearchParams({
-			$select: 'bbl,dba,cuisine_description,min(inspection_date) as first_dt,max(inspection_date) as last_dt,count(*) as cnt',
+			$select: 'bbl,dba,cuisine_description,building,street,min(inspection_date) as first_dt,max(inspection_date) as last_dt,count(*) as cnt',
 			$where: tenantWhere,
-			$group: 'bbl,dba,cuisine_description',
+			$group: 'bbl,dba,cuisine_description,building,street',
 			$limit: isCondoBilling ? '120' : '30'
 		}).toString();
 
@@ -321,7 +348,7 @@ async function fetchFreshDossier(
 	const dcwpUrl =
 		'https://data.cityofnewyork.us/resource/w7w3-xahh.json?' +
 		new URLSearchParams({
-			$select: 'bbl,business_name,business_category,license_status,license_creation_date,lic_expir_dd',
+			$select: 'bbl,business_name,business_category,license_status,license_creation_date,lic_expir_dd,address_building,address_street_name',
 			$where: tenantWhere,
 			$limit: isCondoBilling ? '120' : '30'
 		}).toString();
@@ -330,7 +357,7 @@ async function fetchFreshDossier(
 	const openRestUrl =
 		'https://data.cityofnewyork.us/resource/pitm-atqc.json?' +
 		new URLSearchParams({
-			$select: 'bbl,restaurant_name,doing_business_as_dba,time_of_submission',
+			$select: 'bbl,restaurant_name,doing_business_as_dba,business_address,time_of_submission',
 			$where: tenantWhere,
 			$limit: isCondoBilling ? '80' : '20'
 		}).toString();
@@ -350,7 +377,7 @@ async function fetchFreshDossier(
 	const parcelUrl =
 		'https://services5.arcgis.com/GfwWNkhOj9bNBqoJ/arcgis/rest/services/MAPPLUTO/FeatureServer/0/query?' +
 		new URLSearchParams({
-			where: `BBL=${rawBbl}`,
+			where: `BBL=${plutoBbl}`,
 			outFields:
 				'BBL,Address,OwnerName,ZipCode,ZoneDist1,BldgClass,LandUse,YearBuilt,NumFloors,LotFront,LotDepth,BldgArea,RetailArea,ResArea,UnitsRes,UnitsTotal,AssessTot,AssessLand,Council,Latitude,Longitude,HistDist,Landmark,BuiltFAR,CommFAR,ResidFAR',
 			geometryPrecision: '6',
@@ -367,32 +394,49 @@ async function fetchFreshDossier(
 
 	const normBbl = (v: string | undefined) => (v || '').split('.')[0].trim();
 
-	// Fire PLUTO first and immediately chain the fast Street View metadata check onto it
-	// so it overlaps with the slower Socrata queries (OATH / DOF / DOB) instead of adding sequential latency.
+	const fetchSvMeta = (location: string): Promise<StreetViewMetadataRaw | null> => {
+		if (!apiKey || !location) return Promise.resolve(null);
+		const metaUrl =
+			'https://maps.googleapis.com/maps/api/streetview/metadata?' +
+			new URLSearchParams({ location, source: 'outdoor', key: apiKey }).toString();
+		return fetchObjectSafe<StreetViewMetadataRaw>(metaUrl, 3500);
+	};
+
+	// Fire PLUTO first and immediately overlap the free ($0) Street View metadata checks
+	// (both address + parcel coordinates) with the slower Socrata queries (OATH / DOF / DOB)
+	// so we can reject geocoder misses (e.g., parks/nominal addresses) and compute an exact
+	// facade-facing heading with zero extra latency.
 	const plutoPromise = fetchJsonSafe<Record<string, string>>(plutoUrl, 5500, undefined, 1);
 	const earlySvPromise = apiKey
-		? plutoPromise.then((rows) => {
+		? plutoPromise.then(async (rows) => {
 				const p =
-					rows.find((r) => normBbl(r.bbl) === rawBbl) ||
-					rows.find((r) => parseInt(normBbl(r.bbl).slice(6, 10), 10) === lotNum) ||
+					rows.find((r) => normBbl(r.bbl) === plutoBbl || normBbl(r.bbl) === rawBbl) ||
+					rows.find((r) => parseInt(normBbl(r.bbl).slice(6, 10), 10) === plutoLotNum) ||
 					rows[0];
 				if (!p) return null;
 				const pAddr = cleanAddr(p.address || '');
+				const pZip = (p.zipcode || '').trim();
 				const pLat = parseFloat(p.latitude || '');
 				const pLng = parseFloat(p.longitude || '');
-				const loc = pAddr
-					? `${pAddr}, ${boroDisplay}, NY`
-					: Number.isFinite(pLat) && Number.isFinite(pLng)
-						? `${pLat},${pLng}`
-						: '';
-				if (!loc) return null;
-				const metaUrl =
-					'https://maps.googleapis.com/maps/api/streetview/metadata?' +
-					new URLSearchParams({ location: loc, source: 'outdoor', key: apiKey }).toString();
-				return fetchObjectSafe<{ status?: string; date?: string }>(metaUrl, 3500).then((svMeta) => ({
+				const skipAddr = shouldSkipAddressGeocode({
+					address: pAddr,
+					bldgClass: p.bldgclass,
+					landUse: p.landuse
+				});
+				const addrLoc =
+					!skipAddr && pAddr ? formatStreetViewAddress(pAddr, boroDisplay, pZip) : '';
+				const coordLoc =
+					Number.isFinite(pLat) && Number.isFinite(pLng) ? `${pLat},${pLng}` : '';
+				if (!addrLoc && !coordLoc) return null;
+				const [addressMeta, parcelMeta] = await Promise.all([
+					addrLoc ? fetchSvMeta(addrLoc) : Promise.resolve(null),
+					coordLoc ? fetchSvMeta(coordLoc) : Promise.resolve(null)
+				]);
+				return {
 					addr: pAddr,
-					svMeta
-				}));
+					addressMeta,
+					parcelMeta
+				};
 			})
 		: Promise.resolve(null);
 
@@ -445,8 +489,8 @@ async function fetchFreshDossier(
 	}
 
 	const pluto =
-		plutoRows.find((r) => normBbl(r.bbl) === rawBbl) ||
-		plutoRows.find((r) => parseInt(normBbl(r.bbl).slice(6, 10), 10) === lotNum) ||
+		plutoRows.find((r) => normBbl(r.bbl) === plutoBbl || normBbl(r.bbl) === rawBbl) ||
+		plutoRows.find((r) => parseInt(normBbl(r.bbl).slice(6, 10), 10) === plutoLotNum) ||
 		plutoRows[0] ||
 		arcPluto;
 	const plutoAddr = cleanAddr(pluto.address || '');
@@ -467,7 +511,7 @@ async function fetchFreshDossier(
 	const hasSpecificOwner = normOwner.length >= 6 && !GENERIC_OWNER_RE.test(normOwner);
 
 	const siblingPlutoRows: Record<string, string>[] = [];
-	const baseMatchedBbls = new Set<string>([rawBbl, ...aliasBbls]);
+	const baseMatchedBbls = new Set<string>(explicitBbls);
 	if (isCondoBilling && plutoRows.length > 1) {
 		for (const r of plutoRows) {
 			const rBbl = normBbl(r.bbl);
@@ -728,8 +772,12 @@ async function fetchFreshDossier(
 
 	// Open Restaurants Archive (2020-2023): recovers closed restaurants deleted from active DOHMH roster
 	for (const row of filteredOpenRestRows) {
-		const rawName = row.doing_business_as_dba || row.restaurant_name || '';
+		let rawName = (row.doing_business_as_dba || row.restaurant_name || '').trim();
 		if (!rawName) continue;
+		const dbaMatch = rawName.match(/\bD\/?B\/?A\.?\s+(.+)$/i);
+		if (dbaMatch && dbaMatch[1].trim().length >= 2) {
+			rawName = dbaMatch[1].trim();
+		}
 		const name = cleanBusinessName(rawName);
 		const subDt = (row.time_of_submission || '').slice(0, 10) || null;
 		addTenant({
@@ -741,6 +789,107 @@ async function fetchFreshDossier(
 			lastDate: subDt,
 			inspections: 0
 		});
+	}
+
+	// Multi-decade historical storefront lookup: NYS SLA Inactive Licenses (6dg3-2z7i, 1981–present)
+	// + NYC Historical Sidewalk Café Licenses (qcdj-rwhu, ~2000–2020), matched strictly against
+	// ALL street frontages on this parcel (PLUTO + DOF + DOHMH + DCWP + Open Restaurants, e.g. 311 W 24 St + 230/236/240 9th Ave).
+	const buildingFrontages = [
+		...new Set(
+			[
+				plutoAddr,
+				...dofHistory.flatMap((yr) => yr.units.map((u) => u.address)),
+				...filteredDohmhRows.map((r) => `${(r.building || '').trim()} ${(r.street || '').trim()}`),
+				...filteredDcwpRows.map(
+					(r) => `${(r.address_building || '').trim()} ${(r.address_street_name || '').trim()}`
+				),
+				...filteredOpenRestRows.map((r) => (r.business_address || '').trim())
+			]
+				.map((a) => (a || '').trim())
+				.filter((a) => a.length >= 4 && !a.startsWith('BBL '))
+		)
+	].slice(0, 14);
+
+	const zip5 = (pluto.zipcode || '').trim().slice(0, 5);
+	const houseNumSet = new Set<string>();
+	for (const addr of buildingFrontages) {
+		const parsed = parseHistoricalAddress(addr);
+		if (parsed) {
+			for (const n of parsed.houseNums) houseNumSet.add(n);
+		}
+	}
+	const houseNums = [...houseNumSet].slice(0, 8);
+
+	if (buildingFrontages.length > 0 && houseNums.length > 0) {
+		const slaCounty = boroCodeToSlaCounty(boroCode);
+		const slaNumClauses = houseNums.map((n) => `actual_address_of_premises like '${n} %'`).join(' OR ');
+		const slaWhere = zip5
+			? `premises_county='${slaCounty}' AND zip_code='${zip5}' AND (${slaNumClauses})`
+			: `premises_county='${slaCounty}' AND (${slaNumClauses})`;
+		const slaInactiveUrl =
+			'https://data.ny.gov/resource/6dg3-2z7i.json?' +
+			new URLSearchParams({
+				$select:
+					'dba,legalname,description,actual_address_of_premises,original_issue_date,expiration_date',
+				$where: slaWhere,
+				$order: 'original_issue_date ASC',
+				$limit: '40'
+			}).toString();
+
+		const cafeBuildingIn = houseNums.map((n) => `'${n}'`).join(',');
+		const cafeWhere = zip5
+			? `zip='${zip5}' AND building in (${cafeBuildingIn})`
+			: `building in (${cafeBuildingIn})`;
+		const sidewalkCafeUrl =
+			'https://data.cityofnewyork.us/resource/qcdj-rwhu.json?' +
+			new URLSearchParams({
+				$select: 'business_name,business_name2,building,street,submit_date,expiration_date',
+				$where: cafeWhere,
+				$limit: '25'
+			}).toString();
+
+		const [slaInactiveRows, cafeRows] = await Promise.all([
+			fetchJsonSafe<Record<string, string>>(slaInactiveUrl, 3200),
+			fetchJsonSafe<Record<string, string>>(sidewalkCafeUrl, 2800)
+		]);
+
+		for (const row of slaInactiveRows) {
+			const premAddr = (row.actual_address_of_premises || '').trim();
+			if (!premAddr || !addressMatchesBuildingFrontages(premAddr, buildingFrontages)) continue;
+			const name = cleanArchiveBusinessName(row.dba, row.legalname);
+			if (!name || name.length < 2) continue;
+			const firstDate = (row.original_issue_date || '').slice(0, 10) || null;
+			const lastDate = (row.expiration_date || '').slice(0, 10) || firstDate;
+			const desc = (row.description || '').trim();
+			const category = desc ? `${desc} (SLA Archive)` : 'Restaurant / Bar (SLA Archive)';
+			addTenant({
+				name,
+				category,
+				source: 'SLA_ARCHIVE',
+				status: 'former',
+				firstDate,
+				lastDate,
+				inspections: 0
+			});
+		}
+
+		for (const row of cafeRows) {
+			const cafeAddr = `${(row.building || '').trim()} ${(row.street || '').trim()}`.trim();
+			if (!cafeAddr || !addressMatchesBuildingFrontages(cafeAddr, buildingFrontages)) continue;
+			const name = cleanArchiveBusinessName(row.business_name2, row.business_name);
+			if (!name || name.length < 2) continue;
+			const firstDate = (row.submit_date || '').slice(0, 10) || null;
+			const lastDate = (row.expiration_date || '').slice(0, 10) || firstDate;
+			addTenant({
+				name,
+				category: 'Restaurant (Sidewalk Café Archive)',
+				source: 'SIDEWALK_CAFE',
+				status: 'former',
+				firstDate,
+				lastDate,
+				inspections: 0
+			});
+		}
 	}
 
 	// Historical OATH commercial respondents: recovers named former storefront businesses (e.g. Grand Sichuan, Pet Central)
@@ -1005,27 +1154,134 @@ async function fetchFreshDossier(
 	}
 	const finalAddress = bestAddr || dofHistory[0]?.units[0]?.address || `BBL ${rawBbl}`;
 
-	// Reuse overlapped Street View metadata result when address matches; only re-query if condo typo-correction changed finalAddress
-	let streetViewAvailable = false;
-	let streetViewDate: string | null = null;
-	if (earlySv && (!finalAddress || earlySv.addr === finalAddress || finalAddress.startsWith('BBL '))) {
-		if (earlySv.svMeta?.status === 'OK') {
-			streetViewAvailable = true;
-			streetViewDate = earlySv.svMeta.date || null;
+	const parcelGeometry = parcelGeo?.features?.[0]?.geometry ?? null;
+	const landUseLabel = resolveLandUseLabel(pluto.landuse, pluto.bldgclass);
+	const floorsNum = parseNum(pluto.numfloors);
+
+	// Validate & aim Street View using free metadata + surveyed parcel geometry.
+	// Reuse overlapped earlySv lookups when address matches; re-query only if condo typo-correction
+	// changed finalAddress or Socrata PLUTO timed out and ArcGIS provided the fallback fields.
+	let addressMeta: StreetViewMetadataRaw | null = null;
+	let parcelMeta: StreetViewMetadataRaw | null = earlySv?.parcelMeta ?? null;
+	let edgeMetas: Array<StreetViewMetadataRaw | null> = [];
+
+	if (apiKey) {
+		const skipAddr = shouldSkipAddressGeocode({
+			address: finalAddress,
+			bldgClass: pluto.bldgclass,
+			landUse: pluto.landuse,
+			landUseLabel
+		});
+
+		const needFreshAddr =
+			!skipAddr &&
+			Boolean(finalAddress) &&
+			(!earlySv || earlySv.addr !== finalAddress);
+		const needFreshParcel = !parcelMeta && lat !== null && lng !== null;
+
+		if (needFreshAddr || needFreshParcel) {
+			const [freshAddr, freshParcel] = await Promise.all([
+				needFreshAddr
+					? fetchSvMeta(formatStreetViewAddress(finalAddress, boroDisplay, pluto.zipcode))
+					: Promise.resolve(earlySv?.addressMeta ?? null),
+				needFreshParcel
+					? fetchSvMeta(`${lat},${lng}`)
+					: Promise.resolve(parcelMeta)
+			]);
+			addressMeta = freshAddr;
+			parcelMeta = freshParcel;
+		} else {
+			addressMeta = skipAddr ? null : (earlySv?.addressMeta ?? null);
 		}
-	} else if (apiKey && (finalAddress || (lat && lng))) {
-		const loc = finalAddress && !finalAddress.startsWith('BBL ') ? `${finalAddress}, ${boroDisplay}, NY` : `${lat},${lng}`;
-		const metaUrl =
-			'https://maps.googleapis.com/maps/api/streetview/metadata?' +
-			new URLSearchParams({ location: loc, source: 'outdoor', key: apiKey }).toString();
-		const svMeta = await fetchObjectSafe<{ status?: string; date?: string }>(metaUrl, 3500);
-		if (svMeta?.status === 'OK') {
-			streetViewAvailable = true;
-			streetViewDate = svMeta.date || null;
+
+		// Initial selection against parcel geometry; if no official Google street-side pano landed cleanly
+		// (e.g., huge superblock whose centroid is >50m from the street, an interior park/plaza Trekker
+		// pano with dist=0 / heading=null, or a 3rd-party photosphere), probe outside up to 3 parcel edges.
+		const preliminary = selectBestStreetViewCandidate({
+			addressMeta,
+			parcelMeta,
+			parcelGeometry,
+			lat,
+			lng,
+			bldgClass: pluto.bldgclass,
+			landUse: pluto.landuse,
+			landUseLabel,
+			floors: floorsNum
+		});
+
+		const chosenMeta =
+			preliminary.source === 'address' ? addressMeta : preliminary.source === 'parcel' ? parcelMeta : null;
+		const landedInsideParcel =
+			preliminary.cameraLat !== null &&
+			preliminary.cameraLng !== null &&
+			distanceToParcelMeters(preliminary.cameraLat, preliminary.cameraLng, parcelGeometry, lat, lng) === 0;
+		const hasOfficialGoogle = isGoogleCapturedPano(chosenMeta?.copyright, chosenMeta?.pano_id);
+		const needsEdgeProbe =
+			Boolean(parcelGeometry) &&
+			(!preliminary.available ||
+				preliminary.heading === null ||
+				landedInsideParcel ||
+				!hasOfficialGoogle);
+		if (needsEdgeProbe) {
+			// When the address geocode landed on the front street but got hijacked by a third-party
+			// indoor/sidewalk photosphere (e.g. Threshold 360 on W 34th St), probe the FRONT street's
+			// roadway centerline + ±16m curb offsets first so through-block buildings don't snap to a
+			// rear-street loading dock!
+			const probes = !hasOfficialGoogle
+				? computeRoadwayEscapeProbePoints(
+						parcelGeometry,
+						lat,
+						lng,
+						preliminary.cameraLat,
+						preliminary.cameraLng,
+						6
+					)
+				: computeParcelEdgeProbePoints(parcelGeometry, lat, lng, 4);
+			if (probes.length > 0) {
+				edgeMetas = await Promise.all(
+					probes.map((p) => fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`))
+				);
+			}
+			const foundGoogleInWave1 = [addressMeta, parcelMeta, ...edgeMetas].some(
+				(m) => m?.status === 'OK' && isGoogleCapturedPano(m.copyright, m.pano_id)
+			);
+			if (!foundGoogleInWave1) {
+				const fallbackProbes = !hasOfficialGoogle
+					? computeParcelEdgeProbePoints(parcelGeometry, lat, lng, 4)
+					: computeRoadwayEscapeProbePoints(
+							parcelGeometry,
+							lat,
+							lng,
+							preliminary.cameraLat,
+							preliminary.cameraLng,
+							6
+						);
+				if (fallbackProbes.length > 0) {
+					const escapeMetas = await Promise.all(
+						fallbackProbes.map((p) => fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`))
+					);
+					edgeMetas = [...edgeMetas, ...escapeMetas];
+				}
+			}
 		}
 	}
 
-	const isCondo = isCondoBilling || /^R/i.test(pluto.bldgclass || '');
+	const resolvedSv = selectBestStreetViewCandidate({
+		addressMeta,
+		parcelMeta,
+		edgeMetas,
+		parcelGeometry,
+		lat,
+		lng,
+		bldgClass: pluto.bldgclass,
+		landUse: pluto.landuse,
+		landUseLabel,
+		floors: floorsNum
+	});
+	const streetViewAvailable = resolvedSv.available;
+	const streetViewDate = resolvedSv.date;
+
+	const isCondo = isCondoBilling || Boolean(condoParentBbl) || /^R/i.test(pluto.bldgclass || '');
 	const rawOwner = (pluto.ownername || '').trim();
 	const ownerIsUnavailable = !rawOwner || /^UNAVAILABLE\s+OWNER$/i.test(rawOwner);
 	const cleanOwner = ownerIsUnavailable
@@ -1061,14 +1317,14 @@ async function fetchFreshDossier(
 		zipcode: pluto.zipcode || '',
 		zoning: pluto.zonedist1 || '',
 		bldgClass: pluto.bldgclass || '',
-		landUseLabel: resolveLandUseLabel(pluto.landuse, pluto.bldgclass),
+		landUseLabel,
 		historicDistrict,
 		landmarkName,
 		builtFar,
 		maxAllowedFar,
 		unusedFarRatio,
 		yearBuilt: parseNum(pluto.yearbuilt),
-		floors: parseNum(pluto.numfloors),
+		floors: floorsNum,
 		lotFrontFt: parseNum(pluto.lotfront),
 		lotDepthFt: parseNum(pluto.lotdepth),
 		bldgAreaSqft: parseNum(pluto.bldgarea),
@@ -1081,9 +1337,15 @@ async function fetchFreshDossier(
 		councilDistrict: pluto.council || '',
 		lat,
 		lng,
-		parcelGeometry: parcelGeo?.features?.[0]?.geometry ?? null,
+		parcelGeometry,
 		streetViewAvailable,
 		streetViewDate,
+		streetViewPanoId: resolvedSv.panoId,
+		streetViewHeading: resolvedSv.heading,
+		streetViewPitch: resolvedSv.pitch,
+		streetViewCameraLat: resolvedSv.cameraLat,
+		streetViewCameraLng: resolvedSv.cameraLng,
+		streetViewSource: resolvedSv.source,
 		tenants,
 		dofHistory,
 		droppedSignal,

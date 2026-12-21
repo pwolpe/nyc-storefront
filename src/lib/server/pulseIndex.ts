@@ -36,6 +36,7 @@ export interface PulsePointProps {
 	kind: 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
 	detail: string;
 	date?: string;
+	source?: 'google_places' | 'live_web' | 'dob_permit' | 'user_photo' | 'admin';
 }
 
 export interface LivePulseResponse {
@@ -297,7 +298,8 @@ export function buildLivePulsePayload(): LivePulseResponse {
 		kind: PulsePointProps['kind'],
 		label: string,
 		detail: string,
-		rawDate?: string
+		rawDate?: string,
+		source?: PulsePointProps['source']
 	) => {
 		const placeKey = `${loc.cid}:${Math.round(loc.lat * 20000)},${Math.round(loc.lng * 20000)}`;
 		if (seenPlace.has(placeKey)) return;
@@ -341,7 +343,8 @@ export function buildLivePulsePayload(): LivePulseResponse {
 				label,
 				kind,
 				detail,
-				...(isoDate ? { date: isoDate } : {})
+				...(isoDate ? { date: isoDate } : {}),
+				...(source ? { source } : {})
 			}
 		});
 	};
@@ -357,31 +360,38 @@ export function buildLivePulsePayload(): LivePulseResponse {
 		if (rec.status === 'reopened') {
 			if (NON_RETAIL_CORP_HQ_RE.test((rec.businessName || '').trim())) continue;
 			const ratingBit = rec.rating ? ` · ${rec.rating.toFixed(1)}★` : '';
-			addSignal(
-				bbl,
-				loc,
-				'reopened',
-				rec.businessName,
-				`Confirmed reopened since DOF ${rec.dofYear}${ratingBit}`,
-				rec.verifiedAt
-			);
-		} else if (rec.status === 'closed') {
-			addSignal(
-				bbl,
-				loc,
-				'closed',
-				rec.businessName ? `${rec.businessName} · Closed` : 'Confirmed closed',
-				`Confirmed closed since DOF ${rec.dofYear}`,
-				rec.verifiedAt
-			);
+			const detail =
+				rec.source === 'user_photo'
+					? `Community photo · AI-verified open${rec.note ? ` — ${rec.note}` : ''}`
+					: `Confirmed reopened since DOF ${rec.dofYear}${ratingBit}`;
+			addSignal(bbl, loc, 'reopened', rec.businessName, detail, rec.verifiedAt, rec.source);
+		} else if (rec.status === 'closed' || rec.status === 'vacant') {
+			const detail =
+				rec.source === 'user_photo'
+					? `Community photo · AI-verified vacant${rec.note ? ` — ${rec.note}` : ''}`
+					: `Confirmed closed since DOF ${rec.dofYear}`;
+			const lbl =
+				rec.status === 'vacant'
+					? rec.businessName || 'Vacant storefront'
+					: rec.businessName
+						? `${rec.businessName} · Closed`
+						: 'Confirmed closed';
+			addSignal(bbl, loc, 'closed', lbl, detail, rec.verifiedAt, rec.source);
 		} else if (rec.status === 'demolished' || rec.status === 'redevelopment') {
+			const detail =
+				rec.source === 'user_photo'
+					? `Community photo · AI-verified construction${rec.note ? ` — ${rec.note}` : ''}`
+					: rec.status === 'demolished'
+						? 'Demolished for new construction'
+						: 'Slated for redevelopment';
 			addSignal(
 				bbl,
 				loc,
 				'redev',
 				rec.businessName || (rec.status === 'demolished' ? 'Demolished' : 'Redevelopment site'),
-				rec.status === 'demolished' ? 'Demolished for new construction' : 'Slated for redevelopment',
-				rec.verifiedAt
+				detail,
+				rec.verifiedAt,
+				rec.source
 			);
 		}
 	}

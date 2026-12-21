@@ -9,6 +9,7 @@ import {
 	isBotRequest
 } from '$lib/server/aiGuard';
 import { PersistentCache } from '$lib/server/cache';
+import { formatStreetViewAddress } from '$lib/streetView';
 import {
 	callOpenRouterDecision,
 	getDecisionModel,
@@ -18,10 +19,12 @@ import {
 } from '$lib/server/openrouter';
 
 const auditCache = new PersistentCache<StreetViewAuditResult>(
-	'ai-vision-audit-d2-v1',
+	'ai-vision-audit-d2-v2',
 	1000 * 60 * 60 * 24 * 14, // 14 days fresh (Street View imagery changes rarely)
 	1500
 );
+
+const VALID_PANO_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
 function getMapsKey(platform?: App.Platform): string {
 	return (
@@ -51,8 +54,12 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		bbl?: string;
 		address?: string;
 		borough?: string;
+		zipcode?: string | null;
 		lat?: number | null;
 		lng?: number | null;
+		panoId?: string | null;
+		heading?: number | null;
+		pitch?: number | null;
 		dofVacant?: number;
 		dofTotal?: number;
 		closed2026?: boolean;
@@ -92,13 +99,26 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		return json({ error: 'Rate limit reached' }, { status: 429 });
 	}
 
+	const panoId =
+		typeof body.panoId === 'string' && VALID_PANO_RE.test(body.panoId.trim())
+			? body.panoId.trim()
+			: '';
+	const heading =
+		typeof body.heading === 'number' && Number.isFinite(body.heading) && body.heading >= 0 && body.heading <= 360
+			? Math.round(body.heading * 10) / 10
+			: null;
+	const pitch =
+		typeof body.pitch === 'number' && Number.isFinite(body.pitch) && body.pitch >= -30 && body.pitch <= 45
+			? Math.round(body.pitch * 10) / 10
+			: 4;
+
 	const location =
 		body.address && !body.address.startsWith('BBL ')
-			? `${body.address}, ${body.borough || 'New York'}, NY`
+			? formatStreetViewAddress(body.address, body.borough || 'New York', body.zipcode)
 			: body.lat != null && body.lng != null
 				? `${body.lat},${body.lng}`
 				: '';
-	if (!location) {
+	if (!panoId && !location) {
 		return json({
 			configured: true,
 			bbl,
@@ -113,21 +133,35 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	try {
 		const result = await dedupeInFlight(`vision-audit:${cacheKey}`, async () => {
-			// Fetch compact 640x400 Street View JPEG for fast multimodal prefill
-			const params = new URLSearchParams({
-				size: '640x400',
-				scale: '1',
-				fov: '72',
-				pitch: '10',
-				source: 'outdoor',
-				return_error_code: 'true',
-				location,
-				key: mapsKey
-			});
-			const svRes = await globalThis.fetch(
-				`https://maps.googleapis.com/maps/api/streetview?${params.toString()}`,
-				{ signal: AbortSignal.timeout(8000) }
-			);
+			// Fetch compact 640x400 Street View JPEG matching the exact validated pano & heading shown to the user
+			const fetchSv = (usePano: boolean) => {
+				const params = new URLSearchParams({
+					size: '640x400',
+					scale: '1',
+					fov: '78',
+					pitch: String(pitch),
+					return_error_code: 'true',
+					key: mapsKey
+				});
+				if (usePano && panoId) {
+					params.set('pano', panoId);
+				} else {
+					const fallbackLoc =
+						body.lat != null && body.lng != null ? `${body.lat},${body.lng}` : location;
+					params.set('location', fallbackLoc);
+					params.set('source', 'outdoor');
+				}
+				if (heading !== null) params.set('heading', String(heading));
+				return globalThis.fetch(
+					`https://maps.googleapis.com/maps/api/streetview?${params.toString()}`,
+					{ signal: AbortSignal.timeout(8000) }
+				);
+			};
+
+			let svRes = await fetchSv(Boolean(panoId));
+			if (!svRes.ok && panoId && (location || (body.lat != null && body.lng != null))) {
+				svRes = await fetchSv(false);
+			}
 			if (!svRes.ok) {
 				return {
 					configured: true,

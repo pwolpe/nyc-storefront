@@ -2,46 +2,20 @@
 	import { onMount } from 'svelte';
 	import type { PageData } from './$types';
 	import type { ClusterProps } from '$lib/types';
-	import type { LivePulseResponse } from '$lib/server/pulseIndex';
 	import { pct, numFmt, deltaPts, deltaTone, signedNum } from '$lib/format';
+	import { computeCurrentCityState } from '$lib/currentCityState';
+	import { getLivePeriodLabels } from '$lib/currentVacancy';
+	import { liveSignals } from '$lib/liveSignals.svelte';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
 
-	let livePulse = $state<LivePulseResponse | null>(null);
+	const livePulse = $derived(liveSignals.livePulse);
+	const cityState = $derived(computeCurrentCityState(data.clustersData, livePulse));
 
 	onMount(() => {
-		fetch('/api/live-pulse')
-			.then((r) => (r.ok ? (r.json() as Promise<LivePulseResponse>) : null))
-			.then((p) => {
-				if (p) livePulse = p;
-			})
-			.catch(() => {});
+		void liveSignals.ensurePulse();
 	});
-
-	const turnoverByBorough = $derived.by(() => {
-		if (!livePulse) return [];
-		const boroByCid = new Map<string, string>();
-		for (const f of data.clustersData.clusters.features) {
-			boroByCid.set(f.properties.id, f.properties.borough);
-		}
-		const map = new Map<string, { borough: string; reopened: number; closed: number; filings: number }>();
-		for (const b of ['Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'Staten Island']) {
-			map.set(b, { borough: b, reopened: 0, closed: 0, filings: 0 });
-		}
-		for (const [cid, s] of Object.entries(livePulse.byCluster)) {
-			const boro = boroByCid.get(cid);
-			const row = boro ? map.get(boro) : null;
-			if (!row) continue;
-			row.reopened += s.reopened;
-			row.closed += s.closed;
-			row.filings += s.filings;
-		}
-		return [...map.values()].map((r) => ({ ...r, net: r.reopened - r.closed }));
-	});
-	const maxTurnoverSide = $derived(
-		Math.max(10, ...turnoverByBorough.flatMap((r) => [r.reopened, r.closed]))
-	);
 
 	const comp = $derived(data.comptroller);
 	const corridorCtx = $derived(data.corridorContext);
@@ -64,11 +38,10 @@
 			.replace(/\bDrive\b/g, 'Dr')
 			.replace(/\bRoad\b/g, 'Rd');
 	}
-	const cityRate = $derived(data.clustersData.meta.citywideRate);
+	const cityRate = $derived(cityState.currentRate);
 	const dofHistory = $derived(data.clustersData.meta.dofHistory ?? []);
-	const latestDofYear = $derived(
-		data.clustersData.meta.latestDofYear ?? dofHistory[dofHistory.length - 1]?.year ?? 2025
-	);
+	const latestDofYear = $derived(cityState.dofYear);
+	const liveLabels = $derived(getLivePeriodLabels(latestDofYear));
 	const firstDofYear = $derived(dofHistory[0]?.year ?? latestDofYear - 4);
 
 	// Quarter selector for interactive chart hover
@@ -383,28 +356,45 @@
 			: activeBoroRows[activeBoroRows.length - 1] ?? null
 	);
 
-	// Biggest cluster movers: 1-Yr (2024->25) vs 4-Yr (2021->25)
+	// Biggest cluster movers using live-adjusted current rates: 1-Yr (2024->Now) vs 4-Yr (2021->Now)
 	let moversSpan = $state<'1yr' | '4yr'>('1yr');
 
 	const clusterMovers = $derived.by(() => {
-		const scored: Array<{ c: ClusterProps; delta: number; baseRate: number }> = [];
+		const scored: Array<{
+			c: ClusterProps;
+			delta: number;
+			baseRate: number;
+			currentRate: number;
+			currentVacant: number;
+			adjusted: boolean;
+		}> = [];
 		const minSf = flowScope === 'Staten Island' ? 20 : flowScope === 'Citywide' ? 45 : 30;
-		for (const f of data.clustersData.clusters.features) {
-			const c = f.properties;
+		for (const st of cityState.clusters) {
+			const c = st.cluster;
 			if (flowScope !== 'Citywide' && c.borough !== flowScope) continue;
-			if (c.total_storefronts < minSf) continue;
+			if (st.totalStorefronts < minSf) continue;
 			if (moversSpan === '1yr') {
 				const h24 = c.history?.find((h) => h.year === 2024);
-				if (c.yoy_change !== null && c.yoy_change !== undefined && h24 && h24.total >= 15) {
-					scored.push({ c, delta: c.yoy_change, baseRate: h24.rate });
+				if (st.effectiveYoy !== null && h24 && h24.total >= 15) {
+					scored.push({
+						c,
+						delta: st.effectiveYoy,
+						baseRate: h24.rate,
+						currentRate: st.currentRate,
+						currentVacant: st.currentVacant,
+						adjusted: st.adjusted
+					});
 				}
 			} else {
 				const h21 = c.history?.find((h) => h.year === 2021);
 				if (h21 && h21.total >= 15) {
 					scored.push({
 						c,
-						delta: Math.round((c.vacancy_rate - h21.rate) * 10000) / 10000,
-						baseRate: h21.rate
+						delta: Math.round((st.currentRate - h21.rate) * 10000) / 10000,
+						baseRate: h21.rate,
+						currentRate: st.currentRate,
+						currentVacant: st.currentVacant,
+						adjusted: st.adjusted
 					});
 				}
 			}
@@ -462,29 +452,34 @@
 			<a href="/" class="back-map-btn">← Explore Map</a>
 		</header>
 
-		<nav class="trends-jump" aria-label="Jump to Trends questions">
-			<a href="#citywide-charts">Borough Trends</a>
-			<a href="#biggest-movers">Biggest Movers</a>
-			<a href="#business-types">Business Types</a>
-			<a href="#corridor-forces">Do BIDs Help?</a>
-			<a href="#subway-recovery">Subway Foot Traffic</a>
-			<a href="#safety-corridors">2029 Dangerous Streets</a>
-			<a href="#live-turnover">2026 Live Turnover</a>
+		<nav class="trends-jump" aria-label="Jump to Trends chapters">
+			<a href="#citywide-charts">1. Macro Trajectory</a>
+			<a href="#biggest-movers">2. Movers &amp; Sectors</a>
+			<a href="#corridor-forces">3. Corridor Drivers (BIDs · MTA · DOT 2029)</a>
+			<a href="/pulse" class="tj-pulse">Live {liveLabels.shortRange} Pulse →</a>
 		</nav>
 
 		{#if latest}
-			<!-- 1. Swiss 5-Metric Scorecard Strip (exact Comptroller Q3 2026 figures) -->
+			<!-- 1. Unified 5-Metric Scorecard: Our Live Tracked Estimate beside the Official Comptroller Census -->
 			<section class="scorecard surface" aria-label="Citywide headline metrics">
 				<div class="sc-cell">
-					<span class="sc-label">Vacancy Rate</span>
-					<strong class="sc-val">{pct(latest.vacancyRate, 2)}</strong>
-					<span class="sc-sub {deltaTone(latest.rateChange, 0.0002)}">
-						{deltaPts(latest.rateChange, 2)} from {priorQ?.quarter ?? 'Q2'} ({pct(priorQ?.vacancyRate, 2)})
+					<span class="sc-label">Tracked Estimate (Now)</span>
+					<strong class="sc-val">{pct(cityState.currentRate, 2)}</strong>
+					<span class="sc-sub {deltaTone(cityState.rateDelta, 0.0002)}">
+						{numFmt(cityState.currentVacant)} / {numFmt(cityState.totalStorefronts)} DOF{#if cityState.adjusted}{' '}· {deltaPts(cityState.rateDelta, 2)} in {liveLabels.shortRange}{/if}
 					</span>
 				</div>
 
 				<div class="sc-cell">
-					<span class="sc-label">Storefront Openings</span>
+					<span class="sc-label">Comptroller {latest.quarter}</span>
+					<strong class="sc-val">{pct(latest.vacancyRate, 2)}</strong>
+					<span class="sc-sub {deltaTone(latest.rateChange, 0.0002)}">
+						{deltaPts(latest.rateChange, 2)} vs {priorQ?.quarter ?? 'Q2'} · {numFmt(latest.totalStorefronts)} census
+					</span>
+				</div>
+
+				<div class="sc-cell">
+					<span class="sc-label">Quarterly Openings</span>
 					<strong class="sc-val">{numFmt(latest.openings)}</strong>
 					<span class="sc-sub">
 						{numFmt(latest.smallBizOpenings)} small biz
@@ -495,7 +490,7 @@
 				</div>
 
 				<div class="sc-cell">
-					<span class="sc-label">Storefront Closings</span>
+					<span class="sc-label">Quarterly Closings</span>
 					<strong class="sc-val">{numFmt(latest.closings)}</strong>
 					<span class="sc-sub">
 						{numFmt(latest.smallBizClosings)} small biz
@@ -506,7 +501,7 @@
 				</div>
 
 				<div class="sc-cell">
-					<span class="sc-label">Net Storefront Change</span>
+					<span class="sc-label">Quarterly Net Change</span>
 					<strong class="sc-val {latest.netChange !== null && latest.netChange < 0 ? 'worse' : 'better'}">
 						{signedNum(latest.netChange)}
 					</strong>
@@ -515,14 +510,6 @@
 							{signedNum(latest.smallBizNetChange)}
 						</em>
 						small business net
-					</span>
-				</div>
-
-				<div class="sc-cell">
-					<span class="sc-label">Tracked Storefronts</span>
-					<strong class="sc-val">{numFmt(latest.totalStorefronts)}</strong>
-					<span class="sc-sub">
-						{numFmt(latest.vacantStorefronts)} empty · {numFmt(latest.smallBizVacant)} of {numFmt(latest.smallBizStorefronts)} small biz
 					</span>
 				</div>
 			</section>
@@ -985,7 +972,7 @@
 			<div class="section-head">
 				<div>
 					<span class="kicker">
-						NYC DOF Tax Filings · {moversSpan === '1yr' ? `${latestDofYear - 1} → ${latestDofYear}` : `${firstDofYear} → ${latestDofYear}`} · {flowScope === 'Citywide' ? '45+ Storefront Clusters' : `${flowScope} Clusters`}
+						DOF + Live {liveLabels.shortRange} Estimate · {moversSpan === '1yr' ? `${latestDofYear - 1} → Now` : `${firstDofYear} → Now`} · {flowScope === 'Citywide' ? '45+ Storefront Clusters' : `${flowScope} Clusters`}
 					</span>
 					<h2>
 						{flowScope === 'Citywide' ? 'Biggest Cluster Movers' : `Biggest ${flowScope} Movers`}
@@ -1011,14 +998,14 @@
 						class:active={moversSpan === '1yr'}
 						onclick={() => (moversSpan = '1yr')}
 					>
-						1-Yr (2024→25)
+						Recent (2024→Now)
 					</button>
 					<button
 						type="button"
 						class:active={moversSpan === '4yr'}
 						onclick={() => (moversSpan = '4yr')}
 					>
-						4-Yr (2021→25)
+						4-Yr (2021→Now)
 					</button>
 				</div>
 				</div>
@@ -1035,11 +1022,11 @@
 							<a href="/cluster/{item.c.id}" class="mover-row">
 								<div class="mr-copy">
 									<strong>{item.c.name}</strong>
-									<span>{item.c.borough} · {numFmt(item.c.vacant_storefronts)}/{numFmt(item.c.total_storefronts)} vacant</span>
+									<span>{item.c.borough} · {numFmt(item.currentVacant)}/{numFmt(item.c.total_storefronts)} vacant</span>
 								</div>
 								<div class="mr-nums">
 									<b class="better">{deltaPts(item.delta, 1)}</b>
-									<small>{pct(item.baseRate, 0)} → {pct(item.c.vacancy_rate, 1)}</small>
+									<small>{pct(item.baseRate, 0)} → {pct(item.currentRate, 1)}</small>
 								</div>
 							</a>
 						{/each}
@@ -1056,11 +1043,11 @@
 							<a href="/cluster/{item.c.id}" class="mover-row">
 								<div class="mr-copy">
 									<strong>{item.c.name}</strong>
-									<span>{item.c.borough} · {numFmt(item.c.vacant_storefronts)}/{numFmt(item.c.total_storefronts)} vacant</span>
+									<span>{item.c.borough} · {numFmt(item.currentVacant)}/{numFmt(item.c.total_storefronts)} vacant</span>
 								</div>
 								<div class="mr-nums">
 									<b class="worse">{deltaPts(item.delta, 1)}</b>
-									<small>{pct(item.baseRate, 0)} → {pct(item.c.vacancy_rate, 1)}</small>
+									<small>{pct(item.baseRate, 0)} → {pct(item.currentRate, 1)}</small>
 								</div>
 							</a>
 						{/each}
@@ -1281,7 +1268,7 @@
 						<span class="vz-subhead">Highest-Vacancy Priority Corridors (≥50 Storefronts)</span>
 						<div class="bid-list">
 							{#each vzSummary.topHighVacancyCorridors.slice(0, 6) as c (c.id)}
-								<a href="/cluster/{c.primaryClusterId}" class="bid-row">
+								<a href="/cluster/{c.primaryClusterId}?overlay=safety" class="bid-row">
 									<div class="br-name">
 										<strong>{c.name}</strong>
 										<span>
@@ -1297,56 +1284,19 @@
 			</section>
 		{/if}
 
-		{#if livePulse && turnoverByBorough.length > 0}
-			{@const net26 = livePulse.totals.reopened - livePulse.totals.closed}
-			<section id="live-turnover" class="cats-section surface turnover-card">
-				<div class="section-head">
-					<div>
-						<span class="kicker">Live Street-Level Pulse · Since DOF {latestDofYear}</span>
-						<h2>2026 Openings vs. Evictions &amp; Closures by Borough</h2>
-					</div>
-					<a href="/pulse" class="vz-source-link">Explore all {numFmt(livePulse.totals.totalBuildings)} sites on Pulse →</a>
+		{#if livePulse}
+			<a href="/pulse" class="pulse-handoff surface">
+				<div class="ph-left">
+					<span class="kicker">Live Street-Level Feed · Since DOF {latestDofYear}</span>
+					<strong>
+						{numFmt(cityState.reopened)} reopened · {numFmt(cityState.closed)} closed/evicted · {numFmt(cityState.filings)} active filings
+					</strong>
+					<span class="ph-meta">
+						Moving tracked vacancy from {pct(cityState.dofRate, 2)} → {pct(cityState.currentRate, 2)} ({deltaPts(cityState.rateDelta, 2)}) across {numFmt(livePulse.totals.totalBuildings)} verified sites.
+					</span>
 				</div>
-
-				<div class="bid-compare vz-compare">
-					<div class="bc-box">
-						<span class="bc-label">Confirmed Reopened</span>
-						<b class="bc-val better">{numFmt(livePulse.totals.reopened)}</b>
-						<span class="bc-sub">DOHMH / DCWP / Google Places verified open</span>
-					</div>
-					<div class="bc-box">
-						<span class="bc-label">Closed / Evicted</span>
-						<b class="bc-val hot">{numFmt(livePulse.totals.closed)}</b>
-						<span class="bc-sub">City Marshal lockouts, DOHMH &amp; SLA closures</span>
-					</div>
-					<div class="bc-box">
-						<span class="bc-label">Net Confirmed Swing</span>
-						<b class="bc-val" class:better={net26 > 0} class:hot={net26 < 0}>{signedNum(net26)}</b>
-						<span class="bc-sub">Plus {numFmt(livePulse.totals.filings)} active buildout / opening filings</span>
-					</div>
-				</div>
-
-				<div class="turnover-rows">
-					{#each turnoverByBorough as row (row.borough)}
-						<div class="tr-row">
-							<span class="tr-boro">{row.borough}</span>
-							<div class="tr-bars" aria-hidden="true">
-								<div class="tr-bar-line">
-									<span class="tr-fill open" style="width:{Math.max(2, (row.reopened / maxTurnoverSide) * 100)}%"></span>
-									<em class="tr-num open">{row.reopened} open</em>
-								</div>
-								<div class="tr-bar-line">
-									<span class="tr-fill closed" style="width:{Math.max(2, (row.closed / maxTurnoverSide) * 100)}%"></span>
-									<em class="tr-num closed">{row.closed} closed</em>
-								</div>
-							</div>
-							<b class="tr-net" class:better={row.net > 0} class:worse={row.net < 0}>
-								{signedNum(row.net)} net
-							</b>
-						</div>
-					{/each}
-				</div>
-			</section>
+				<span class="ph-cta">Open Live Pulse →</span>
+			</a>
 		{/if}
 
 		<footer class="trends-footnote">
@@ -1396,6 +1346,64 @@
 		color: var(--ink);
 		border-color: var(--ink);
 		background: var(--page);
+	}
+
+	.trends-jump a.tj-pulse {
+		margin-left: auto;
+		color: #0e6e48;
+		border-color: rgba(14, 124, 79, 0.3);
+		background: #f0faf5;
+		font-weight: 600;
+	}
+
+	.trends-jump a.tj-pulse:hover {
+		border-color: #0e7c4f;
+		background: #e2f6ec;
+	}
+
+	.pulse-handoff {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 16px;
+		padding: 16px 20px;
+		text-decoration: none;
+		color: var(--ink);
+		border-left: 3px solid #0e7c4f;
+		transition: border-color 0.12s ease, transform 0.12s ease;
+	}
+
+	.pulse-handoff:hover {
+		border-color: var(--ink);
+		border-left-color: #0e7c4f;
+	}
+
+	.ph-left {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		min-width: 0;
+	}
+
+	.ph-left strong {
+		font-size: 15px;
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.ph-meta {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.ph-cta {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		font-weight: 600;
+		color: #0e6e48;
+		white-space: nowrap;
 	}
 
 	.corridor-grid {
