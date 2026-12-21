@@ -160,12 +160,12 @@
 					</div>
 
 					<div class="pillar">
-						<strong>AI Diagnosis &amp; Time Travel</strong>
+						<strong>AI Diagnosis, History &amp; Time Travel</strong>
 						<p>
-							Vacant storefronts get an instant AI diagnosis explaining <em>why</em> a space is
-							empty (buildout, air-rights land banking, physical/legal bottlenecks, or chronic
-							mismatch), paired with an interactive <strong>1980s ↔ Today</strong> Municipal Archives
-							wipe slider, alternate street angles, and linked field notes.
+							Inspect <strong>1981–present</strong> former tenants, drag the
+							<strong>1980s ↔ Today</strong> Municipal Archives wipe slider, ask any building a
+							question over all 25+ datasets, and get instant AI diagnoses explaining <em>why</em>
+							empty spaces sit dark.
 						</p>
 					</div>
 
@@ -192,12 +192,13 @@
 				</p>
 			</section>
 
-			<!-- 3. Origin Story & Author -->
+			<!-- 3. Who Built This -->
 			<section class="sec origin">
-				<span class="kicker">How This Started</span>
+				<span class="kicker">Who Built This</span>
 				<p>
-					This began as a Thanksgiving Day project with <strong>Gemini Neon</strong> after reading
-					Mark Levine’s
+					I’m <strong>Paul Wolpe</strong>, a New Yorker and co-founder of the
+					<strong>Wonderful West 15th Street Block Association</strong>. I wanted a clearer picture
+					of why certain corners stay dark while others bounce back — so after reading Mark Levine’s
 					<a
 						href="https://x.com/marklevinenyc/status/2125612130007134597?s=46"
 						target="_blank"
@@ -208,20 +209,14 @@
 						href="https://comptroller.nyc.gov/services/for-the-public/storefront-vacancy/dashboard/"
 						target="_blank"
 						rel="noopener noreferrer">Storefront Vacancy Dashboard ↗</a
-					>. I’ve followed Mark’s local data updates since his COVID-era posts and wanted to see how
-					much deeper NYC’s public records could take us, street by street and door by door.
-				</p>
-				<p>
-					I’m <strong>Paul Wolpe</strong>, a New Yorker who wants to see this city thrive, and
-					co-founder of the <strong>Wonderful West 15th Street Block Association</strong>. Everything
-					here is open source (MIT) on
+					>, I started building this over Thanksgiving with <strong>Gemini Neon</strong> to see how
+					far NYC’s public records could go door by door. Everything is open source (MIT) on
 					<a
 						href="https://github.com/pwolpe/nyc-storefront"
 						target="_blank"
 						rel="noopener noreferrer">GitHub ↗</a
 					>
-					— journalists, researchers, block associations, and other cities are welcome to inspect
-					and build on it.
+					for neighbors, journalists, block associations, and other cities to inspect and build on.
 				</p>
 			</section>
 
