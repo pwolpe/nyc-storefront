@@ -6,6 +6,9 @@ import {
 	adjustLotForCurrentTruth,
 	adjustSegmentForCurrentTruth,
 	computePostDofTimelineYears,
+	detectPartialMarshalEviction,
+	formatMarshalEvictionLabel,
+	formatMarshalSpaceLabel,
 	getLivePeriodLabels,
 	isConfirmedOperatingOpening
 } from '../src/lib/currentVacancy.ts';
@@ -343,4 +346,89 @@ test('Time Machine asOfYear filtering and computePostDofTimelineYears separate 2
 	assert.equal(lot27In2027.changed, true);
 	assert.equal(lot27In2027.liveStatus, 'evicted');
 	assert.equal(lot27In2027.lot.kind, 'vacant');
+});
+
+test('formatMarshalEvictionLabel formats raw Marshal addresses cleanly without guessing tenant names', () => {
+	assert.equal(
+		formatMarshalSpaceLabel('262 WEST 15TH STREET GROUND FLOOR'),
+		'262 W 15th St (Ground Floor)'
+	);
+	assert.equal(
+		formatMarshalEvictionLabel('262 WEST 15TH STREET GROUND FLOOR'),
+		'Commercial eviction · 262 W 15th St (Ground Floor)'
+	);
+	assert.equal(
+		formatMarshalSpaceLabel('117-119 EAST 7TH  ST REET (WEST STORE)'),
+		'117-119 E 7th St (West Store)'
+	);
+	assert.equal(
+		formatMarshalSpaceLabel('494 EIGHTH AVENUE AKA 264 WEST 35TH ST (STREET LEVEL)'),
+		'494 8th Ave / 264 W 35th St (Street Level)'
+	);
+	assert.equal(
+		formatMarshalSpaceLabel('165 NINTH AVENUE PORTION OF GROUND FLOOR AND BASEMENT (.)'),
+		'165 9th Ave (Ground Fl Portion)'
+	);
+	assert.equal(formatMarshalEvictionLabel(''), 'Commercial eviction executed');
+});
+
+test('detectPartialMarshalEviction flags side-street and multi-bay lockouts without marking open bodegas closed', () => {
+	// 100 8th Ave (open bodega) vs 262 W 15th St (locked-out side-street shop) on corner BBL 1007640071
+	const cornerPartial = detectPartialMarshalEviction({
+		closingSignal: {
+			label: 'Commercial eviction · 262 W 15th St (Ground Floor)',
+			detail: 'NYC City Marshal executed commercial lockout on 2025-11-25',
+			kind: 'evicted',
+			sources: ['MARSHAL'],
+			date: '2025-11-25',
+			raw: [{ src: 'MARSHAL', date: '2025-11-25', text: '262 WEST 15TH STREET GROUND FLOOR' }]
+		},
+		buildingAddress: '100 8 Avenue',
+		latestDofTotal: 1,
+		maxHistoricalDofTotal: 2,
+		hasDroppedUnit: true,
+		liveOperationalCount: 1,
+		activeTenantCount: 1
+	});
+	assert.equal(cornerPartial.isPartial, true);
+	assert.equal(cornerPartial.differentFrontage, true);
+	assert.equal(cornerPartial.evictedSpace, '262 W 15th St (Ground Floor)');
+
+	// Single-storefront same-address eviction with no live open retail stays full eviction
+	const singleFull = detectPartialMarshalEviction({
+		closingSignal: {
+			label: 'Commercial eviction · 193 Spring St',
+			detail: 'NYC City Marshal executed commercial lockout on 2026-02-13',
+			kind: 'evicted',
+			sources: ['MARSHAL'],
+			date: '2026-02-13',
+			raw: [{ src: 'MARSHAL', date: '2026-02-13', text: '193 SPRING STREET' }]
+		},
+		buildingAddress: '193 Spring Street',
+		latestDofTotal: 1,
+		maxHistoricalDofTotal: 1,
+		hasDroppedUnit: false,
+		liveOperationalCount: 0,
+		activeTenantCount: 0
+	});
+	assert.equal(singleFull.isPartial, false);
+	assert.equal(singleFull.differentFrontage, false);
+});
+
+test('static/data/nyc-closings-index.json never attributes unnamed Marshal evictions to another tenant', () => {
+	const raw = readFileSync(join(process.cwd(), 'static/data/nyc-closings-index.json'), 'utf8');
+	const parsed = JSON.parse(raw);
+	const evictedEntries = Object.entries(parsed.byBbl).filter(([, sig]) => sig.kind === 'evicted');
+	assert.ok(evictedEntries.length > 0);
+	for (const [bbl, sig] of evictedEntries) {
+		assert.match(
+			sig.label,
+			/^Commercial eviction\b/,
+			`BBL ${bbl} Marshal eviction must not guess a business name: got "${sig.label}"`
+		);
+	}
+	assert.equal(
+		parsed.byBbl['1007640071']?.label,
+		'Commercial eviction · 262 W 15th St (Ground Floor)'
+	);
 });

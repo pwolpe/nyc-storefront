@@ -190,18 +190,20 @@ function getStaticBizIndex(): IndexedBiz[] {
 		push(sig.label, sig.detail || sig.sources.join('+'), status, sig.sources.join('+'), bbl);
 	}
 
-	// 1b. Post-DOF commercial evictions & closures (City Marshal, DOHMH, SLA) with named businesses
+	// 1b. Post-DOF commercial closures (DOHMH, SLA) with named businesses.
+	// Skip unnamed City Marshal evictions (6z8x-wfk4 records only list address/unit, never tenant name)
+	// so we never pollute business search or hide active neighboring tenants on corner/multi-bay lots.
 	const closings = getClosingsIndex()?.byBbl ?? {};
 	for (const [bbl, sig] of Object.entries(closings)) {
-		if (!sig?.label) continue;
+		if (!sig?.label || sig.kind === 'evicted') continue;
 		const cleanTitle = sig.label
 			.replace(/\s*·\s*(Commercial eviction|Closed|License inactive)\s*$/i, '')
 			.trim();
-		if (!cleanTitle || /^commercial eviction executed$/i.test(cleanTitle)) continue;
+		if (!cleanTitle || /^commercial eviction\b/i.test(cleanTitle)) continue;
 		push(
 			cleanTitle,
 			sig.detail || sig.sources.join('+'),
-			sig.kind === 'evicted' ? 'evicted' : 'closed',
+			'closed',
 			sig.sources.join('+'),
 			bbl
 		);
@@ -217,8 +219,8 @@ function getStaticBizIndex(): IndexedBiz[] {
 	for (const [bbl, rows] of Object.entries(tenants)) {
 		const closing = closings[bbl];
 		for (const [name, cat, src, st] of rows) {
-			// If this BBL already has a 2026 closing/eviction matching this tenant name, skip stale 'active' duplicate
-			if (closing && closing.label) {
+			// If this BBL already has a named DOHMH/SLA 2026 closing matching this tenant name, skip stale 'active' duplicate
+			if (closing && closing.kind !== 'evicted' && closing.label) {
 				const nClean = normBiz(name);
 				const cClean = normBiz(closing.label);
 				if (nClean.length >= 4 && (cClean.includes(nClean) || nClean.includes(cClean.split(' ')[0]))) {

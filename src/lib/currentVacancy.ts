@@ -164,6 +164,218 @@ export function isConfirmedOperatingOpening(sig: OpeningSignal | null | undefine
 	return false;
 }
 
+const ORDINAL_WORDS: Record<string, string> = {
+	FIRST: '1st',
+	SECOND: '2nd',
+	THIRD: '3rd',
+	FOURTH: '4th',
+	FIFTH: '5th',
+	SIXTH: '6th',
+	SEVENTH: '7th',
+	EIGHTH: '8th',
+	NINTH: '9th',
+	TENTH: '10th',
+	ELEVENTH: '11th',
+	TWELFTH: '12th'
+};
+
+function titleCaseMarshalChunk(s: string): string {
+	return s
+		.toLowerCase()
+		.replace(/(^|[\s\-/&(#])([a-z])/g, (_, sep, ch) => `${sep}${ch.toUpperCase()}`)
+		.replace(/\b(\d+)(St|Nd|Rd|Th)\b/g, (_, n, suf) => `${n}${suf.toLowerCase()}`)
+		.replace(/\b(Nyc|Fl|Bs|Bsmt|St1|Gdfl)\b/gi, (m) => {
+			const u = m.toUpperCase();
+			if (u === 'FL') return 'Fl';
+			if (u === 'BS' || u === 'BSMT') return 'Bsmt';
+			if (u === 'GDFL') return 'Ground Fl';
+			return u;
+		});
+}
+
+/**
+ * Formats raw NYC City Marshal commercial eviction address/unit text
+ * (e.g. "262 WEST 15TH STREET GROUND FLOOR", "117-119 EAST 7TH  ST REET (WEST STORE)")
+ * into a concise, human-readable storefront/space label.
+ */
+export function formatMarshalSpaceLabel(rawText: string | null | undefined): string {
+	let s = String(rawText || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return '';
+
+	// Fix common NYC Marshal typos & junk punctuation
+	s = s
+		.replace(/\(\s*[-–—./]+\s*\)/g, '')
+		.replace(/\bST\s+REET\b/gi, 'STREET')
+		.replace(/\bAVE\s+NUE\b/gi, 'AVENUE')
+		.replace(/,\s*$/, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+
+	// Collapse redundant repeated A/K/A chains (keep first address + at most one distinct aka if short)
+	const akaParts = s.split(/\s+\b(?:A\/K\/A|AKA)\b\s+/i).map((p) => p.trim()).filter(Boolean);
+	if (akaParts.length > 1) {
+		// Preserve any trailing parenthetical unit from the last part
+		const lastParen = akaParts[akaParts.length - 1].match(/(\([^)]+\))\s*$/)?.[1] || '';
+		const first = akaParts[0].replace(/\s*\([^)]+\)\s*$/, '').trim();
+		const second = akaParts[1].replace(/\s*\([^)]+\)\s*$/, '').trim();
+		const combined = first.length + second.length <= 36 ? `${first} / ${second}` : first;
+		s = lastParen && !combined.includes(lastParen) ? `${combined} ${lastParen}` : combined;
+	}
+
+	// Normalize common NYC street words for compact display (preserve "West Store" / "Street Level")
+	s = s
+		.replace(/\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH)\b/gi, (m) => ORDINAL_WORDS[m.toUpperCase()] || m)
+		.replace(/\bPORTION OF GROUND FLOOR AND BASEMENT\b/gi, '(Ground Fl portion)')
+		.replace(/\bPORTION OF GROUND FLOOR\b/gi, '(Ground Fl portion)')
+		.replace(/\bFLOOR PLAN ANNEXED\b/gi, '')
+		.replace(/\bIN CERTAIN PORTION\b/gi, 'Commercial space')
+		.replace(/\bGROUND FLOOR\b(?![^()]*\))/gi, '(Ground Floor)')
+		.replace(/\bSTREET LEVEL\b(?![^()]*\))/gi, '(Street Level)')
+		.replace(/\bWEST\b(?!\s+(?:STORE|SIDE|WING|PORTION|UNIT|SPACE|END)\b)/gi, 'W')
+		.replace(/\bEAST\b(?!\s+(?:STORE|SIDE|WING|PORTION|UNIT|SPACE|END)\b)/gi, 'E')
+		.replace(/\bNORTH\b(?!\s+(?:STORE|SIDE|WING|PORTION|UNIT|SPACE|END)\b)/gi, 'N')
+		.replace(/\bSOUTH\b(?!\s+(?:STORE|SIDE|WING|PORTION|UNIT|SPACE|END)\b)/gi, 'S')
+		.replace(/\bSTREET\b(?!\s+LEVEL\b)/gi, 'St')
+		.replace(/\bAVENUE\b/gi, 'Ave')
+		.replace(/\bBOULEVARD\b/gi, 'Blvd')
+		.replace(/\bPLACE\b/gi, 'Pl')
+		.replace(/\bBROADWAY\b/gi, 'Broadway')
+		.replace(/\(\s*\(/g, '(')
+		.replace(/\)\s*\)/g, ')')
+		.replace(/\s+/g, ' ')
+		.trim();
+
+	// Remove duplicate trailing "(B)" when "STORE B" is already right before it
+	s = s.replace(/\b(STORE|UNIT|SPACE)\s*#?\s*([A-Z0-9-]+)\s*\(\s*\2\s*\)/gi, '$1 $2');
+	// Remove awkward truncated tails like "(STORE #3, INCLUDING)" or "(COMMERCIAL SPACE AND)"
+	s = s.replace(/,?\s*\b(?:INCLUDING|AND)\s*\)/gi, ')');
+
+	s = titleCaseMarshalChunk(s)
+		.replace(/\b([WENS])\.\s/g, '$1 ')
+		.replace(/\s+/g, ' ')
+		.trim();
+
+	if (s.length > 44) {
+		const trimmed = s.slice(0, 43).replace(/[\s,(/-]+$/, '');
+		const openParens = (trimmed.match(/\(/g) || []).length;
+		const closeParens = (trimmed.match(/\)/g) || []).length;
+		s = openParens > closeParens ? `${trimmed})` : `${trimmed}…`;
+	}
+	return s;
+}
+
+/**
+ * Formats a City Marshal commercial eviction label using ONLY the verified evicted
+ * address/unit from the Marshal record — never guessing a tenant name from another
+ * licensed business on the same tax lot.
+ */
+export function formatMarshalEvictionLabel(rawText: string | null | undefined): string {
+	const space = formatMarshalSpaceLabel(rawText);
+	if (!space) return 'Commercial eviction executed';
+	return `Commercial eviction · ${space}`.slice(0, 68);
+}
+
+function normalizeFrontageKey(raw: string | null | undefined): { num: string; street: string } | null {
+	let s = String(raw || '')
+		.toUpperCase()
+		.replace(/\bST\s+REET\b/g, 'STREET')
+		.replace(/\bAVENUE OF THE AMERICAS\b/g, '6 AVE')
+		.replace(/\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH)\b/g, (m) => {
+			const ord = ORDINAL_WORDS[m] || m;
+			return ord.replace(/[A-Z]+$/i, '');
+		})
+		.replace(/\bWEST\b/g, 'W')
+		.replace(/\bEAST\b/g, 'E')
+		.replace(/\bNORTH\b/g, 'N')
+		.replace(/\bSOUTH\b/g, 'S')
+		.replace(/\bSTREET\b/g, 'ST')
+		.replace(/\bAVENUE\b/g, 'AVE')
+		.replace(/\bBOULEVARD\b/g, 'BLVD')
+		.replace(/\bPLACE\b/g, 'PL')
+		.replace(/(\d+)(ST|ND|RD|TH)\b/g, '$1')
+		.replace(/\([^)]*\)/g, ' ')
+		.replace(/\b(?:GROUND|GRD|STREET\s*LEVEL|1ST|FIRST|STORE|UNIT|SPACE|PORTION|BASEMENT|CELLAR|COMMERCIAL|RETAIL|FLOOR|FL)\b.*$/i, '')
+		.replace(/[^A-Z0-9 -]/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	const m = s.match(/^(\d+(?:-\d+)?)\s+(.+)$/);
+	if (!m) return null;
+	return { num: m[1], street: m[2].trim() };
+}
+
+export interface PartialEvictionInfo {
+	isPartial: boolean;
+	evictedSpace: string | null;
+	differentFrontage: boolean;
+	unitSpecific: boolean;
+}
+
+const PARTIAL_UNIT_RE =
+	/\b(?:STORE\s*#?\s*[A-Z0-9]+|(?:NORTH|SOUTH|EAST|WEST|NORTHERLY|SOUTHERLY|EASTERLY|WESTERLY|CORNER|MIDDLE|CENTER|LEFT|RIGHT)\s+STORE|SPACE\s*#?\s*[A-Z0-9]+|UNIT\s*#?\s*[A-Z0-9]+|PORTION\s+OF|CERTAIN\s+PORTION|RETAIL\s+STORE\s*#?\s*[A-Z0-9]+)\b/i;
+
+/**
+ * Determines whether a City Marshal commercial eviction signal on a building
+ * appears to affect only one bay/unit or side-street frontage (leaving another
+ * ground-floor business open — e.g. 262 W 15th St on the 100 8th Ave corner lot).
+ */
+export function detectPartialMarshalEviction(opts: {
+	closingSignal: ClosingSignal | null | undefined;
+	buildingAddress: string | null | undefined;
+	latestDofTotal: number;
+	maxHistoricalDofTotal?: number;
+	hasDroppedUnit?: boolean;
+	liveOperationalCount?: number;
+	activeTenantCount?: number;
+}): PartialEvictionInfo {
+	const sig = opts.closingSignal;
+	if (!sig || sig.kind !== 'evicted') {
+		return { isPartial: false, evictedSpace: null, differentFrontage: false, unitSpecific: false };
+	}
+
+	const rawText = sig.raw?.find((r) => r.src === 'MARSHAL')?.text || sig.raw?.[0]?.text || '';
+	const evictedSpace = formatMarshalSpaceLabel(rawText) || null;
+
+	// Check whether the Marshal eviction names a distinct street frontage vs. the building's primary address
+	let differentFrontage = false;
+	const bldgKey = normalizeFrontageKey(opts.buildingAddress);
+	if (bldgKey && rawText) {
+		const parts = rawText.split(/\s+\b(?:A\/K\/A|AKA)\b\s+/i).map((p) => normalizeFrontageKey(p)).filter(Boolean) as Array<{
+			num: string;
+			street: string;
+		}>;
+		if (parts.length > 0) {
+			const matchesPrimaryStreet = parts.some((p) => p.street === bldgKey.street);
+			if (!matchesPrimaryStreet) {
+				differentFrontage = true;
+			}
+		}
+	}
+
+	const unitSpecific = PARTIAL_UNIT_RE.test(rawText);
+	const isMultiStorefront =
+		opts.latestDofTotal >= 2 ||
+		((opts.maxHistoricalDofTotal ?? 0) >= 2 &&
+			(Boolean(opts.hasDroppedUnit) ||
+				(opts.liveOperationalCount ?? 0) > 0 ||
+				(opts.activeTenantCount ?? 0) > 0));
+	const hasLiveOpenBusiness = (opts.liveOperationalCount ?? 0) > 0;
+
+	const isPartial =
+		differentFrontage ||
+		isMultiStorefront ||
+		hasLiveOpenBusiness ||
+		(unitSpecific && (opts.activeTenantCount ?? 0) > 0);
+
+	return {
+		isPartial,
+		evictedSpace,
+		differentFrontage,
+		unitSpecific
+	};
+}
+
 /**
  * Computes our single best understanding of a building's storefront vacancy,
  * folding verified post-DOF reopenings (vacant -> occupied) and post-DOF closings /

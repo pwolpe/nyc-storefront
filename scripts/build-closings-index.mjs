@@ -105,6 +105,91 @@ function cleanName(raw) {
 		.replace(/\b(Nyc|Bbq|Cvs|Atm|Usa|Dba|Ii|Iii|Sla|Dob)\b/g, (m) => m.toUpperCase());
 }
 
+const ORDINAL_WORDS = {
+	FIRST: '1st',
+	SECOND: '2nd',
+	THIRD: '3rd',
+	FOURTH: '4th',
+	FIFTH: '5th',
+	SIXTH: '6th',
+	SEVENTH: '7th',
+	EIGHTH: '8th',
+	NINTH: '9th',
+	TENTH: '10th',
+	ELEVENTH: '11th',
+	TWELFTH: '12th'
+};
+
+function formatMarshalEvictionLabel(rawText) {
+	let s = String(rawText || '').replace(/\s+/g, ' ').trim();
+	if (!s) return 'Commercial eviction executed';
+
+	s = s
+		.replace(/\(\s*[-–—./]+\s*\)/g, '')
+		.replace(/\bST\s+REET\b/gi, 'STREET')
+		.replace(/\bAVE\s+NUE\b/gi, 'AVENUE')
+		.replace(/,\s*$/, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+
+	const akaParts = s.split(/\s+\b(?:A\/K\/A|AKA)\b\s+/i).map((p) => p.trim()).filter(Boolean);
+	if (akaParts.length > 1) {
+		const lastParen = akaParts[akaParts.length - 1].match(/(\([^)]+\))\s*$/)?.[1] || '';
+		const first = akaParts[0].replace(/\s*\([^)]+\)\s*$/, '').trim();
+		const second = akaParts[1].replace(/\s*\([^)]+\)\s*$/, '').trim();
+		const combined = first.length + second.length <= 36 ? `${first} / ${second}` : first;
+		s = lastParen && !combined.includes(lastParen) ? `${combined} ${lastParen}` : combined;
+	}
+
+	s = s
+		.replace(/\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH)\b/gi, (m) => ORDINAL_WORDS[m.toUpperCase()] || m)
+		.replace(/\bPORTION OF GROUND FLOOR AND BASEMENT\b/gi, '(Ground Fl portion)')
+		.replace(/\bPORTION OF GROUND FLOOR\b/gi, '(Ground Fl portion)')
+		.replace(/\bFLOOR PLAN ANNEXED\b/gi, '')
+		.replace(/\bIN CERTAIN PORTION\b/gi, 'Commercial space')
+		.replace(/\bGROUND FLOOR\b(?![^()]*\))/gi, '(Ground Floor)')
+		.replace(/\bSTREET LEVEL\b(?![^()]*\))/gi, '(Street Level)')
+		.replace(/\bWEST\b(?!\s+(?:STORE|SIDE|WING|PORTION|UNIT|SPACE|END)\b)/gi, 'W')
+		.replace(/\bEAST\b(?!\s+(?:STORE|SIDE|WING|PORTION|UNIT|SPACE|END)\b)/gi, 'E')
+		.replace(/\bNORTH\b(?!\s+(?:STORE|SIDE|WING|PORTION|UNIT|SPACE|END)\b)/gi, 'N')
+		.replace(/\bSOUTH\b(?!\s+(?:STORE|SIDE|WING|PORTION|UNIT|SPACE|END)\b)/gi, 'S')
+		.replace(/\bSTREET\b(?!\s+LEVEL\b)/gi, 'St')
+		.replace(/\bAVENUE\b/gi, 'Ave')
+		.replace(/\bBOULEVARD\b/gi, 'Blvd')
+		.replace(/\bPLACE\b/gi, 'Pl')
+		.replace(/\bBROADWAY\b/gi, 'Broadway')
+		.replace(/\(\s*\(/g, '(')
+		.replace(/\)\s*\)/g, ')')
+		.replace(/\b(STORE|UNIT|SPACE)\s*#?\s*([A-Z0-9-]+)\s*\(\s*\2\s*\)/gi, '$1 $2')
+		.replace(/,?\s*\b(?:INCLUDING|AND)\s*\)/gi, ')')
+		.replace(/\s+/g, ' ')
+		.trim();
+
+	s = s
+		.toLowerCase()
+		.replace(/(^|[\s\-/&(#])([a-z])/g, (_, sep, ch) => `${sep}${ch.toUpperCase()}`)
+		.replace(/\b(\d+)(St|Nd|Rd|Th)\b/g, (_, n, suf) => `${n}${suf.toLowerCase()}`)
+		.replace(/\b(Nyc|Fl|Bs|Bsmt|St1|Gdfl)\b/gi, (m) => {
+			const u = m.toUpperCase();
+			if (u === 'FL') return 'Fl';
+			if (u === 'BS' || u === 'BSMT') return 'Bsmt';
+			if (u === 'GDFL') return 'Ground Fl';
+			return u;
+		})
+		.replace(/\b([WENS])\.\s/g, '$1 ')
+		.replace(/\s+/g, ' ')
+		.trim();
+
+	if (s.length > 44) {
+		const trimmed = s.slice(0, 43).replace(/[\s,(/-]+$/, '');
+		const openParens = (trimmed.match(/\(/g) || []).length;
+		const closeParens = (trimmed.match(/\)/g) || []).length;
+		s = openParens > closeParens ? `${trimmed})` : `${trimmed}…`;
+	}
+
+	return s ? `Commercial eviction · ${s}`.slice(0, 68) : 'Commercial eviction executed';
+}
+
 async function fetchJsonWithRetry(url, attempts = 6) {
 	const headers = { Accept: 'application/json' };
 	if (SOCRATA_TOKEN && url.includes('data.cityofnewyork.us')) {
@@ -333,10 +418,10 @@ for (const r of marshalRows) {
 	}
 	if (!occupiedByBbl.has(bbl)) continue;
 
-	// Pull likely business name from pre-baked tenants index if this BBL has a single clear tenant
-	const tRows = tenantsByBbl[bbl] || [];
-	const tenantName = tRows.length === 1 ? cleanName(tRows[0][0]) : '';
-	const label = tenantName ? `${tenantName} · Commercial eviction` : 'Commercial eviction executed';
+	// City Marshal records (6z8x-wfk4) do NOT name the evicted tenant — only the address/unit.
+	// Never guess a tenant name from another licensed business on the same tax lot (which falsely
+	// blames open corner/neighboring storefronts when an unlicensed shop next door is locked out).
+	const label = formatMarshalEvictionLabel(fullDesc);
 	const detail = `NYC City Marshal executed commercial lockout on ${dateIso}${cleanApt ? ` (${cleanApt})` : ''}`;
 	addCandidate(bbl, 'MARSHAL', dateIso, fullDesc, 'evicted', label, detail, { marshalDesc: fullDesc });
 	marshalMatched++;

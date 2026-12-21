@@ -22,7 +22,7 @@ import {
 } from '$lib/server/openrouter';
 
 const diagnosisCache = new PersistentCache<VacancyDiagnosisResult>(
-	'ai-vacancy-diagnosis-v2',
+	'ai-vacancy-diagnosis-v3',
 	1000 * 60 * 60 * 24 * 14, // 14 days
 	2000
 );
@@ -31,6 +31,7 @@ const SYSTEM_PROMPT = `You are an NYC commercial real-estate analyst diagnosing 
 
 CRITICAL CONSISTENCY RULE:
 - If a live web Field Note is provided and reports an active buildout, signed lease, or incoming/reopened retail tenant at this property, classify as "opening_soon" and NEVER contradict the Field Note.
+- City Marshal commercial eviction records do NOT name the evicted tenant — only the locked-out address or unit. Never claim a Marshal lockout evicted an active neighboring business on a corner or multi-storefront lot; cite only the locked-out space/address from the record.
 
 Classify the vacancy into EXACTLY ONE archetype:
 - "opening_soon": Active post-DOF commercial buildout, sign, liquor license, recent lease, or interior fit-out permit pointing to an incoming tenant.

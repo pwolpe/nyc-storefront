@@ -56,7 +56,10 @@
 		xrayClientCache
 	} from '$lib/clientCache';
 	import { liveSignals } from '$lib/liveSignals.svelte';
-	import { isConfirmedOperatingOpening } from '$lib/currentVacancy';
+	import {
+		detectPartialMarshalEviction,
+		isConfirmedOperatingOpening
+	} from '$lib/currentVacancy';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
@@ -1394,6 +1397,18 @@
 		activeLivePlaces.filter(isRealGroundFloorPlace)
 	);
 
+	const partialEvictionInfo = $derived.by(() =>
+		detectPartialMarshalEviction({
+			closingSignal,
+			buildingAddress: dossier?.address,
+			latestDofTotal: dossier?.dofHistory?.[0]?.total ?? 0,
+			maxHistoricalDofTotal: (dossier?.dofHistory ?? []).reduce((m, h) => Math.max(m, h.total), 0),
+			hasDroppedUnit: Boolean(dossier?.droppedSignal),
+			liveOperationalCount: liveOperationalRetail.length,
+			activeTenantCount: (dossier?.tenants ?? []).filter((t) => t.status === 'active').length
+		})
+	);
+
 	const hasLive2026Column = $derived(
 		Boolean(
 			latestDofYear < 2026 &&
@@ -1413,7 +1428,7 @@
 		const cols: Array<{
 			year: number;
 			rec: BuildingDofYear | null;
-			state: 'open' | 'mixed' | 'vacant' | 'dropped' | 'none' | 'live-open' | 'live-demo' | 'live-closed';
+			state: 'open' | 'mixed' | 'vacant' | 'dropped' | 'none' | 'live-open' | 'live-mixed' | 'live-demo' | 'live-closed';
 			sub: string;
 			ratio: string;
 			isLive?: boolean;
@@ -1446,7 +1461,7 @@
 		});
 
 		if (hasLive2026Column) {
-			let state: 'live-open' | 'live-demo' | 'live-closed' = 'live-open';
+			let state: 'live-open' | 'live-mixed' | 'live-demo' | 'live-closed' = 'live-open';
 			let sub = 'Live open';
 			let ratio = 'Live';
 			let liveDetail = '';
@@ -1461,6 +1476,11 @@
 				sub = 'Redev.';
 				ratio = 'Work';
 				liveDetail = openingSignal?.label || 'Active redevelopment filing since DOF 2025.';
+			} else if (closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial) {
+				state = 'live-mixed';
+				sub = 'Unit evicted';
+				ratio = 'Mixed';
+				liveDetail = `Commercial lockout at ${partialEvictionInfo.evictedSpace || 'one space'} (${closingSignal.date || 'post-DOF'}); other storefront(s) on this lot remain active.`;
 			} else if (liveReconciliation?.status === 'closed' || closingSignal) {
 				state = 'live-closed';
 				sub = closingSignal?.kind === 'evicted' ? 'Evicted' : 'Closed';
@@ -1971,7 +1991,10 @@
 			lines.push(`Post-DOF opening/permit signal: ${openingSignal.label} (${openingSignal.sources.join('+')} ${openingSignal.date || ''}) — ${openingSignal.detail || ''}`);
 		}
 		if (closingSignal) {
-			lines.push(`Post-DOF closing/eviction signal: ${closingSignal.label} (${closingSignal.sources.join('+')} ${closingSignal.date || ''}) — ${closingSignal.detail || ''}`);
+			const partialNote = partialEvictionInfo.isPartial
+				? ` [NOTE: City Marshal records do not name the evicted tenant; lockout was at ${partialEvictionInfo.evictedSpace || 'a specific space'} and may NOT have evicted other active ground-floor tenants on this corner/multi-bay lot]`
+				: '';
+			lines.push(`Post-DOF closing/eviction signal: ${closingSignal.label} (${closingSignal.sources.join('+')} ${closingSignal.date || ''}) — ${closingSignal.detail || ''}${partialNote}`);
 		}
 		if (liveReconciliation) {
 			lines.push(`Live verified status: ${liveReconciliation.status} — ${liveReconciliation.businessName} (source: ${liveReconciliation.source}${liveReconciliation.note ? `, note: ${liveReconciliation.note}` : ''}).`);
@@ -2424,9 +2447,34 @@
 								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'closed' || liveReconciliation?.status === 'vacant'}
-							<span class="status-pill tone-vacant" title="Confirmed {liveReconciliation.status} since DOF {liveReconciliation.dofYear}">
-								{liveReconciliation.status === 'vacant' ? 'Vacant' : `Closed · Formerly ${liveReconciliation.businessName}`}
-							</span>
+							{#if closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial}
+								<span
+									class="status-pill tone-mixed"
+									title="Commercial lockout at {partialEvictionInfo.evictedSpace || 'one storefront space'} ({closingSignal.date || `post-DOF ${liveReconciliation.dofYear}`}); other ground-floor business(es) on this lot remain active"
+								>
+									Mixed · Unit evicted
+								</span>
+							{:else if closingSignal?.kind === 'evicted'}
+								<span
+									class="status-pill tone-vacant"
+									title="{closingSignal.detail || `Commercial eviction recorded since DOF ${liveReconciliation.dofYear}`}"
+								>
+									Commercial eviction
+								</span>
+							{:else if liveReconciliation.status === 'vacant'}
+								<span class="status-pill tone-vacant" title="Confirmed vacant since DOF {liveReconciliation.dofYear}">
+									Vacant
+								</span>
+							{:else}
+								{@const cleanClosedName = (liveReconciliation.businessName || '')
+									.replace(/\s*·\s*(Commercial eviction|Closed|License inactive)\s*$/i, '')
+									.trim()}
+								<span class="status-pill tone-vacant" title="Confirmed closed since DOF {liveReconciliation.dofYear}">
+									{cleanClosedName && !/^commercial eviction/i.test(cleanClosedName)
+										? `Closed · Formerly ${cleanClosedName}`
+										: 'Closed'}
+								</span>
+							{/if}
 							{#if currentStatus}
 								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
@@ -5106,6 +5154,10 @@
 
 	.op-seg.live.live-closed {
 		background: #c4281c;
+	}
+
+	.op-seg.live.live-mixed {
+		background: #c27803;
 	}
 
 	.op-seg.live.live-redev {
