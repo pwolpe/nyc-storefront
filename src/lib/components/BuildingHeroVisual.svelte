@@ -264,13 +264,18 @@
 		const verifiedDate = liveReconciliation.verifiedAt
 			? liveReconciliation.verifiedAt.slice(0, 10)
 			: '';
+		const captureYm = (dossier.streetViewDate || '').slice(0, 7);
+		const verifiedYm = verifiedDate.slice(0, 7);
+		const happenedBeforePhoto = Boolean(captureYm && verifiedYm && verifiedYm < captureYm);
 		const photoPrefix = isCommunity
 			? `Community photo · AI-verified${verifiedDate ? ` ${verifiedDate}` : ''}`
 			: isAdmin
 				? `Verified update${verifiedDate ? ` · ${verifiedDate}` : ''}`
-				: shortCaptureDate
-					? `Since ${shortCaptureDate} photo`
-					: 'Since Street View';
+				: happenedBeforePhoto
+					? `Post-DOF ${liveReconciliation.dofYear || 2025} record${verifiedYm ? ` (${verifiedYm})` : ''}`
+					: shortCaptureDate
+						? `Since ${shortCaptureDate} photo`
+						: 'Since Street View';
 		if (liveReconciliation.status === 'reopened') {
 			const ratingBit = liveReconciliation.rating
 				? ` · ${liveReconciliation.rating.toFixed(1)}★${liveReconciliation.reviewCount ? ` (${liveReconciliation.reviewCount})` : ''}`
@@ -310,10 +315,20 @@
 			};
 		}
 		if (liveReconciliation.status === 'closed') {
+			const biz = (liveReconciliation.businessName || '').trim();
+			const isMarshalLockout = /^commercial eviction\b/i.test(biz);
+			if (isMarshalLockout) {
+				return {
+					tone: 'closed' as const,
+					kicker: `${photoPrefix} · Lockout`,
+					detail: biz
+				};
+			}
+			const cleanClosed = biz.replace(/\s*·\s*(Closed|License inactive)\s*$/i, '').trim();
 			return {
 				tone: 'closed' as const,
 				kicker: `${photoPrefix} → Closed`,
-				detail: `${liveReconciliation.businessName || 'Storefront'} marked permanently closed`
+				detail: `${cleanClosed || 'Storefront'} marked permanently closed`
 			};
 		}
 		return null;

@@ -1188,7 +1188,23 @@
 			};
 		}
 
+		if (closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial && latest.vacant === 0) {
+			const spaceText = partialEvictionInfo.evictedSpace
+				? ` at ${partialEvictionInfo.evictedSpace}`
+				: ' on one storefront space';
+			return {
+				tone: 'mixed' as const,
+				text: `City Marshal commercial lockout recorded${spaceText}; other storefront(s) on this lot remain active.`
+			};
+		}
+
 		if (liveReconciliation?.status === 'closed' && latest.vacant === 0) {
+			if (closingSignal?.kind === 'evicted') {
+				return {
+					tone: 'worse' as const,
+					text: `City Marshal commercial lockout recorded on this block of ${seg.streetName} since DOF ${dofYr}.`
+				};
+			}
 			return {
 				tone: 'worse' as const,
 				text: `Was reported open on this block of ${seg.streetName} in DOF ${dofYr} — now confirmed closed.`
@@ -1587,10 +1603,16 @@
 		) {
 			return false;
 		}
+		const latest = dossier.dofHistory[0];
+		// On a corner/multi-bay lot where DOF reported 0 vacant units and a City Marshal lockout
+		// hit a separate frontage/unit while another storefront remains active, skip "Why it's empty"
+		// diagnosis so we never override an "Open & busy" Field Note with a vacancy archetype.
+		if (closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial && (!latest || latest.vacant === 0)) {
+			return false;
+		}
 		if (liveReconciliation?.status === 'closed' || liveReconciliation?.status === 'vacant') {
 			return true;
 		}
-		const latest = dossier.dofHistory[0];
 		return Boolean(latest && latest.vacant > 0);
 	});
 
@@ -2986,7 +3008,7 @@
 					<BuildingHeroVisual
 						{dossier}
 						aliases={data.initialAliases || []}
-						{liveReconciliation}
+						liveReconciliation={closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial ? null : liveReconciliation}
 						livePlaces={activeLivePlaces}
 						{visionAudit}
 					/>

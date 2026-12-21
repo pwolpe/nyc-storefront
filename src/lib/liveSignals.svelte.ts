@@ -100,7 +100,8 @@ class LiveSignalsStore {
 		if (this.loadedClosings) return Promise.resolve();
 		if (this.closingsPromise) return this.closingsPromise;
 
-		this.closingsPromise = fetchFn('/data/nyc-closings-index.json', {
+		this.closingsPromise = fetchFn('/data/nyc-closings-index.json?v=2', {
+			cache: 'no-cache',
 			priority: 'low' as RequestPriority
 		})
 			.then((r) => (r.ok ? (r.json() as Promise<ClosingsIndexFile>) : null))
