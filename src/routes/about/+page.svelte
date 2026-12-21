@@ -22,7 +22,9 @@
 				'NYC Comptroller / Live XYZ Quarterly Census',
 				'NYS Liquor Authority (SLA)',
 				'DOB NOW Buildout, Sign & Demo Permits',
+				'LPC Historic District & Storefront Permits',
 				'DOI City Marshal Commercial Evictions',
+				'NYC Sheriff / OATH Cannabis Enforcement',
 				'Google Places Live Status & Websites',
 				'Community Photo Check-Ins (Vision AI-verified)'
 			]
@@ -32,16 +34,19 @@
 			items: [
 				'NYC Planning MapPLUTO & Air Rights (FAR)',
 				'CSCL Street Centerlines',
-				'LPC Historic Districts & Landmarks',
+				'LPC Historic Districts, Landmarks & Architect Portfolios',
 				'NYC SBS Business Improvement Districts',
 				'MTA Subway Station Ridership',
+				'NYC DOT Bi-Annual Pedestrian Foot Traffic',
+				'NYC Planning Housing Pipeline (2020–2026)',
+				'NYC Flood Vulnerability Index',
 				'DOT Vision Zero 2029 Corridors, Corners & SIPs'
 			]
 		},
 		{
 			label: 'Tenants & Street Activity',
 			items: [
-				'DOHMH Restaurant Inspections',
+				'DOHMH Restaurant Inspections & Letter Grades',
 				'DCWP Operating Businesses',
 				'NYS SLA Inactive Licenses (1981–present)',
 				'NYC Historical Sidewalk Cafés',
@@ -51,18 +56,19 @@
 			]
 		},
 		{
-			label: 'Ownership, Finance & Health',
+			label: 'Ownership, Co-ops, Finance & Health',
 			items: [
-				'NYC ACRIS Deeds, Mortgages & Leases',
-				'HPD Registrations & Contacts',
+				'NYC ACRIS Deeds, Mortgages, Leases & Co-op Transfers',
+				'ACRIS Personal Property UCC-1 Co-op Share Loans',
+				'HPD Registrations, Managing Agent Portfolios & Litigation',
 				'NYS Dept. of State Corporations & LLCs',
 				'DOF FY2027 Assessment Roll & Rolling Sales',
 				'DOF Co-op/Condo Comparable NOI',
 				'Rent Stabilization (NYCDB / JustFix)',
-				'Tax Abatements (421-a, J-51, ICAP) & Lien Lists',
-				'LL84/33 Energy Grades',
-				'DOB LL11 Façade Safety & Sidewalk Sheds',
-				'HPD Violations & Bedbug Reports'
+				'Tax Abatements (421-a, J-51, ICAP, Co-op) & Lien Lists',
+				'DOB Certificates of Occupancy, Elevators & Boilers',
+				'LL84/33 Energy Grades, LL97 Carbon Fines & LL11 Façade',
+				'DOB Sidewalk Sheds (Age & Renewals), Complaints, HPD Violations & Bedbugs'
 			]
 		},
 		{
@@ -172,7 +178,7 @@
 					<div class="pillar">
 						<strong>Landlord X-Ray &amp; Building Health</strong>
 						<p>
-							Unmask shell LLCs via HPD &amp; NYS DOS, inspect ACRIS deeds, mortgages &amp; leases,
+							Trace linked ownership portfolios via HPD &amp; NYS DOS, inspect ACRIS deeds, mortgages &amp; leases,
 							open condo/co-op floor-by-line stacking plans, and track rent-stabilization history,
 							energy grades, façade safety, sidewalk sheds, and Council District scorecards.
 						</p>

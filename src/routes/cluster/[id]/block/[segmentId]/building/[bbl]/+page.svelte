@@ -30,9 +30,12 @@
 		type TimelineEventKind
 	} from '$lib/buildingTimeline';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
+	import { managingAgentHref } from '$lib/managingAgent';
+	import { architectHref } from '$lib/architect';
 	import { formatStreetViewAddress } from '$lib/streetView';
 	import {
 		extractNotableBuildingSignals,
+		formatShedAge,
 		type NotableBuildingSignal
 	} from '$lib/buildingSignals';
 	import {
@@ -69,6 +72,7 @@
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
+	import NycGradePlacard from '$lib/components/NycGradePlacard.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 	import LinkedProse from '$lib/components/LinkedProse.svelte';
 	import StorefrontCheckIn from '$lib/components/StorefrontCheckIn.svelte';
@@ -459,7 +463,8 @@
 					source: t.source,
 					status: t.status,
 					firstDate: t.firstDate,
-					lastDate: t.lastDate
+					lastDate: t.lastDate,
+					...(t.healthGrade ? { healthGrade: t.healthGrade, healthGradeDate: t.healthGradeDate } : {})
 				})),
 			permits: d.permits.slice(0, 4).map((p) => ({
 				date: p.date,
@@ -1643,6 +1648,18 @@
 				return db.localeCompare(da);
 			})
 	);
+	const heroGradedTenants = $derived(activeTenantsList.filter((t) => t.healthGrade));
+	const heroFormerHospitality = $derived(
+		formerTenantsList
+			.filter(
+				(t) =>
+					t.source === 'SLA_ARCHIVE' ||
+					t.source === 'SIDEWALK_CAFE' ||
+					t.source === 'OPEN_RESTAURANTS' ||
+					t.source === 'WEB_ARCHIVE'
+			)
+			.slice(0, 3)
+	);
 
 	const tenantEras = $derived.by(() => {
 		if (!dossier) return [];
@@ -1784,7 +1801,17 @@
 			blockRate: seg.rate,
 			clusterRate: cluster.vacancy_rate,
 			fieldNoteVerdict: fnVerdict,
-			fieldNoteSummary: fnSummary
+			fieldNoteSummary: fnSummary,
+			recentLpcPermit: resProf?.lpcPermits?.[0]
+				? {
+						docket: resProf.lpcPermits[0].docket,
+						date: resProf.lpcPermits[0].date,
+						workTypes: resProf.lpcPermits[0].workTypes
+					}
+				: null,
+			stopWorkOrders: resProf?.dobComplaints?.stopWorkOrders ?? 0,
+			cannabisEnforcementCount: resProf?.cannabisEnforcement?.count ?? 0,
+			coIssuedYear: resProf?.certificateOfOccupancy?.issuedDate?.slice(0, 4) ?? null
 		};
 
 		fetch('/api/ai/vacancy-diagnosis', {
@@ -1824,7 +1851,37 @@
 		const targets: ProseLinkTarget[] = [];
 		const citations = aiFieldNote?.bbl === dossier?.bbl ? aiFieldNote?.citations ?? [] : [];
 
-		// 1. Active verified businesses -> official website (or Google Maps fallback)
+		// 1a. Active DOHMH-graded restaurants & notable former restaurants -> jump to in-page Tenants & Food Grades section
+		const seenBiz = new Set<string>();
+		for (const t of mergedTenants) {
+			const name = (t.name || '').trim();
+			const norm = name.toLowerCase();
+			if (!name || seenBiz.has(norm)) continue;
+			const isGraded = Boolean(t.healthGrade);
+			const isFormerHospitality =
+				t.status !== 'active' &&
+				(t.source === 'SLA_ARCHIVE' ||
+					t.source === 'SIDEWALK_CAFE' ||
+					t.source === 'OPEN_RESTAURANTS' ||
+					t.source === 'WEB_ARCHIVE');
+			if (!isGraded && !isFormerHospitality) continue;
+			if (!isFormerHospitality && name.length < 3) continue;
+			if (isFormerHospitality && name.length < 2) continue;
+			seenBiz.add(norm);
+			targets.push({
+				key: `tenant-jump:${norm}`,
+				aliases: [name],
+				href: '#tenants',
+				external: false,
+				title: isGraded
+					? `${name} — NYC DOHMH Grade ${t.healthGrade}${t.healthGradeDate ? ` (${t.healthGradeDate.slice(0, 7)})` : ''} · click to view inspection details & tenants`
+					: `${name} (former tenant) · click to view tenant history`,
+				kind: 'business',
+				priority: 75
+			});
+		}
+
+		// 1b. Other active verified businesses -> official website (or Google Maps fallback)
 		const bizCandidates: string[] = [];
 		for (const p of activeLivePlaces) {
 			if (p.businessStatus === 'OPERATIONAL' && p.isGroundFloorRetail && p.name) {
@@ -1839,7 +1896,6 @@
 				bizCandidates.push(era.name);
 			}
 		}
-		const seenBiz = new Set<string>();
 		for (const rawName of bizCandidates) {
 			const name = rawName.trim();
 			const norm = name.toLowerCase();
@@ -2023,6 +2079,16 @@
 		}
 	}
 
+	function jumpToTenants() {
+		activeTab = 'tenants';
+		showAllRows = false;
+		evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+	}
+
+	function handleProseAnchor(href: string) {
+		if (href === '#tenants') jumpToTenants();
+	}
+
 	function jumpToFullDofHistory() {
 		activeTab = 'tenants';
 		showRawDofTable = true;
@@ -2093,7 +2159,7 @@
 			lines.push(
 				`Registered NYC Tenants: ${dossier.tenants
 					.slice(0, 8)
-					.map((t) => `${t.name} [${t.status}, ${t.category}, ${t.source}${t.lastDate ? ` ${t.lastDate.slice(0, 7)}` : ''}]`)
+					.map((t) => `${t.name} [${t.status}, ${t.category}, ${t.source}${t.healthGrade ? `, DOHMH Grade ${t.healthGrade}${t.healthGradeDate ? ` (${t.healthGradeDate.slice(0, 7)})` : ''}` : ''}${t.lastDate ? ` ${t.lastDate.slice(0, 7)}` : ''}]`)
 					.join('; ')}.`
 			);
 		}
@@ -2149,21 +2215,76 @@
 			if (rp.stats.salesCount > 0 && rp.stats.medianSalePrice) {
 				bits.push(`${rp.stats.salesCount} unit sales, median ${moneyFmt(rp.stats.medianSalePrice)}${rp.stats.medianPricePerSqft ? ` ($${numFmt(rp.stats.medianPricePerSqft)}/sf)` : ''}`);
 			}
+			if (rp.managingAgent?.name && !rp.coopIntel?.managingAgent) {
+				bits.push(
+					`HPD managing agent: ${rp.managingAgent.name}${rp.managingAgent.office?.display ? ` (${rp.managingAgent.office.display})` : ''}`
+				);
+			}
+			if (rp.coopIntel) {
+				const ci = rp.coopIntel;
+				if (ci.managingAgent) bits.push(`Co-op managing agent: ${ci.managingAgent}`);
+				if (ci.boardOfficer) bits.push(`Co-op officer: ${ci.boardOfficer}`);
+				if (ci.underlyingMortgage) {
+					bits.push(`Co-op underlying mortgage: ${moneyFmt(ci.underlyingMortgage.amount)} (${ci.underlyingMortgage.date.slice(0, 4)})${ci.estDebtPerUnit ? ` (~${moneyFmt(ci.estDebtPerUnit)}/apt)` : ''}`);
+				}
+				if (ci.hasGroundLease) bits.push('Land-lease co-op (recorded ground lease)');
+				if (ci.uccLoanUnitCount > 0) bits.push(`${ci.uccLoanUnitCount} apartments with ACRIS UCC-1 co-op share loans`);
+				if (ci.dobRenoUnitCount > 0) bits.push(`${ci.dobRenoUnitCount} apartments with DOB renovation filings`);
+			}
 			if (rp.rentStabilization) bits.push(`${rp.rentStabilization.latestUnits} rent-stabilized units (${rp.rentStabilization.latestYear})`);
 			if (rp.energyGrade) bits.push(`LL33 energy grade ${rp.energyGrade.grade} (score ${rp.energyGrade.score})`);
 			if (rp.facadeSafety) bits.push(`LL11 facade: ${rp.facadeSafety.status}`);
 			if (rp.hpdViolations) bits.push(`HPD open violations: ${rp.hpdViolations.openTotal} (${rp.hpdViolations.openClassC} Class C)`);
+			if (rp.hpdLitigation) bits.push(`HPD Housing Litigation: ${rp.hpdLitigation.open} open (${rp.hpdLitigation.total} total, ${rp.hpdLitigation.judgements} judgments)`);
+			if (rp.dobComplaints) bits.push(`DOB Complaints: ${rp.dobComplaints.active} active${rp.dobComplaints.stopWorkOrders > 0 ? ` (${rp.dobComplaints.stopWorkOrders} Stop Work Order)` : ''}`);
+			if (rp.elevators) bits.push(`Elevators: ${rp.elevators.total} (${rp.elevators.outOfService} out of service)`);
+			if (rp.boilers) bits.push(`Boilers: ${rp.boilers.total} (${rp.boilers.defects} defects)`);
+			if (rp.certificateOfOccupancy?.issuedDate) bits.push(`Certificate of Occupancy: ${rp.certificateOfOccupancy.status || 'Issued'} (${rp.certificateOfOccupancy.issuedDate.slice(0, 4)})`);
+			if (rp.lpcPermits && rp.lpcPermits.length > 0) {
+				bits.push(`LPC Landmarks Permits (${rp.lpcPermits.length}): latest ${rp.lpcPermits[0].docket} ${rp.lpcPermits[0].date} (${rp.lpcPermits[0].workTypes})`);
+			}
+			if (rp.cannabisEnforcement) bits.push(`NYC Sheriff/Cannabis enforcement: ${rp.cannabisEnforcement.count} record(s), latest ${rp.cannabisEnforcement.latestDate || 'recent'}`);
+			if (rp.ll97Exposure) {
+				const ll = rp.ll97Exposure;
+				bits.push(
+					`LL97 carbon exposure (${ll.ghgTons} tCO2e/yr vs ${ll.limit2024Tons}t 2024 cap / ${ll.limit2030Tons}t 2030 cap): est. ${ll.estFine2024 > 0 ? `$${numFmt(ll.estFine2024)}/yr now` : '$0 now'}, ${ll.estFine2030 > 0 ? `$${numFmt(ll.estFine2030)}/yr in 2030` : 'compliant in 2030'}${ll.estFinePerUnit2030 ? ` (~$${numFmt(ll.estFinePerUnit2030)}/unit)` : ''}`
+				);
+			}
+			if (rp.lpcArchitecture) {
+				const la = rp.lpcArchitecture;
+				const parts = [la.style, la.material, la.buildType, la.architect ? `architect ${la.architect}` : null, la.originalOwner ? `original owner ${la.originalOwner}` : null].filter(Boolean);
+				if (parts.length > 0) bits.push(`LPC Architectural record: ${parts.join(', ')}`);
+			}
 			if (rp.taxLien) bits.push(`On NYC Tax Lien Sale list (${rp.taxLien.month})`);
 			if (rp.marshalEvictions && rp.marshalEvictions.total > 0) {
 				bits.push(`Marshal evictions: ${rp.marshalEvictions.total} (${rp.marshalEvictions.commercial} commercial)`);
 			}
 			if (bits.length > 0) lines.push(`Residential & Building Health: ${bits.join('; ')}.`);
 		}
+		const clusterPed = data.corridorContext?.byCluster?.[cluster.id]?.pedestrians;
+		if (clusterPed) {
+			lines.push(
+				`Corridor Pedestrian Foot Traffic (NYC DOT ${clusterPed.latestPeriod}): ${numFmt(clusterPed.peakPm)}/hr PM peak (${clusterPed.yoyPct !== null ? `${clusterPed.yoyPct >= 0 ? '+' : ''}${clusterPed.yoyPct}% YoY` : 'monitored'}) near ${clusterPed.topLocation}.`
+			);
+		}
+		const clusterHousing = data.corridorContext?.byCluster?.[cluster.id]?.housingPipeline;
+		if (clusterHousing) {
+			lines.push(
+				`Neighborhood Housing Pipeline (NYC Planning ${clusterHousing.ntaName}): ${numFmt(clusterHousing.completed2020To2026)} new apartments completed 2020–2026, ${numFmt(clusterHousing.underConstruction)} permitted/under construction.`
+			);
+		}
+		const clusterFlood = data.corridorContext?.byCluster?.[cluster.id]?.floodRisk;
+		if (clusterFlood) {
+			lines.push(
+				`NYC Flood Vulnerability Index: ${clusterFlood.tier} risk area (${clusterFlood.highRiskPct}% of corridor storefronts in high-vulnerability tracts).`
+			);
+		}
 		return lines.join('\n');
 	}
 
 	const healthSignalsCount = $derived(
 		(dossier?.permits.length ?? 0) +
+			(residentialProfile?.lpcPermits?.length ?? 0) +
 			(dossier?.oathCases.length ?? 0) +
 			(dossier?.complaints311.length ?? 0)
 	);
@@ -2356,7 +2477,16 @@
 			unusedFarRatio: dossier.unusedFarRatio,
 			historicLabel: dossier.historicDistrict || dossier.landmarkName || null,
 			safetyCorridorName: vzBlockCorridor,
-			priorityCorner: vzBlockCorner
+			priorityCorner: vzBlockCorner,
+			landLeaseCoop: Boolean(residentialProfile?.coopIntel?.hasGroundLease),
+			hpdLitigation: residentialProfile?.hpdLitigation ?? null,
+			dobComplaints: residentialProfile?.dobComplaints ?? null,
+			elevators: residentialProfile?.elevators ?? null,
+			boilers: residentialProfile?.boilers ?? null,
+			lpcPermits: residentialProfile?.lpcPermits ?? null,
+			cannabisEnforcement: residentialProfile?.cannabisEnforcement ?? null,
+			ll97Exposure: residentialProfile?.ll97Exposure ?? null,
+			floodRiskTier: data.corridorContext?.byCluster?.[cluster.id]?.floodRisk?.tier ?? null
 		});
 	});
 
@@ -2487,6 +2617,13 @@
 							{/if}
 						</div>
 					{/if}
+					<a
+						href="/report/{dossier.bbl}?from={encodeURIComponent(page.url.pathname + page.url.search)}"
+						class="report-nav-btn"
+						title="Open 1-page printable due-diligence report for this building"
+					>
+						Report ↗
+					</a>
 					<ShareButton
 						compact
 						summary="{displayTitle} ({dossier.borough}): {currentStatus?.label || dossier.landUseLabel}"
@@ -2625,14 +2762,24 @@
 								Dining Out NYC · {dossier.diningOutCafe}
 							</span>
 						{/if}
+						{#if residentialProfile?.energyGrade?.grade}
+							{@const eg = residentialProfile.energyGrade}
+							<NycGradePlacard
+								kind="energy"
+								grade={eg.grade!}
+								score={eg.score}
+								date={eg.reportYear}
+							/>
+						{/if}
 						{#if dossier.activeSidewalkShed}
 							{@const shed = dossier.activeSidewalkShed}
-							<span
+							<a
+								href="/trends#oldest-sheds"
 								class="status-pill tone-shed"
-								title="Active NYC DOB Sidewalk Shed permit issued {formatMonthYear(shed.issuedDate)}, expires {formatMonthYear(shed.expiredDate)}"
+								title="Active NYC DOB Sidewalk Shed permit first issued {formatMonthYear(shed.issuedDate)}, expires {formatMonthYear(shed.expiredDate)}{shed.renewals && shed.renewals > 1 ? ` · ${shed.renewals} permit cycles` : ''} — click to see NYC's oldest active sheds"
 							>
-								Sidewalk shed · since {formatMonthYear(shed.issuedDate)}
-							</span>
+								Sidewalk shed · {formatShedAge(shed.daysUp)}{shed.renewals && shed.renewals > 2 ? ` (${shed.renewals}× renewed)` : ''}
+							</a>
 						{/if}
 					</div>
 
@@ -2681,7 +2828,7 @@
 								<a
 									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
 									class="owner-link"
-									title="Open full NYC landlord scorecard for {dossier.ownerName}"
+									title="Open linked NYC owner portfolio summary for {dossier.ownerName}"
 								>
 									<strong>{dossier.ownerName}</strong> ↗
 								</a>
@@ -2689,6 +2836,20 @@
 								<strong>{dossier.ownerName}</strong>
 							{/if}
 						</span>
+						{#if residentialProfile?.managingAgent?.name}
+							{@const ma = residentialProfile.managingAgent}
+							<span class="sep">·</span>
+							<span>
+								Managed by
+								<a
+									href={managingAgentHref(ma.name, { office: ma.office, bbl: dossier.bbl })}
+									class="owner-link"
+									title="View all NYC buildings managed by {ma.name}{ma.office?.display ? ` (${ma.office.display})` : ''}"
+								>
+									<strong>{ma.name}</strong> ↗
+								</a>
+							</span>
+						{/if}
 						{#if hasInterestingXray && xray}
 							<button
 								type="button"
@@ -2696,7 +2857,7 @@
 								class:open={xrayOpen}
 								class:has-vac={xray.vacantStorefronts >= 2}
 								onclick={() => (xrayOpen = !xrayOpen)}
-								title="Unmask LLC & inspect other NYC storefronts controlled by {xray.entityName}"
+								title="Inspect other NYC properties linked to {xray.entityName} in public records"
 							>
 								<span>
 									Portfolio: {xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'bldg' : 'bldgs'}
@@ -2752,7 +2913,7 @@
 										href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
 										class="xr-full-link"
 									>
-										Open full landlord scorecard →
+										Open full owner portfolio →
 									</a>
 								</div>
 								{#if xray.totalStorefronts > 0}
@@ -2893,7 +3054,13 @@
 								{/if}
 							</div>
 							<p class="fn-summary">
-								<LinkedProse text={cleanedFieldSummary} targets={buildingProseTargets} maxInternal={4} maxExternal={2} />{#if aiFieldStreaming}<span class="stream-caret" aria-hidden="true"></span>{/if}
+								<LinkedProse
+									text={cleanedFieldSummary}
+									targets={buildingProseTargets}
+									maxInternal={6}
+									maxExternal={2}
+									onAnchorClick={handleProseAnchor}
+								/>{#if aiFieldStreaming}<span class="stream-caret" aria-hidden="true"></span>{/if}
 							</p>
 						{:else if aiFieldLoading && aiConfigured}
 							<div class="fn-head">
@@ -3036,6 +3203,55 @@
 						}}
 					/>
 
+					<!-- Active Restaurants, Food Grades & Former Hospitality Quick Strip (surfaces key tenants above the fold) -->
+					{#if heroGradedTenants.length > 0 || heroFormerHospitality.length > 0}
+						<div class="hero-tenants-bar" aria-label="Active restaurants, DOHMH grades, and former tenants">
+							{#if heroGradedTenants.length > 0}
+								<div class="htb-group">
+									<span class="htb-kicker">On-site food</span>
+									{#each heroGradedTenants.slice(0, 4) as rt (rt.name)}
+										<button
+											type="button"
+											class="htb-chip"
+											onclick={jumpToTenants}
+											title="{rt.name} — NYC DOHMH Grade {rt.healthGrade}{rt.healthGradeDate ? ` (${rt.healthGradeDate.slice(0, 7)})` : ''} · click to inspect full tenant & inspection details"
+										>
+											<NycGradePlacard
+												kind="food"
+												grade={rt.healthGrade!}
+												date={rt.healthGradeDate}
+												label={rt.name}
+											/>
+											<span class="htb-name">{rt.name}</span>
+										</button>
+									{/each}
+								</div>
+							{/if}
+							{#if heroFormerHospitality.length > 0}
+								<div class="htb-group">
+									<span class="htb-kicker">Formerly</span>
+									{#each heroFormerHospitality as ft (ft.name)}
+										{@const fy = ft.firstDate && ft.lastDate && ft.firstDate.slice(0, 4) !== ft.lastDate.slice(0, 4)
+											? `${ft.firstDate.slice(0, 4)}–${ft.lastDate.slice(0, 4)}`
+											: (ft.lastDate || ft.firstDate || '').slice(0, 4)}
+										<button
+											type="button"
+											class="htb-chip former"
+											onclick={jumpToTenants}
+											title="{ft.name} ({ft.category}) · click to view full tenant history"
+										>
+											<span class="htb-name">{ft.name}</span>
+											{#if fy}<span class="htb-yr">{fy}</span>{/if}
+										</button>
+									{/each}
+								</div>
+							{/if}
+							<button type="button" class="htb-all" onclick={jumpToTenants}>
+								Tenants &amp; grades ↓
+							</button>
+						</div>
+					{/if}
+
 					<!-- Context-Aware "Ask This Building" AI over all 25+ loaded datasets + live web -->
 					{#if aiConfigured}
 						<BuildingAskBar
@@ -3051,7 +3267,20 @@
 					<div class="mini-specs">
 						<div class="ms-cell">
 							<span class="ms-k">Built / Height</span>
-							<b>{dossier.yearBuilt || '—'} · {dossier.floors ? `${dossier.floors} ${dossier.floors === 1 ? 'floor' : 'floors'}` : '—'}</b>
+							<b>{residentialProfile?.lpcArchitecture?.dateBuilt || dossier.yearBuilt || '—'} · {dossier.floors ? `${dossier.floors} ${dossier.floors === 1 ? 'floor' : 'floors'}` : '—'}</b>
+							{#if residentialProfile?.lpcArchitecture}
+								{@const la = residentialProfile.lpcArchitecture}
+								{@const styleMat = [la.style, la.material].filter(Boolean).join(' · ')}
+								{#if styleMat || la.architect}
+									<span class="ms-sub" title="Official NYC Landmarks Preservation Commission building database">
+										{#if styleMat}{styleMat}{/if}{#if styleMat && la.architect}{' · '}{/if}{#if la.architect}<a
+												href={architectHref(la.architect, dossier.bbl)}
+												class="owner-link"
+												title="View all landmarked NYC buildings designed by {la.architect}"
+											>{la.architect} ↗</a>{/if}
+									</span>
+								{/if}
+							{/if}
 						</div>
 						<div class="ms-cell">
 							<span class="ms-k">{isResidentialOnly ? 'Building Area' : 'Retail Space'}</span>
@@ -3419,6 +3648,14 @@
 											title="{bizLink.isOfficialSite ? `Visit ${era.name} (${bizLink.label})` : `Open ${era.name} on Google Maps`} · {era.category}"
 										>
 											<span class="era-dot"></span>
+											{#if era.healthGrade}
+												<NycGradePlacard
+													kind="food"
+													grade={era.healthGrade}
+													date={era.healthGradeDate}
+													label={era.name}
+												/>
+											{/if}
 											<strong class="era-name">{era.name}</strong>
 											<span class="era-span">{era.rangeLabel}</span>
 											<span class="era-ext-arrow" aria-hidden="true">↗</span>
@@ -3676,7 +3913,7 @@
 											href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
 											class="tg-link"
 										>
-											Full landlord scorecard →
+											Full owner portfolio →
 										</a>
 									{/if}
 								</div>
@@ -3719,7 +3956,7 @@
 									<p class="empty-msg">
 										Recorded owner: <strong>{dossier.ownerName}</strong>.
 										{#if hasLinkableOwner}
-											Open the landlord scorecard above to trace affiliated entities.
+											Open the owner portfolio link above to view linked public records.
 										{/if}
 									</p>
 								{/if}
@@ -3778,6 +4015,7 @@
 										profile={residentialProfile}
 										loading={residentialLoading}
 										buildingAddress={dossier.address}
+										storefrontSummary={dossier.dofHistory[0] ? { total: dossier.dofHistory[0].total, vacant: dossier.dofHistory[0].vacant } : null}
 									/>
 								</div>
 							{/if}
@@ -3786,12 +4024,59 @@
 					{:else if activeTab === 'health'}
 						<div class="tab-stack">
 							<!-- Quick Building Health Summary Strip -->
-							{#if dossier.activeSidewalkShed || residentialProfile?.energyGrade || residentialProfile?.facadeSafety || residentialProfile?.hpdViolations || residentialProfile?.taxLien || (residentialProfile?.marshalEvictions && residentialProfile.marshalEvictions.total > 0)}
+							{#if dossier.activeSidewalkShed || residentialProfile?.energyGrade || residentialProfile?.facadeSafety || residentialProfile?.hpdViolations || residentialProfile?.taxLien || residentialProfile?.certificateOfOccupancy || residentialProfile?.elevators || residentialProfile?.boilers || residentialProfile?.hpdLitigation || residentialProfile?.dobComplaints || residentialProfile?.cannabisEnforcement || (residentialProfile?.marshalEvictions && residentialProfile.marshalEvictions.total > 0)}
 								<div class="health-glance">
 									{#if dossier.activeSidewalkShed}
+										{@const shed = dossier.activeSidewalkShed}
 										<div class="hg-chip warn">
 											<strong>Sidewalk Shed</strong>
-											<span>Up {dossier.activeSidewalkShed.monthsUp} mo (since {dossier.activeSidewalkShed.issuedDate.slice(0, 7)})</span>
+											<span>Up {formatShedAge(shed.daysUp)} (since {shed.issuedDate.slice(0, 7)}{shed.renewals && shed.renewals > 1 ? ` · ${shed.renewals} cycles` : ''})</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.certificateOfOccupancy?.issuedDate}
+										<div class="hg-chip">
+											<strong>Cert. of Occupancy</strong>
+											<span>{residentialProfile.certificateOfOccupancy.status || 'Issued'} ({residentialProfile.certificateOfOccupancy.issuedDate.slice(0, 4)})</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.elevators}
+										<div class="hg-chip" class:warn={residentialProfile.elevators.outOfService > 0}>
+											<strong>Elevators</strong>
+											<span>
+												{residentialProfile.elevators.total} total{residentialProfile.elevators.outOfService > 0 ? ` · ${residentialProfile.elevators.outOfService} out of service` : ' · all active'}
+											</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.boilers}
+										<div class="hg-chip" class:warn={residentialProfile.boilers.defects > 0}>
+											<strong>Boilers</strong>
+											<span>
+												{residentialProfile.boilers.defects > 0
+													? `${residentialProfile.boilers.defects} defect${residentialProfile.boilers.defects === 1 ? '' : 's'} on file`
+													: `${residentialProfile.boilers.total} inspected · OK`}
+											</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.hpdLitigation}
+										<div class="hg-chip" class:danger={residentialProfile.hpdLitigation.open > 0}>
+											<strong>HPD Litigation</strong>
+											<span>{residentialProfile.hpdLitigation.open} open · {residentialProfile.hpdLitigation.total} total</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.dobComplaints && (residentialProfile.dobComplaints.active > 0 || residentialProfile.dobComplaints.stopWorkOrders > 0)}
+										<div class="hg-chip" class:danger={residentialProfile.dobComplaints.stopWorkOrders > 0} class:warn={residentialProfile.dobComplaints.stopWorkOrders === 0}>
+											<strong>DOB Complaints</strong>
+											<span>
+												{residentialProfile.dobComplaints.stopWorkOrders > 0
+													? `Stop Work Order · ${residentialProfile.dobComplaints.active} active`
+													: `${residentialProfile.dobComplaints.active} active (${residentialProfile.dobComplaints.total} recent)`}
+											</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.cannabisEnforcement}
+										<div class="hg-chip warn">
+											<strong>Sheriff Enforcement</strong>
+											<span>{residentialProfile.cannabisEnforcement.count} record{residentialProfile.cannabisEnforcement.count === 1 ? '' : 's'}{residentialProfile.cannabisEnforcement.latestDate ? ` (${residentialProfile.cannabisEnforcement.latestDate.slice(0, 7)})` : ''}</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.facadeSafety}
@@ -3804,6 +4089,21 @@
 										<div class="hg-chip">
 											<strong>LL33 Energy</strong>
 											<span>Grade {residentialProfile.energyGrade.grade} ({residentialProfile.energyGrade.score})</span>
+										</div>
+									{/if}
+									{#if residentialProfile?.ll97Exposure}
+										{@const ll = residentialProfile.ll97Exposure}
+										<div class="hg-chip" class:danger={ll.estFine2024 >= 10000} class:warn={ll.estFine2024 > 0 || ll.estFine2030 > 0}>
+											<strong>LL97 Carbon</strong>
+											<span>
+												{#if ll.estFine2024 > 0}
+													~{moneyFmt(ll.estFine2024)}/yr now · {moneyFmt(ll.estFine2030)}/yr in 2030
+												{:else if ll.estFine2030 > 0}
+													Compliant now · ~{moneyFmt(ll.estFine2030)}/yr in 2030
+												{:else}
+													Compliant thru 2030+ ({ll.ghgTons}t)
+												{/if}
+											</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.hpdViolations && residentialProfile.hpdViolations.openTotal > 0}
@@ -3832,7 +4132,7 @@
 									All <em>{healthSignalsCount}</em>
 								</button>
 								<button type="button" class="tl-fchip" class:active={healthSubFilter === 'permits'} onclick={() => { healthSubFilter = 'permits'; showAllRows = false; }}>
-									DOB Permits <em>{dossier.permits.length}</em>
+									Permits <em>{dossier.permits.length + (residentialProfile?.lpcPermits?.length ?? 0)}</em>
 								</button>
 								<button type="button" class="tl-fchip" class:active={healthSubFilter === 'oath'} onclick={() => { healthSubFilter = 'oath'; showAllRows = false; }}>
 									OATH Fines <em>{dossier.oathCases.length}</em>
@@ -3843,6 +4143,25 @@
 							</div>
 
 							{#if healthSubFilter === 'all' || healthSubFilter === 'permits'}
+								{#if residentialProfile?.lpcPermits && residentialProfile.lpcPermits.length > 0}
+									<div class="tab-group">
+										<span class="tg-kicker">NYC LANDMARKS (LPC) PERMITS ({residentialProfile.lpcPermits.length})</span>
+										<ul class="ev-list">
+											{#each (showAllRows || healthSubFilter === 'permits' ? residentialProfile.lpcPermits : residentialProfile.lpcPermits.slice(0, 4)) as lp}
+												<li class="ev-row">
+													<div class="er-main">
+														<span class="er-date">{lp.date || '—'}</span>
+														<span class="er-agency">LPC · {lp.docket}</span>
+														<span class="er-desc">{lp.workTypes}</span>
+													</div>
+													<div class="er-meta">
+														<span>{lp.permitType}{lp.applicant ? ` · ${lp.applicant}` : ''}</span>
+													</div>
+												</li>
+											{/each}
+										</ul>
+									</div>
+								{/if}
 								<div class="tab-group">
 									<div class="tg-head">
 										<span class="tg-kicker">DOB RENOVATION &amp; WORK PERMITS ({dossier.permits.length})</span>
@@ -3971,6 +4290,14 @@
 															<span class="biz-ext">↗</span>
 														</a>
 													{/if}
+													{#if t.healthGrade}
+														<NycGradePlacard
+															kind="food"
+															grade={t.healthGrade}
+															date={t.healthGradeDate}
+															label={t.name}
+														/>
+													{/if}
 													<span class="er-cat">{t.category}</span>
 												</div>
 												<div class="er-meta">
@@ -3999,6 +4326,14 @@
 											<li class="ev-row">
 												<div class="er-main">
 													<strong>{t.name}</strong>
+													{#if t.healthGrade}
+														<NycGradePlacard
+															kind="food"
+															grade={t.healthGrade}
+															date={t.healthGradeDate}
+															label={t.name}
+														/>
+													{/if}
 													<span class="er-cat">{t.category}</span>
 												</div>
 												<div class="er-meta">
@@ -4093,6 +4428,105 @@
 		align-items: center;
 		gap: 10px;
 		flex-wrap: wrap;
+	}
+
+	.report-nav-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		height: 30px;
+		padding: 0 11px;
+		border-radius: 7px;
+		border: 1px solid var(--rule);
+		background: var(--panel);
+		color: var(--ink);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		text-decoration: none;
+		transition: border-color 0.12s ease, background 0.12s ease;
+	}
+
+	.report-nav-btn:hover {
+		border-color: var(--ink);
+		background: var(--page);
+	}
+
+	.hero-tenants-bar {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px 12px;
+		padding: 9px 12px;
+		border-radius: 9px;
+		border: 1px solid var(--rule);
+		background: var(--panel);
+	}
+
+	.htb-group {
+		display: inline-flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.htb-kicker {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--ink-muted);
+	}
+
+	.htb-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 2.5px 8px 2.5px 4px;
+		border-radius: 6px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink);
+		font-size: 12.5px;
+		font-weight: 600;
+		cursor: pointer;
+		transition: border-color 0.12s ease, background 0.12s ease;
+	}
+
+	.htb-chip.former {
+		padding-left: 8px;
+		font-weight: 500;
+		color: var(--ink-muted);
+		border-style: dashed;
+	}
+
+	.htb-chip:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+	}
+
+	.htb-yr {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--ink-muted);
+	}
+
+	.htb-all {
+		margin-left: auto;
+		background: none;
+		border: none;
+		padding: 2px 4px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink-muted);
+		cursor: pointer;
+	}
+
+	.htb-all:hover {
+		color: var(--ink);
+		text-decoration: underline;
 	}
 
 	.kbd-walk-hint {

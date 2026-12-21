@@ -1,0 +1,12 @@
+# Project Notes & Guardrails (NYC Storefront Vacancy)
+
+1. **Always keep the About page in sync with datasets:**
+   Whenever you add, remove, or significantly change a public dataset, imagery provider, or major site capability, update `src/routes/about/+page.svelte` (`datasetGroups` and the 4 capability cards if relevant) in the same change so `/about` never drifts out of date.
+2. **Keep AI commentary strictly factual:**
+   All AI notes and answers (`building-brief`, `block-brief`, `cluster-brief`, `building-ask`, `vacancy-diagnosis`) must be plain, neutral, and fact-driven — never use flowery or brochure phrasing (e.g., *"standing proudly"*, *"boasts"*, *"nestled"*, *"vibrant"*, *"charming"*).
+3. **DOF Storefront Registry (`92iy-9c3n`) deduplication:**
+   Always run raw DOF rows through `src/lib/dofDedupe.ts` (enforced by `tests/dof-dedupe.test.mjs`).
+4. **City Marshal commercial evictions (`6z8x-wfk4`):**
+   Marshal records list only the locked-out street address/unit, not the tenant name. Never guess a tenant name from another licensed business on the same tax lot.
+5. **Verification before deploy:**
+   Run `npm test`, `npm run check`, and `npm run build` before committing and deploying.

@@ -1077,6 +1077,290 @@ console.log(
 	`Vision Zero overlap: ${vzOnTotal} storefronts on Priority Corridors (${(visionZeroSummary.onCorridorRate * 100).toFixed(1)}% vacant) vs ${vzOffTotal} off (${(visionZeroSummary.offCorridorRate * 100).toFixed(1)}% vacant); ${vzClustersExposed}/${clusters.length} clusters exposed.`
 );
 
+// 5. NYC DOT Bi-Annual Pedestrian Counts (cqsj-cfgu, updated through Sept 2026)
+console.log('Fetching NYC DOT Bi-Annual Pedestrian Counts (cqsj-cfgu)...');
+const rawPedRows = await fetchJsonWithRetry(
+	'https://data.cityofnewyork.us/resource/cqsj-cfgu.json?$limit=500'
+);
+
+function parsePedNum(v) {
+	const n = parseInt(String(v || '').replace(/,/g, '').trim(), 10);
+	return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+// Discover latest, prior-year, and 2019 period prefixes dynamically from columns (e.g. sept26, oct25, sept19)
+const sampleKeys = Object.keys(rawPedRows[0] || {});
+const periodMatches = [];
+for (const k of sampleKeys) {
+	const m = k.match(/^([a-z]+)_?(\d{2})_pm$/i);
+	if (!m) continue;
+	const monRaw = m[1].toLowerCase();
+	const yr = 2000 + parseInt(m[2], 10);
+	const monNum = monRaw.startsWith('may') ? 5 : monRaw.startsWith('jun') ? 6 : monRaw.startsWith('sep') ? 9 : monRaw.startsWith('oct') ? 10 : 0;
+	if (!monNum || yr < 2007 || yr > 2035) continue;
+	const prefix = k.replace(/_pm$/i, '');
+	const label = `${monNum <= 6 ? (monNum === 6 ? 'Jun' : 'May') : monNum === 9 ? 'Sep' : 'Oct'} ${yr}`;
+	periodMatches.push({ prefix, yr, monNum, sortKey: yr * 100 + monNum, label });
+}
+periodMatches.sort((a, b) => b.sortKey - a.sortKey);
+const latestPeriod = periodMatches[0] || { prefix: 'sept26', yr: 2026, monNum: 9, label: 'Sep 2026' };
+const priorPeriod =
+	periodMatches.find((p) => p.yr === latestPeriod.yr - 1 && Math.abs(p.monNum - latestPeriod.monNum) <= 2) ||
+	periodMatches.find((p) => p.yr === latestPeriod.yr - 1) ||
+	null;
+const base2019Period =
+	periodMatches.find((p) => p.yr === 2019 && Math.abs(p.monNum - latestPeriod.monNum) <= 2) ||
+	periodMatches.find((p) => p.yr === 2019) ||
+	null;
+
+const pedSites = rawPedRows
+	.map((r) => {
+		const coords = r.the_geom?.coordinates;
+		if (!Array.isArray(coords) || coords.length < 2) return null;
+		const [lng, lat] = coords;
+		if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+		const pm = parsePedNum(r[`${latestPeriod.prefix}_pm`]);
+		const md = parsePedNum(r[`${latestPeriod.prefix}_md`]);
+		const am = parsePedNum(r[`${latestPeriod.prefix}_am`]);
+		const vals = [am, md, pm].filter((n) => n !== null);
+		if (vals.length === 0) return null;
+		const avgPeak = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+
+		const priorPm = priorPeriod ? parsePedNum(r[`${priorPeriod.prefix}_pm`]) : null;
+		const base19Pm = base2019Period ? parsePedNum(r[`${base2019Period.prefix}_pm`]) : null;
+		const street = String(r.street_nam || '').trim();
+		const fromSt = String(r.from_stree || '').trim();
+		const toSt = String(r.to_street || '').trim();
+		const locLabel = [street, fromSt && toSt ? `(${fromSt}–${toSt})` : fromSt || '']
+			.filter(Boolean)
+			.join(' ');
+
+		return {
+			lng,
+			lat,
+			pm: pm ?? avgPeak,
+			md: md ?? avgPeak,
+			am: am ?? avgPeak,
+			avgPeak,
+			priorPm,
+			base19Pm,
+			locLabel
+		};
+	})
+	.filter(Boolean);
+
+let pedClustersCovered = 0;
+const allSitePms = pedSites.map((s) => s.pm).sort((a, b) => a - b);
+const pedYoyPairs = pedSites.filter((s) => s.priorPm && s.priorPm >= 100);
+const ped2019Pairs = pedSites.filter((s) => s.base19Pm && s.base19Pm >= 100);
+
+for (const c of clusters) {
+	const [cLng, cLat] = c.center;
+	const nearby = [];
+	for (const s of pedSites) {
+		const d = haversineMeters(cLat, cLng, s.lat, s.lng);
+		if (d <= 650) nearby.push({ ...s, d });
+	}
+	if (nearby.length === 0) continue;
+	nearby.sort((a, b) => a.d - b.d);
+	const top = nearby[0];
+	const avgPm = Math.round(nearby.reduce((a, b) => a + b.pm, 0) / nearby.length);
+	const avgMd = Math.round(nearby.reduce((a, b) => a + b.md, 0) / nearby.length);
+	const avgAm = Math.round(nearby.reduce((a, b) => a + b.am, 0) / nearby.length);
+	const avgPeakHour = Math.round(nearby.reduce((a, b) => a + b.avgPeak, 0) / nearby.length);
+
+	const yoyList = nearby.filter((s) => s.priorPm && s.priorPm >= 100);
+	const yoyPct =
+		yoyList.length > 0
+			? Math.round(
+					((yoyList.reduce((a, b) => a + b.pm, 0) - yoyList.reduce((a, b) => a + b.priorPm, 0)) /
+						yoyList.reduce((a, b) => a + b.priorPm, 0)) *
+						1000
+				) / 10
+			: null;
+	const b19List = nearby.filter((s) => s.base19Pm && s.base19Pm >= 100);
+	const vs2019Pct =
+		b19List.length > 0
+			? Math.round(
+					(b19List.reduce((a, b) => a + b.pm, 0) / b19List.reduce((a, b) => a + b.base19Pm, 0)) *
+						1000
+				) / 10
+			: null;
+
+	byCluster[c.id] = {
+		...(byCluster[c.id] || {}),
+		pedestrians: {
+			latestPeriod: latestPeriod.label,
+			peakPm: avgPm,
+			peakMd: avgMd,
+			peakAm: avgAm,
+			avgPeakHour,
+			yoyPct,
+			vs2019Pct,
+			topLocation: top.locLabel,
+			siteCount: nearby.length
+		}
+	};
+	pedClustersCovered++;
+}
+
+const pedestrianSummary = {
+	latestPeriod: latestPeriod.label,
+	siteCount: pedSites.length,
+	clustersCovered: pedClustersCovered,
+	medianPeakPm: allSitePms.length > 0 ? allSitePms[Math.floor(allSitePms.length / 2)] : 0,
+	yoyPct:
+		pedYoyPairs.length > 0
+			? Math.round(
+					((pedYoyPairs.reduce((a, b) => a + b.pm, 0) - pedYoyPairs.reduce((a, b) => a + b.priorPm, 0)) /
+						pedYoyPairs.reduce((a, b) => a + b.priorPm, 0)) *
+						1000
+				) / 10
+			: null,
+	vs2019Pct:
+		ped2019Pairs.length > 0
+			? Math.round(
+					(ped2019Pairs.reduce((a, b) => a + b.pm, 0) / ped2019Pairs.reduce((a, b) => a + b.base19Pm, 0)) *
+						1000
+				) / 10
+			: null
+};
+console.log(
+	`DOT Pedestrian Counts (${latestPeriod.label}): ${pedSites.length} monitoring sites matched to ${pedClustersCovered}/${clusters.length} clusters (median PM peak: ${pedestrianSummary.medianPeakPm}/hr, vs 2019: ${pedestrianSummary.vs2019Pct ?? 'n/a'}%).`
+);
+
+// 6. NYC Planning Housing Database by 2020 NTA (kyz5-72x5) joined with 2020 NTA WGS84 boundaries (9nt8-h7nd)
+console.log('Fetching NYC Planning Housing Database by 2020 NTA (kyz5-72x5 + 9nt8-h7nd)...');
+const [ntaGeo, dcpHousingRows, floodRaw] = await Promise.all([
+	fetchJsonWithRetry('https://data.cityofnewyork.us/resource/9nt8-h7nd.geojson?$limit=400'),
+	fetchJsonWithRetry(
+		'https://data.cityofnewyork.us/resource/kyz5-72x5.json?$select=nta2010,ntaname2010,comp2020,comp2021,comp2022,comp2023,comp2024,comp2025,comp2026,cenunits20,filed,approved,permitted&$limit=400'
+	),
+	fetchJsonWithRetry('https://data.cityofnewyork.us/resource/mrjc-v9pm.geojson?$select=geoid,fshri,ss_80s,the_geom&$where=fshri%20in(%274%27,%275%27)&$limit=2500')
+]);
+
+const housingByNta = new Map();
+for (const r of dcpHousingRows) {
+	const code = String(r.nta2010 || '').trim().toUpperCase();
+	if (!code) continue;
+	const n = (v) => Math.max(0, Math.round(Number(v) || 0));
+	const completed2020To2026 =
+		n(r.comp2020) +
+		n(r.comp2021) +
+		n(r.comp2022) +
+		n(r.comp2023) +
+		n(r.comp2024) +
+		n(r.comp2025) +
+		n(r.comp2026);
+	const underConstruction = n(r.permitted);
+	const plannedUnits = n(r.approved) + n(r.filed);
+	const baseUnits2020 = n(r.cenunits20);
+	const growthPct =
+		baseUnits2020 >= 200
+			? Math.round(((completed2020To2026 + underConstruction) / baseUnits2020) * 1000) / 10
+			: null;
+	housingByNta.set(code, {
+		ntaName: String(r.ntaname2010 || code).trim(),
+		completed2020To2026,
+		underConstruction,
+		plannedUnits,
+		baseUnits2020,
+		growthPct
+	});
+}
+
+const ntaPolys = (ntaGeo.features || [])
+	.filter((f) => f.geometry && f.properties?.nta2020)
+	.map((f) => ({
+		code: String(f.properties.nta2020).trim().toUpperCase(),
+		name: String(f.properties.ntaname || '').trim(),
+		geom: f.geometry,
+		bbox: geomBbox(f.geometry)
+	}));
+
+let housingClustersCovered = 0;
+let sumCompleted = 0;
+let sumUnderConst = 0;
+const seenNtas = new Set();
+
+for (const c of clusters) {
+	const [cLng, cLat] = c.center;
+	let hitNta = null;
+	for (const np of ntaPolys) {
+		const [minLng, minLat, maxLng, maxLat] = np.bbox;
+		if (cLng < minLng || cLng > maxLng || cLat < minLat || cLat > maxLat) continue;
+		if (pointInGeom(cLng, cLat, np.geom)) {
+			hitNta = np;
+			break;
+		}
+	}
+	if (!hitNta) continue;
+	const hp = housingByNta.get(hitNta.code);
+	if (!hp) continue;
+	byCluster[c.id] = {
+		...(byCluster[c.id] || {}),
+		housingPipeline: hp
+	};
+	housingClustersCovered++;
+	if (!seenNtas.has(hitNta.code)) {
+		seenNtas.add(hitNta.code);
+		sumCompleted += hp.completed2020To2026;
+		sumUnderConst += hp.underConstruction;
+	}
+}
+
+const housingPipelineSummary = {
+	completed2020To2026: sumCompleted,
+	underConstruction: sumUnderConst,
+	clustersCovered: housingClustersCovered
+};
+console.log(
+	`DCP Housing Pipeline (2020–2026): matched ${housingClustersCovered}/${clusters.length} clusters (${sumCompleted.toLocaleString()} completed, ${sumUnderConst.toLocaleString()} permitted/under construction).`
+);
+
+// 7. NYC Flood Vulnerability Index (mrjc-v9pm, FSHRI 4–5 = high coastal/stormwater flood vulnerability)
+const floodPolys = (floodRaw.features || [])
+	.filter((f) => f.geometry && f.properties?.fshri)
+	.map((f) => ({
+		fshri: parseInt(String(f.properties.fshri), 10) || 4,
+		geom: f.geometry,
+		bbox: geomBbox(f.geometry)
+	}));
+
+let floodClustersFlagged = 0;
+for (const c of clusters) {
+	const pts = clusterPoints.get(c.id) || [];
+	if (pts.length === 0) continue;
+	let inFlood = 0;
+	let maxIdx = 0;
+	for (const [lng, lat] of pts) {
+		for (const fp of floodPolys) {
+			const [minLng, minLat, maxLng, maxLat] = fp.bbox;
+			if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) continue;
+			if (pointInGeom(lng, lat, fp.geom)) {
+				inFlood++;
+				if (fp.fshri > maxIdx) maxIdx = fp.fshri;
+				break;
+			}
+		}
+	}
+	const pctInFlood = Math.round((inFlood / pts.length) * 100);
+	if (pctInFlood >= 20) {
+		byCluster[c.id] = {
+			...(byCluster[c.id] || {}),
+			floodRisk: {
+				highRiskPct: pctInFlood,
+				maxIndex: maxIdx,
+				tier: pctInFlood >= 50 || maxIdx >= 5 ? 'high' : 'moderate'
+			}
+		};
+		floodClustersFlagged++;
+	}
+}
+console.log(
+	`NYC Flood Vulnerability Index (mrjc-v9pm): ${floodPolys.length} high-vulnerability tracts matched to ${floodClustersFlagged}/${clusters.length} clusters.`
+);
+
 const payload = {
 	generatedAt: new Date().toISOString(),
 	mtaLatestMonth: latestMonth.slice(0, 7),
@@ -1094,6 +1378,8 @@ const payload = {
 	},
 	transitRecoveryTiers,
 	visionZeroSummary,
+	pedestrianSummary,
+	housingPipelineSummary,
 	byCluster
 };
 

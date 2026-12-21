@@ -11,7 +11,7 @@ import { PersistentCache } from '$lib/server/cache';
 import type { RequestHandler } from './$types';
 
 const blockBriefCache = new PersistentCache<{ summary: string; model: string }>(
-	'ai-block-brief-v3',
+	'ai-block-brief-v4',
 	1000 * 60 * 60 * 24, // 24h fresh
 	2500,
 	1000 * 60 * 60 * 24 * 14 // 14d SWR
@@ -56,7 +56,7 @@ function buildSystemPrompt(hasSafetyInfo: boolean): string {
 	return `You are a neutral NYC real estate and streetscape analyst writing a crisp 2-sentence "Block Note" for a single NYC block elevation.
 
 Rules:
-- Strictly factual and neutral — never editorialize, preach, or use hype adjectives ("vibrant", "bustling", "charming", "struggling").
+- Strictly factual and neutral — never editorialize, preach, speculate on owner motives, or use hype adjectives ("vibrant", "bustling", "charming", "struggling").
 - Maximum 2 tight plain-text sentences (under 46 words total). No bullets, no markdown, no preamble.
 - NEVER mention missing, unprovided, or absent datasets (e.g. never say "status was not provided" or "no data on file"). Only report facts explicitly present in the input.
 - Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, offices, schools/civic sites, rent-stabilized count if notable).${safetyRule}

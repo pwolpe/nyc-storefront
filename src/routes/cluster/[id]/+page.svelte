@@ -227,6 +227,23 @@
 						yoyPct: corridorCtx.subway.yoyPct
 					}
 				: null,
+			pedestrians: corridorCtx?.pedestrians
+				? {
+						latestPeriod: corridorCtx.pedestrians.latestPeriod,
+						peakPm: corridorCtx.pedestrians.peakPm,
+						yoyPct: corridorCtx.pedestrians.yoyPct,
+						topLocation: corridorCtx.pedestrians.topLocation
+					}
+				: null,
+			housingPipeline: corridorCtx?.housingPipeline
+				? {
+						ntaName: corridorCtx.housingPipeline.ntaName,
+						completed2020To2026: corridorCtx.housingPipeline.completed2020To2026,
+						underConstruction: corridorCtx.housingPipeline.underConstruction,
+						growthPct: corridorCtx.housingPipeline.growthPct
+					}
+				: null,
+			floodRisk: corridorCtx?.floodRisk ?? null,
 			visionZero:
 				corridorCtx?.visionZero && corridorCtx.visionZero.storefrontPct >= 25
 					? {
@@ -492,6 +509,9 @@
 	);
 	const contextFactorCount = $derived(
 		(corridorCtx?.subway ? 1 : 0) +
+			(corridorCtx?.pedestrians ? 1 : 0) +
+			(corridorCtx?.housingPipeline ? 1 : 0) +
+			(corridorCtx?.floodRisk ? 1 : 0) +
 			(corridorCtx?.bid ? 1 : 0) +
 			(hasVisionZero ? 1 : 0) +
 			(clusterLiveSummary.total > 0 ? 1 : 0)
@@ -499,6 +519,12 @@
 	const contextSummaryBits = $derived.by(() => {
 		const bits: string[] = [];
 		if (corridorCtx?.bid) bits.push(`${shortStreet(corridorCtx.bid.name)} BID`);
+		if (corridorCtx?.pedestrians) {
+			bits.push(`${numFmt(corridorCtx.pedestrians.peakPm)}/hr sidewalk peak`);
+		}
+		if (corridorCtx?.housingPipeline && corridorCtx.housingPipeline.underConstruction >= 250) {
+			bits.push(`${numFmt(corridorCtx.housingPipeline.underConstruction)} apts under construction`);
+		}
 		if (corridorCtx?.subway?.recoveryPct != null) {
 			bits.push(`Subway ${corridorCtx.subway.recoveryPct}% of '19`);
 		} else if (corridorCtx?.subway) {
@@ -1006,6 +1032,64 @@
 								</div>
 								<p class="cc-desc">
 									Nearest hub: <b>{sub.station}</b> ({sub.distanceM}m away · {formatRiders(sub.annualRiders)}/yr{mtaWindowLabel ? `, ${mtaWindowLabel}` : ''}).
+								</p>
+							</div>
+						{/if}
+
+						{#if corridorCtx?.pedestrians}
+							{@const ped = corridorCtx.pedestrians}
+							<div class="ctx-card">
+								<div class="cc-head">
+									<span class="cc-kicker">Sidewalk Foot Traffic · NYC DOT ({ped.latestPeriod})</span>
+									{#if ped.yoyPct !== null}
+										<span class="cc-badge" class:good={ped.yoyPct > 0} class:bad={ped.yoyPct < 0}>
+											{ped.yoyPct >= 0 ? '+' : ''}{ped.yoyPct}% YoY
+										</span>
+									{/if}
+								</div>
+								<div class="cc-metric">
+									<strong>{numFmt(ped.peakPm)} pedestrians/hr</strong>
+								</div>
+								<p class="cc-desc">
+									PM weekday peak ({numFmt(ped.peakMd)}/hr midday · {numFmt(ped.peakAm)}/hr AM) near <b>{ped.topLocation}</b>.
+								</p>
+							</div>
+						{/if}
+
+						{#if corridorCtx?.housingPipeline}
+							{@const hp = corridorCtx.housingPipeline}
+							<div class="ctx-card">
+								<div class="cc-head">
+									<span class="cc-kicker">Housing Pipeline · NYC Planning</span>
+									{#if hp.growthPct !== null}
+										<span class="cc-badge" class:good={hp.growthPct >= 8}>
+											+{hp.growthPct}% vs '20
+										</span>
+									{/if}
+								</div>
+								<div class="cc-metric">
+									<strong>{numFmt(hp.completed2020To2026)} built · {numFmt(hp.underConstruction)} active</strong>
+								</div>
+								<p class="cc-desc">
+									New apartments in <b>{hp.ntaName}</b> since 2020 ({numFmt(hp.underConstruction)} permitted/under construction{hp.plannedUnits > 0 ? `, ${numFmt(hp.plannedUnits)} filed/approved` : ''}).
+								</p>
+							</div>
+						{/if}
+
+						{#if corridorCtx?.floodRisk}
+							{@const fl = corridorCtx.floodRisk}
+							<div class="ctx-card">
+								<div class="cc-head">
+									<span class="cc-kicker">Flood Exposure · NYC FVI</span>
+									<span class="cc-badge" class:bad={fl.tier === 'high'}>
+										{fl.tier === 'high' ? 'High risk' : 'Moderate risk'}
+									</span>
+								</div>
+								<div class="cc-metric">
+									<strong>{fl.highRiskPct}% of storefronts in flood tracts</strong>
+								</div>
+								<p class="cc-desc">
+									Share of tracked ground-floor storefronts sitting in NYC Flood Vulnerability Index Tier 4–5 coastal/stormwater census tracts.
 								</p>
 							</div>
 						{/if}

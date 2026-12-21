@@ -1,14 +1,19 @@
 <script lang="ts">
 	import type { ResidentialProfile, ResidentialUnit, StackingPlanFloor } from '$lib/types';
+	import { managingAgentHref } from '$lib/managingAgent';
+	import { architectHref } from '$lib/architect';
+	import NycGradePlacard from '$lib/components/NycGradePlacard.svelte';
 
 	let {
 		profile,
 		loading = false,
-		buildingAddress: _buildingAddress = ''
+		buildingAddress: _buildingAddress = '',
+		storefrontSummary = null
 	}: {
 		profile: ResidentialProfile | null;
 		loading?: boolean;
 		buildingAddress?: string;
+		storefrontSummary?: { total: number; vacant: number } | null;
 	} = $props();
 
 	type ViewMode = 'stack' | 'table' | 'sales';
@@ -160,6 +165,8 @@
 		if (u.lastSalePsf) return `$${u.lastSalePsf.toLocaleString()}/sf`;
 		if (u.sqft) return `${u.sqft.toLocaleString()} sf`;
 		if (u.lastSaleDate) return u.lastSaleDate.slice(0, 4);
+		if (u.lastReno) return `Reno ${u.lastReno.year}`;
+		if (u.lender) return 'UCC loan';
 		return '';
 	}
 
@@ -272,7 +279,7 @@
 			<div class="skel-pill"></div>
 		</div>
 	</section>
-{:else if profile && (profile.units.length > 0 || profile.sales.length > 0 || profile.dofMarketValue !== null || profile.hpdViolations !== null || Boolean(profile.energyGrade?.grade) || Boolean(profile.facadeSafety) || Boolean(profile.marshalEvictions?.total) || Boolean(profile.taxAbatements?.length) || Boolean(profile.taxLien) || profile.blockComps.length > 0)}
+{:else if profile && (profile.units.length > 0 || profile.sales.length > 0 || profile.dofMarketValue !== null || profile.hpdViolations !== null || Boolean(profile.managingAgent?.name) || Boolean(profile.energyGrade?.grade) || Boolean(profile.facadeSafety) || Boolean(profile.marshalEvictions?.total) || Boolean(profile.taxAbatements?.length) || Boolean(profile.taxLien) || profile.blockComps.length > 0)}
 	<section class="res-card surface" aria-label="Property compliance, valuation, units, and sales intelligence">
 		<!-- Header -->
 		<div class="res-head">
@@ -322,15 +329,12 @@
 					{/if}
 					{#if profile.energyGrade?.grade}
 						{@const eg = profile.energyGrade}
-						<span
-							class="res-badge"
-							class:good={eg.grade === 'A' || eg.grade === 'B'}
-							class:mild={eg.grade === 'C'}
-							class:warn={eg.grade === 'D'}
-							title="NYC Local Law 33/84 Energy Grade ({eg.reportYear || 'latest'} filing){eg.ghgTons ? ` · ${eg.ghgTons.toLocaleString()} metric tons CO2e/yr` : ''}{eg.siteEui ? ` · ${eg.siteEui} kBtu/ft²` : ''}"
-						>
-							Energy Grade {eg.grade}{#if eg.score} · {eg.score}/100{/if}
-						</span>
+						<NycGradePlacard
+							kind="energy"
+							grade={eg.grade!}
+							score={eg.score}
+							date={eg.reportYear}
+						/>
 					{/if}
 					{#if profile.bedbugReport && profile.bedbugReport.infestedUnits > 0}
 						{@const bb = profile.bedbugReport}
@@ -383,12 +387,156 @@
 									: `${ev.residential} res`}
 						</span>
 					{/if}
+					{#if profile.coopIntel?.hasGroundLease}
+						<span class="res-badge warn" title="Recorded ground lease detected in ACRIS for this co-op lot">
+							Land-Lease Co-op
+						</span>
+					{/if}
+					{#if profile.hpdLitigation && profile.hpdLitigation.open > 0}
+						<span
+							class="res-badge warn"
+							title="{profile.hpdLitigation.open} open NYC HPD Housing Court cases ({profile.hpdLitigation.total} total, {profile.hpdLitigation.judgements} judgments)"
+						>
+							HPD Litigation: {profile.hpdLitigation.open} open
+						</span>
+					{/if}
+					{#if profile.dobComplaints && (profile.dobComplaints.stopWorkOrders > 0 || profile.dobComplaints.active >= 2)}
+						<span
+							class="res-badge"
+							class:warn={profile.dobComplaints.stopWorkOrders > 0}
+							class:mild={profile.dobComplaints.stopWorkOrders === 0}
+							title="{profile.dobComplaints.active} active DOB complaints ({profile.dobComplaints.total} recent total)"
+						>
+							{profile.dobComplaints.stopWorkOrders > 0
+								? 'DOB Stop Work Order'
+								: `DOB Complaints: ${profile.dobComplaints.active} active`}
+						</span>
+					{/if}
+					{#if profile.elevators}
+						<span
+							class="res-badge"
+							class:warn={profile.elevators.outOfService > 0}
+							class:subtle={profile.elevators.outOfService === 0}
+							title="{profile.elevators.total} DOB registered elevators ({profile.elevators.active} active, {profile.elevators.outOfService} out of service)"
+						>
+							{profile.elevators.outOfService > 0
+								? `Elevators: ${profile.elevators.outOfService}/${profile.elevators.total} out of service`
+								: `${profile.elevators.total} ${profile.elevators.total === 1 ? 'Elevator' : 'Elevators'} · Active`}
+						</span>
+					{/if}
+					{#if profile.boilers && profile.boilers.defects > 0}
+						<span
+							class="res-badge warn"
+							title="{profile.boilers.defects} boiler inspection defect(s) filed with NYC DOB{profile.boilers.latestInspection ? ` (${formatShortDate(profile.boilers.latestInspection)})` : ''}"
+						>
+							Boiler Defect ({profile.boilers.defects})
+						</span>
+					{/if}
+					{#if profile.certificateOfOccupancy?.issuedDate}
+						<span
+							class="res-badge subtle"
+							title="NYC DOB Certificate of Occupancy {profile.certificateOfOccupancy.number || ''} · {profile.certificateOfOccupancy.status || 'Issued'} ({formatShortDate(profile.certificateOfOccupancy.issuedDate)})"
+						>
+							CO Issued · {profile.certificateOfOccupancy.issuedDate.slice(0, 4)}
+						</span>
+					{/if}
+					{#if profile.cannabisEnforcement}
+						<span
+							class="res-badge warn"
+							title="{profile.cannabisEnforcement.count} {profile.cannabisEnforcement.agency || 'NYC Sheriff'} enforcement record(s){profile.cannabisEnforcement.latestDate ? ` · Latest ${formatShortDate(profile.cannabisEnforcement.latestDate)}` : ''}"
+						>
+							Sheriff Enforcement ({profile.cannabisEnforcement.count})
+						</span>
+					{/if}
+					{#if profile.ll97Exposure}
+						{@const ll = profile.ll97Exposure}
+						<span
+							class="res-badge"
+							class:warn={ll.estFine2024 > 0}
+							class:mild={ll.estFine2024 === 0 && ll.estFine2030 > 0}
+							class:good={ll.compliant2024 && ll.compliant2030}
+							title="NYC Local Law 97 carbon penalty estimate ({ll.ghgTons} tCO2e/yr vs {ll.limit2024Tons}t 2024 cap / {ll.limit2030Tons}t 2030 cap for {ll.occupancyGroup}){ll.estFinePerUnit2030 ? ` · ~${fullMoney(ll.estFinePerUnit2030)}/apt/yr in 2030` : ''}"
+						>
+							{#if ll.estFine2024 > 0}
+								LL97 Fine: ~{compactMoney(ll.estFine2024)}/yr (2030: {compactMoney(ll.estFine2030)})
+							{:else if ll.estFine2030 > 0}
+								LL97: Compliant now · 2030 ~{compactMoney(ll.estFine2030)}/yr
+							{:else}
+								LL97 Carbon: Compliant thru 2030+
+							{/if}
+						</span>
+					{/if}
+					{#if profile.lpcArchitecture?.style || profile.lpcArchitecture?.architect}
+						{@const la = profile.lpcArchitecture}
+						{#if la.architect}
+							<a
+								href={architectHref(la.architect, profile.bbl)}
+								class="res-badge subtle badge-link"
+								title="View all landmarked NYC buildings by {la.architect}{la.originalOwner ? ` · Original owner/developer: ${la.originalOwner}` : ''}"
+							>
+								LPC: {[la.style, la.material, la.architect].filter(Boolean).join(' · ')} ↗
+							</a>
+						{:else}
+							<span
+								class="res-badge subtle"
+								title="NYC Landmarks Preservation Commission Architectural Database{la.originalOwner ? ` · Original owner/developer: ${la.originalOwner}` : ''}"
+							>
+								LPC: {[la.style, la.material].filter(Boolean).join(' · ')}
+							</span>
+						{/if}
+					{/if}
 				</div>
 			</div>
 		</div>
 
 		<!-- KPI Summary Strip -->
 		<div class="kpi-strip">
+			{#if profile.ownershipKind === 'coop' && profile.coopIntel?.underlyingMortgage}
+				{@const um = profile.coopIntel.underlyingMortgage}
+				<div class="kpi-cell" title="{um.label} recorded {formatShortDate(um.date)}{um.lender ? ` · Lender: ${um.lender}` : ''}">
+					<span class="kpi-label">Underlying Mortgage</span>
+					<strong class="kpi-val">{compactMoney(um.amount)}</strong>
+					<span class="kpi-sub">
+						{#if profile.coopIntel.estDebtPerUnit}
+							~{compactMoney(profile.coopIntel.estDebtPerUnit)}/apt · {um.date.slice(0, 4)}
+						{:else}
+							Recorded {um.date.slice(0, 4)}
+						{/if}
+					</span>
+				</div>
+			{/if}
+			{#if profile.managingAgent?.name || profile.coopIntel?.managingAgent}
+				{@const agentName = (profile.managingAgent?.name || profile.coopIntel?.managingAgent)!}
+				{@const agentOfficer = profile.managingAgent?.boardOfficer || profile.coopIntel?.boardOfficer || null}
+				{@const agentUrl = managingAgentHref(agentName, { office: profile.managingAgent?.office, bbl: profile.bbl })}
+				<div
+					class="kpi-cell"
+					title="HPD Registered Managing Agent{profile.managingAgent?.office?.display ? ` · ${profile.managingAgent.office.display}` : ''}{agentOfficer ? ` · Officer: ${agentOfficer}` : ''}"
+				>
+					<span class="kpi-label">Managing Agent</span>
+					<a href={agentUrl} class="kpi-val kpi-text kpi-link">
+						{agentName} <span class="kpi-arrow" aria-hidden="true">↗</span>
+					</a>
+					{#if agentOfficer}
+						<span class="kpi-sub">Officer: {agentOfficer}</span>
+					{:else if profile.managingAgent?.contactName}
+						<span class="kpi-sub">Contact: {profile.managingAgent.contactName}</span>
+					{:else}
+						<span class="kpi-sub">View all NYC buildings</span>
+					{/if}
+				</div>
+			{/if}
+			{#if profile.ownershipKind === 'coop' && storefrontSummary && storefrontSummary.total > 0}
+				<div class="kpi-cell" title="Ground-floor commercial storefronts owned by the co-op help offset shareholder maintenance when leased">
+					<span class="kpi-label">Retail Offset</span>
+					<strong class="kpi-val">
+						{storefrontSummary.total - storefrontSummary.vacant}/{storefrontSummary.total} Open
+					</strong>
+					<span class="kpi-sub">
+						{storefrontSummary.vacant === 0 ? 'All retail leased' : `${storefrontSummary.vacant} vacant ${storefrontSummary.vacant === 1 ? 'storefront' : 'storefronts'}`}
+					</span>
+				</div>
+			{/if}
 			{#if profile.stats.medianSalePrice}
 				<div class="kpi-cell">
 					<span class="kpi-label">Median Sale ({profile.stats.salesCount})</span>
@@ -722,7 +870,7 @@
 					</div>
 					<span class="stack-hint">
 						{#if profile.isReconstructedFromSales}
-							Co-op apartments shown from recorded DOF sales ({profile.units.length} of {profile.residentialUnitCount} units) · Click any unit to inspect
+							Co-op units mapped from DOF sales, ACRIS 2003+ transfers, UCC-1 share loans &amp; DOB permits ({profile.units.length} of {profile.residentialUnitCount} units) · Click any unit
 						{:else}
 							Click any unit for deed history, owner &amp; estimated monthly tax
 						{/if}
@@ -752,7 +900,9 @@
 								<th class="num"><button type="button" onclick={() => toggleSort('psf')}>$/SqFt</button></th>
 								{#if profile.ownershipKind === 'condo'}
 									<th class="num"><button type="button" onclick={() => toggleSort('tax')}>Est. Tax/Mo</button></th>
-									<th>Owner</th>
+								{/if}
+								{#if profile.ownershipKind === 'condo' || hasAnyOwners}
+									<th>{profile.ownershipKind === 'coop' ? 'Shareholder (ACRIS)' : 'Owner'}</th>
 								{/if}
 							</tr>
 						</thead>
@@ -779,6 +929,8 @@
 									<td class="num mono">{u.lastSalePsf ? `$${u.lastSalePsf.toLocaleString()}` : '—'}</td>
 									{#if profile.ownershipKind === 'condo'}
 										<td class="num mono">{u.estMonthlyTax ? fullMoney(u.estMonthlyTax) : '—'}</td>
+									{/if}
+									{#if profile.ownershipKind === 'condo' || hasAnyOwners}
 										<td class="owner-cell" title={u.owner || ''}>
 											{#if u.owner}
 												<span class:entity-tag={u.isEntityOwner}>{u.owner}</span>
@@ -869,14 +1021,28 @@
 						{/if}
 						{#if selectedUnit.owner}
 							<div class="uif wide">
-								<span>Recorded Owner (DOF Roll)</span>
+								<span>{profile.ownershipKind === 'coop' ? 'Recorded Shareholder (ACRIS)' : 'Recorded Owner (DOF Roll)'}</span>
 								<strong>
 									{selectedUnit.owner}
 									{#if isTopHolder(selectedUnit)}
-										<em class="owner-pill bulk">Bulk holder</em>
+										<em class="owner-pill bulk">{profile.ownershipKind === 'coop' ? 'Sponsor / Bulk' : 'Bulk holder'}</em>
 									{:else if selectedUnit.isEntityOwner}
 										<em class="owner-pill entity">Entity / LLC</em>
 									{/if}
+								</strong>
+							</div>
+						{/if}
+						{#if selectedUnit.lender}
+							<div class="uif wide">
+								<span>Co-op Share Loan Lender (UCC-1)</span>
+								<strong>{selectedUnit.lender}</strong>
+							</div>
+						{/if}
+						{#if selectedUnit.lastReno}
+							<div class="uif wide">
+								<span>DOB Apartment Renovation</span>
+								<strong>
+									{selectedUnit.lastReno.year} · {selectedUnit.lastReno.scope}{#if selectedUnit.lastReno.cost} · Est. {compactMoney(selectedUnit.lastReno.cost)}{/if}
 								</strong>
 							</div>
 						{/if}
@@ -1075,6 +1241,40 @@
 		font-size: 0.98rem;
 		font-weight: 650;
 		color: var(--ink);
+	}
+
+	.kpi-val.kpi-text {
+		font-family: var(--font-sans);
+		font-size: 0.86rem;
+		line-height: 1.25;
+	}
+
+	.kpi-link {
+		text-decoration: none;
+		color: var(--ink);
+		display: inline-flex;
+		align-items: baseline;
+		gap: 3px;
+	}
+
+	.kpi-link:hover {
+		text-decoration: underline;
+		color: var(--accent, #2563eb);
+	}
+
+	.badge-link {
+		text-decoration: none;
+	}
+
+	.badge-link:hover {
+		text-decoration: underline;
+		border-color: var(--ink);
+		color: var(--ink);
+	}
+
+	.kpi-arrow {
+		font-size: 0.78em;
+		opacity: 0.7;
 	}
 
 	.kpi-sub {

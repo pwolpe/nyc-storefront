@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { PageData } from './$types';
-	import type { ClusterProps } from '$lib/types';
+	import type { ClusterProps, OldestShedsFile } from '$lib/types';
 	import { pct, numFmt, deltaPts, deltaTone, signedNum } from '$lib/format';
+	import { formatShedAge } from '$lib/buildingSignals';
 	import { computeCurrentCityState } from '$lib/currentCityState';
 	import { getLivePeriodLabels } from '$lib/currentVacancy';
 	import { liveSignals } from '$lib/liveSignals.svelte';
@@ -13,8 +14,31 @@
 	const livePulse = $derived(liveSignals.livePulse);
 	const cityState = $derived(computeCurrentCityState(data.clustersData, livePulse));
 
+	let oldestSheds = $state<OldestShedsFile | null>(null);
+	let shedBoro = $state<string>('All');
+	let showAllSheds = $state(false);
+
 	onMount(() => {
 		void liveSignals.ensurePulse();
+		void fetch('/data/nyc-oldest-sheds.json')
+			.then((r) => (r.ok ? r.json() : null))
+			.then((d: OldestShedsFile | null) => {
+				if (d?.sheds) oldestSheds = d;
+			})
+			.catch(() => {});
+	});
+
+	const shedBoros = $derived.by(() => {
+		const list = oldestSheds?.sheds ?? [];
+		const counts = new Map<string, number>();
+		for (const s of list) counts.set(s.borough, (counts.get(s.borough) || 0) + 1);
+		return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+	});
+
+	const visibleSheds = $derived.by(() => {
+		const list = oldestSheds?.sheds ?? [];
+		const filtered = shedBoro === 'All' ? list : list.filter((s) => s.borough === shedBoro);
+		return showAllSheds ? filtered.slice(0, 40) : filtered.slice(0, 12);
 	});
 
 	const comp = $derived(data.comptroller);
@@ -456,6 +480,7 @@
 			<a href="#citywide-charts">1. Macro Trajectory</a>
 			<a href="#biggest-movers">2. Movers &amp; Sectors</a>
 			<a href="#corridor-forces">3. Corridor Drivers (BIDs · MTA · DOT 2029)</a>
+			<a href="#oldest-sheds">4. Oldest Sidewalk Sheds</a>
 			<a href="/pulse" class="tj-pulse">Live {liveLabels.shortRange} Pulse →</a>
 		</nav>
 
@@ -1284,6 +1309,78 @@
 			</section>
 		{/if}
 
+		{#if oldestSheds && oldestSheds.sheds.length > 0}
+			<section id="oldest-sheds" class="sheds-section surface">
+				<div class="section-head">
+					<div>
+						<span class="kicker">
+							NYC DOB NOW Active Permits · Continuously Renewed Scaffolding
+						</span>
+						<h2>NYC's Longest-Standing Active Sidewalk Sheds</h2>
+						<p class="sheds-sub">
+							Active sidewalk sheds traced back to their initial DOB NOW permit issuance date across consecutive renewals. Click any address to inspect the building, Street View, and LL11 façade status.
+						</p>
+					</div>
+					<div class="shed-boro-pills" role="group" aria-label="Filter sheds by borough">
+						<button
+							type="button"
+							class="shed-pill"
+							class:active={shedBoro === 'All'}
+							onclick={() => (shedBoro = 'All')}
+						>
+							All ({oldestSheds.sheds.length})
+						</button>
+						{#each shedBoros as [b, cnt] (b)}
+							<button
+								type="button"
+								class="shed-pill"
+								class:active={shedBoro === b}
+								onclick={() => (shedBoro = shedBoro === b ? 'All' : b)}
+							>
+								{b} ({cnt})
+							</button>
+						{/each}
+					</div>
+				</div>
+
+				<div class="shed-grid">
+					{#each visibleSheds as s, idx (s.bbl + s.jobFilingNumber)}
+						<div class="shed-row">
+							<span class="shed-rank">#{idx + 1}</span>
+							<div class="shed-main">
+								{#if s.href}
+									<a href={s.href} class="shed-addr">{s.address}</a>
+								{:else}
+									<strong class="shed-addr">{s.address}</strong>
+								{/if}
+								<span class="shed-meta">
+									{s.borough} · Up since {s.firstIssuedDate.slice(0, 7)} · {s.renewals} permit
+									{s.renewals === 1 ? 'cycle' : 'cycles'}
+									{#if s.ownerName && !/unavailable/i.test(s.ownerName)}
+										· {s.ownerName}
+									{/if}
+								</span>
+							</div>
+							<div class="shed-right">
+								<span class="shed-age">{formatShedAge(s.ageDays)}</span>
+								{#if s.href}
+									<a href={s.href} class="shed-inspect">Inspect →</a>
+								{/if}
+							</div>
+						</div>
+					{/each}
+				</div>
+
+				{#if (shedBoro === 'All' ? oldestSheds.sheds.length : oldestSheds.sheds.filter((s) => s.borough === shedBoro).length) > 12}
+					<div class="shed-more">
+						<button type="button" class="shed-more-btn" onclick={() => (showAllSheds = !showAllSheds)}>
+							{showAllSheds ? 'Show top 12' : 'Show more oldest sheds'}
+						</button>
+					</div>
+				{/if}
+			</section>
+		{/if}
+
 		{#if livePulse}
 			<a href="/pulse" class="pulse-handoff surface">
 				<div class="ph-left">
@@ -1376,6 +1473,150 @@
 	.pulse-handoff:hover {
 		border-color: var(--ink);
 		border-left-color: #0e7c4f;
+	}
+
+	.sheds-section {
+		padding: 20px 22px;
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	.sheds-sub {
+		margin: 4px 0 0;
+		font-size: 13px;
+		color: var(--ink-muted);
+		max-width: 68ch;
+	}
+
+	.shed-boro-pills {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		align-items: center;
+	}
+
+	.shed-pill {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		padding: 4px 9px;
+		border-radius: 999px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink-muted);
+		cursor: pointer;
+	}
+
+	.shed-pill.active {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #fff;
+	}
+
+	.shed-grid {
+		display: flex;
+		flex-direction: column;
+	}
+
+	.shed-row {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 10px 4px;
+		border-top: 1px solid var(--rule);
+		flex-wrap: wrap;
+	}
+
+	.shed-row:first-child {
+		border-top: none;
+	}
+
+	.shed-rank {
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		font-weight: 700;
+		color: var(--ink-muted);
+		min-width: 28px;
+	}
+
+	.shed-main {
+		flex: 1;
+		min-width: 220px;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.shed-addr {
+		font-size: 14px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: none;
+	}
+
+	a.shed-addr:hover {
+		text-decoration: underline;
+	}
+
+	.shed-meta {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--ink-muted);
+	}
+
+	.shed-right {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.shed-age {
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		font-weight: 700;
+		padding: 3px 9px;
+		border-radius: 999px;
+		background: #fffbeb;
+		border: 1px solid rgba(217, 119, 6, 0.3);
+		color: #92400e;
+	}
+
+	.shed-inspect {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: none;
+		padding: 3px 8px;
+		border-radius: 999px;
+		border: 1px solid var(--rule);
+	}
+
+	.shed-inspect:hover {
+		background: var(--ink);
+		color: #fff;
+		border-color: var(--ink);
+	}
+
+	.shed-more {
+		display: flex;
+		justify-content: center;
+		padding-top: 4px;
+	}
+
+	.shed-more-btn {
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		padding: 6px 14px;
+		border-radius: 999px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink);
+		cursor: pointer;
+	}
+
+	.shed-more-btn:hover {
+		border-color: var(--ink);
 	}
 
 	.ph-left {

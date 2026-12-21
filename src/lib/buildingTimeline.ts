@@ -35,6 +35,8 @@ export interface TenantEraBar {
 	startCol: number; // 1-based CSS grid column start
 	endCol: number; // 1-based CSS grid column end (exclusive)
 	rangeLabel: string;
+	healthGrade?: 'A' | 'B' | 'C' | 'Pending' | null;
+	healthGradeDate?: string | null;
 }
 
 export interface YearMilestoneBadge {
@@ -108,7 +110,9 @@ export function buildTenantEras(
 		status: TenantEraBar['status'],
 		rawStart: number,
 		rawEnd: number,
-		rangeLabel: string
+		rangeLabel: string,
+		healthGrade: TenantEraBar['healthGrade'] = null,
+		healthGradeDate: string | null = null
 	) => {
 		const norm = normTenantKey(name);
 		if (!norm) return;
@@ -133,7 +137,8 @@ export function buildTenantEras(
 			endYear: rawEnd,
 			startCol,
 			endCol,
-			rangeLabel
+			rangeLabel,
+			...(healthGrade ? { healthGrade, healthGradeDate } : {})
 		});
 	};
 
@@ -160,11 +165,13 @@ export function buildTenantEras(
 			'live',
 			recYr,
 			maxYr,
-			recYr < maxYr ? `${recYr}–present` : `Open ${maxYr}`
+			recYr < maxYr ? `${recYr}–present` : `Open ${maxYr}`,
+			match?.healthGrade ?? null,
+			match?.healthGradeDate ?? null
 		);
 	}
 	for (const p of liveOpPlaces.slice(0, 4)) {
-		// Check if this place also exists in dossier.tenants so we get its full start year!
+		// Check if this place also exists in dossier.tenants so we get its full start year & DOHMH grade!
 		const match = findDossierTenantMatch(p.name);
 		const startYr = match ? parseYearFromDate(match.firstDate || match.lastDate) || maxYr : maxYr;
 		addBar(
@@ -173,12 +180,22 @@ export function buildTenantEras(
 			'live',
 			startYr,
 			maxYr,
-			startYr < maxYr ? `${startYr}–present` : `Live ${maxYr}`
+			startYr < maxYr ? `${startYr}–present` : `Live ${maxYr}`,
+			match?.healthGrade ?? null,
+			match?.healthGradeDate ?? null
 		);
 	}
 
-	// 2. City-registered tenants (DOHMH, DCWP, SLA Archive, Sidewalk Café, Open Restaurants, OATH)
-	for (const t of dossier.tenants) {
+	// 2. City-registered tenants: prioritize active storefronts, then hospitality archives (SLA/Sidewalk Café/Open Restaurants), then OATH
+	const tenantPriority = (t: BuildingDossier['tenants'][number]) => {
+		if (t.status === 'active') return 0;
+		if (t.source === 'SLA_ARCHIVE' || t.source === 'SIDEWALK_CAFE' || t.source === 'OPEN_RESTAURANTS') return 1;
+		if (t.source === 'DOHMH' || t.source === 'DCWP') return 2;
+		return 3;
+	};
+	const orderedTenants = [...dossier.tenants].sort((a, b) => tenantPriority(a) - tenantPriority(b));
+
+	for (const t of orderedTenants) {
 		const y1 = parseYearFromDate(t.firstDate) || parseYearFromDate(t.lastDate);
 		const y2 = parseYearFromDate(t.lastDate) || y1;
 		if (!y1 || !y2) continue;
@@ -192,8 +209,8 @@ export function buildTenantEras(
 				: start === end
 					? `${start}`
 					: `${start}–${end}`;
-		addBar(t.name, t.category, t.status, start, end, rangeLabel);
-		if (bars.length >= 8) break;
+		addBar(t.name, t.category, t.status, start, end, rangeLabel, t.healthGrade ?? null, t.healthGradeDate ?? null);
+		if (bars.length >= 12) break;
 	}
 
 	// 3. Verified web-grounded former tenants (fills pre-2012 or non-liquor gaps)
@@ -205,18 +222,21 @@ export function buildTenantEras(
 		const end = Math.max(y1, y2);
 		const rangeLabel = start === end ? `${start}` : `${start}–${end}`;
 		addBar(wt.name, wt.category || 'Former Storefront', 'former', start, end, rangeLabel);
-		if (bars.length >= 8) break;
+		if (bars.length >= 14) break;
 	}
 
-	// Sort former/recent chronologically first, then active/live chronologically
+	// Always preserve ALL current/active storefronts (up to 5) plus the most notable former tenants (up to 4)
 	const isCurrent = (s: TenantEraBar['status']) => s === 'live' || s === 'active';
-	bars.sort((a, b) => {
-		const ca = isCurrent(a.status) ? 1 : 0;
-		const cb = isCurrent(b.status) ? 1 : 0;
-		if (ca !== cb) return ca - cb;
-		return a.startYear - b.startYear || a.endYear - b.endYear;
-	});
-	return bars.slice(0, 7);
+	const currentBars = bars
+		.filter((b) => isCurrent(b.status))
+		.sort((a, b) => a.startYear - b.startYear || a.name.localeCompare(b.name))
+		.slice(0, 5);
+	const formerBars = bars
+		.filter((b) => !isCurrent(b.status))
+		.slice(0, Math.max(2, 8 - currentBars.length))
+		.sort((a, b) => a.startYear - b.startYear || a.endYear - b.endYear);
+
+	return [...formerBars, ...currentBars];
 }
 
 /**
@@ -520,6 +540,72 @@ export function buildUnifiedTimeline(params: {
 					: `Fewer storefronts filed (${ds.latestCount} vs ${ds.priorCount} in ${ds.priorYear})`,
 			detail: 'Often signals residential conversion, unit combination, or an omitted filing',
 			badge: 'DOF Filing'
+		});
+	}
+
+	// 6b. LPC Historic District Permits, Certificate of Occupancy, HPD Litigation & Sheriff Enforcement
+	for (const lpc of (residential?.lpcPermits || []).slice(0, 3)) {
+		if (!lpc.date) continue;
+		const yr = parseYearFromDate(lpc.date) || 2024;
+		events.push({
+			id: `lpc-${lpc.docket}`,
+			date: lpc.date,
+			dateLabel: formatEventDate(lpc.date),
+			year: yr,
+			kind: 'permit',
+			tone: 'positive',
+			title: `LPC Landmarks Permit · ${lpc.workTypes}`,
+			detail: `${lpc.docket} (${lpc.permitType})${lpc.applicant ? ` · ${lpc.applicant}` : ''}${lpc.issueDate ? ` · Issued ${lpc.issueDate}` : ''}`,
+			badge: 'LPC Permit'
+		});
+	}
+
+	if (residential?.certificateOfOccupancy?.issuedDate) {
+		const co = residential.certificateOfOccupancy;
+		const yr = parseYearFromDate(co.issuedDate!) || 2020;
+		events.push({
+			id: `co-${co.number || co.issuedDate}`,
+			date: co.issuedDate!,
+			dateLabel: formatEventDate(co.issuedDate!),
+			year: yr,
+			kind: 'permit',
+			tone: 'neutral',
+			title: `Certificate of Occupancy ${co.status || 'Issued'}`,
+			detail: `${co.number ? `CO ${co.number}` : 'NYC DOB CO'}${co.jobType ? ` · ${co.jobType}` : ''}${co.dwellingUnits ? ` · ${co.dwellingUnits} dwelling units` : ''}`,
+			badge: 'DOB CO'
+		});
+	}
+
+	for (const lit of (residential?.hpdLitigation?.recentCases || []).slice(0, 2)) {
+		if (!lit.date) continue;
+		const yr = parseYearFromDate(lit.date) || 2024;
+		const isOpen = !/closed|dismiss|discontinued|settled/i.test(lit.status);
+		events.push({
+			id: `hpdlit-${lit.date}-${lit.type}`,
+			date: lit.date,
+			dateLabel: formatEventDate(lit.date),
+			year: yr,
+			kind: 'permit',
+			tone: isOpen || lit.judgement ? 'negative' : 'warning',
+			title: `HPD Housing Litigation · ${lit.type}`,
+			detail: `${lit.status}${lit.judgement ? ' · Court judgment entered' : ''}${lit.respondent ? ` · ${lit.respondent}` : ''}`,
+			badge: 'HPD Court'
+		});
+	}
+
+	if (residential?.cannabisEnforcement?.latestDate) {
+		const ce = residential.cannabisEnforcement;
+		const yr = parseYearFromDate(ce.latestDate!) || 2025;
+		events.push({
+			id: `sheriff-${ce.latestDate}`,
+			date: ce.latestDate!,
+			dateLabel: formatEventDate(ce.latestDate!),
+			year: yr,
+			kind: 'permit',
+			tone: 'warning',
+			title: `${ce.agency || 'NYC Sheriff'} Enforcement (${ce.count} ${ce.count === 1 ? 'record' : 'records'})`,
+			detail: `${ce.respondent ? `${ce.respondent} · ` : ''}${ce.totalPenalty > 0 ? `$${ce.totalPenalty.toLocaleString()} assessed` : 'Unlicensed retail / padlock enforcement'}`,
+			badge: 'Sheriff'
 		});
 	}
 

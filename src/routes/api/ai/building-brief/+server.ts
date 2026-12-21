@@ -624,7 +624,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v19/${encodeURIComponent(cacheKey)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v20/${encodeURIComponent(cacheKey)}`
 	);
 	if (edgeCache) {
 		try {
@@ -812,6 +812,27 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				: null,
 			dofYears: (payload.dofYears || []).slice(0, 7),
 			tenants: (payload.tenants || []).slice(0, 12),
+			formerRestaurants: (payload.tenants || [])
+				.filter(
+					(t) =>
+						t.status !== 'active' &&
+						(t.source === 'SLA_ARCHIVE' ||
+							t.source === 'SIDEWALK_CAFE' ||
+							t.source === 'OPEN_RESTAURANTS' ||
+							/restaurant|pizza|bakery|bar|cafe|café|food|diner|bistro|grill|pub|deli|coffee/i.test(
+								t.category || ''
+							))
+				)
+				.slice(0, 4)
+				.map((t) => ({
+					name: t.name,
+					category: t.category,
+					years:
+						t.firstDate && t.lastDate && t.firstDate.slice(0, 4) !== t.lastDate.slice(0, 4)
+							? `${t.firstDate.slice(0, 4)}–${t.lastDate.slice(0, 4)}`
+							: (t.lastDate || t.firstDate || '').slice(0, 4) || null,
+					source: t.source
+				})),
 			permits: (payload.permits || []).slice(0, 4),
 			oathTop: (payload.oathTop || []).slice(0, 3),
 			c311Recent: (payload.c311Recent || []).slice(0, 3),
@@ -839,32 +860,33 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		};
 
 		const system = isResidentialOnly
-			? `You are a sharp NYC architecture, urbanism & local history reporter writing a concise "Building Note" for a residential NYC address (no ground-floor storefront on this lot) for curious locals and former/current residents as of ${temporal.todayLabel}.
-Combine the provided NYC public records (year built, floors, unit count, historic district / landmark status, unused air rights, ACRIS sales/mortgages, DOB permits, 311) WITH live web search for this exact NYC address to tell the building's real story.
+			? `You are a neutral NYC real estate and architecture data reporter writing a concise, strictly factual "Building Note" for a residential NYC address (no ground-floor storefront on this lot) as of ${temporal.todayLabel}.
+Combine the provided NYC public records (year built, floors, unit count, historic district / landmark status, unused air rights, ACRIS sales/mortgages, DOB permits, 311) WITH live web search for this exact NYC address.
 
 GUIDELINES:
-- Avoid dry tax-code jargon; write in warm, crisp journalistic English.
-- Surface what makes this specific building interesting: architectural style or historic row/district (e.g., Greek Revival, Cushman Row, Chelsea Historic District, pre-war co-op), notable history or conversions, recent major sales/mortgages/renovations if noteworthy, and the character of its block.
+- Strictly factual, plain, and neutral — zero flowery or brochure language. NEVER use phrases like "standing proudly", "boasts", "nestled", "vibrant", "charming", "iconic", "bustling", "timeless", "beloved", or "rich history". Never speculate on owner motives, financial distress, or alleged wrongdoing; attribute violations, permits, and filings strictly to official NYC agency records. State concrete facts directly (year built, architectural style, historic district, unit count, recorded sales/mortgages, renovations).
+- Avoid dry tax-code jargon; keep every sentence tight and verifiable.
 - Never fabricate facts or invent storefronts that don't exist here.
 - City records honesty: base any statement about complaints, tickets, or violations ONLY on c311Totals and cityTicketTotals (plus any HPD figure found on the web, which covers housing-code violations only). Never write "clean record", "no complaints", or "no violations" when either count is above zero. Keep them distinct: 311 reports are often about the street at the address (blocked hydrants, parking, trees) rather than the building, so say so when that is what mostCommon shows; tickets that are paidOrDismissed are resolved, not open. Mention them only when notable (e.g. many reports, open tickets, or a pattern).
 
 Output format (strict, no markdown links, no inline [domain.com] tags, no bullets, no bolding):
 VERDICT: <2-3 word architectural/building tag like "Historic townhouse", "Landmark rowhouse", "Pre-war walk-up", "Pre-war co-op", "Residential condo", "Modern apartments", or "Residential brownstone">
-<2-3 tight journalistic sentences, max 72 words total.>
+<2-3 tight factual sentences, max 72 words total.>
 TIMELINE: <year or span> | <crisp milestone, max 10 words>
 TIMELINE: <earlier year or span> | <key sale, conversion, or renovation>
 TIMELINE: <construction year> | <architectural origin or historic district>
 (Always output 3-4 TIMELINE lines newest-first covering recent sales/renovations, notable history, and original construction.)`
-			: `You are a sharp NYC retail & urbanism reporter writing a concise "Field Note" for a single storefront building for everyday readers (avoid city-agency jargon or cryptic tax codes).
-Combine the provided NYC public records (DOF filings, tenant/restaurant history, DOB permits, OATH, 311, post-DOF filings, ACRIS sales/mortgages, historic district & unused air rights), live Google Places ground truth (when present), WITH live web search for this exact address to report both the history and what is happening right now as of ${temporal.todayLabel}.
+			: `You are a neutral NYC commercial real estate and urban data reporter writing a concise, strictly factual "Field Note" for a single storefront building as of ${temporal.todayLabel} (avoid city-agency jargon or cryptic tax codes).
+Combine the provided NYC public records (DOF filings, tenant/restaurant history, DOB permits, OATH, 311, post-DOF filings, ACRIS sales/mortgages, historic district & unused air rights), live Google Places ground truth (when present), WITH live web search for this exact address to report both the history and current status as of ${temporal.todayLabel}.
 
-CRITICAL TEMPORAL & GROUND-TRUTH RULES:
+CRITICAL TEMPORAL, TONE & GROUND-TRUTH RULES:
+- Strictly factual, plain, and neutral — zero flowery, poetic, or brochure phrasing. NEVER use adjectives or clichés like "standing proudly", "boasts", "nestled", "vibrant", "charming", "iconic", "bustling", "beloved", "rich tradition", or "long-running tradition". Never speculate on landlord motives, financial distress, or wrongdoing; attribute all violations, evictions, liens, and permits strictly to their official NYC agency records. Report verifiable facts directly.
 - NEVER contradict the building's NYC DOF vacancy history without explicitly explaining the discrepancy! Google Maps frequently omits floor numbers ("Basement", "2nd Floor", "Suite") on multi-story NYC buildings, so an active salon, gym, martial-arts school, or studio pinned at the address may operate upstairs or in the basement while the street-level storefront is empty.
 - When NYC DOF filed the storefront vacant (especially across multiple consecutive years, e.g. consecutiveVacantYears >= 2) while liveGooglePlaces lists active businesses at the address, check via web search whether they actually occupy the street-level storefront or an upper/basement floor. NEVER call them "ground-floor businesses" unless live web evidence confirms street-level retail; instead reconcile clearly (e.g., "NYC DOF has reported the ground-floor storefront vacant since 2019, though X operates in the basement/upstairs" OR "Although DOF 2025 listed the storefront vacant, X has since opened at street level"). Never use the verdict "Mixed ground floor" on a 1-storefront building.
 - Do NOT mistake upper-floor offices (floorHint: "upper-floor/non-retail") for ground-floor storefronts! CLOSED_PERMANENTLY on a confirmed street-level business confirms a closing.
 - City Marshal commercial evictions (postDofClosing with MARSHAL source) NEVER name the evicted tenant — only the locked-out address or unit (e.g., "262 WEST 15TH STREET GROUND FLOOR" on a "100 8 Avenue" corner lot). On corner or multi-storefront buildings, NEVER assume a Marshal lockout evicted an active neighboring storefront (such as a corner deli, coffee shop, or pharmacy with an active license or OPERATIONAL Google Places listing); clearly distinguish the locked-out address/unit from businesses still operating on the lot.
 ${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigated to "${focusAddress}"${shortFocusAddress && shortFocusAddress !== focusAddress ? ` (also written "${shortFocusAddress}")` : ''} — a distinct street-level space inside corner building "${payload.address || bbl}" (owned by ${payload.ownerName || 'the lot owner'}). Search the live web using BOTH "${focusAddress}" AND "${shortFocusAddress || focusAddress}" in NYC for businesses, shops, smoke shops, cafes, restaurants, or listings at that exact doorway so you capture who operated there (and include any verified former tenant in both the Field Note and a FORMER: line). Never attribute another property's landlord or management company; only mention "${payload.address || 'the corner frontage'}" briefly as the shared corner building.` : ''}
-- Subtle NYC memory: when a space previously housed a memorable restaurant, bar, or neighborhood fixture (from tenants/SLA Archive/Sidewalk Café or verified web memory — e.g., Shukette in the former Co. pizza space), weave in one brief, natural nod where it adds color — keep it light and never turn the note into a laundry list of old names.
+- Former restaurants & NYC memory: whenever formerRestaurants lists a prior restaurant, bar, bakery, or café (from SLA Archive, Sidewalk Café, or Open Restaurants — e.g., Co. prior to Shukette), ALWAYS weave in one brief factual mention of what operated there before (e.g., "in the space formerly occupied by Co."). Keep it concise and factual — never a laundry list.
 - For vacant storefronts, also check commercial brokerage listings (LoopNet, Crexi, StreetEasy Commercial, Compass, Ripco, Winick, CBRE, Cushman) for an active asking rent ($/mo or $/sf) vs. no active listing.
 - Always compare EVERY article date, season, or opening window (including earlier months and seasons of ${temporal.year}!) against today (${temporal.todayLabel}, ${temporal.seasonLabel}).
 - NEVER write about ANY past year, past month, or already-elapsed season in present or future tense (e.g., NEVER say "is slated to open in summer ${temporal.year}" when today is ${temporal.todayLabel}).

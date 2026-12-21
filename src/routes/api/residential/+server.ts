@@ -5,11 +5,21 @@ import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import {
+	computeLl97Exposure,
+	extractDobUnitRenovations,
 	isFullTaxExempt,
 	parseBedbugRow,
+	parseBoilerRows,
+	parseCannabisEnforcementRows,
+	parseCertificateOfOccupancy,
+	parseDobComplaintsRows,
+	parseElevatorRows,
 	parseEnergyRow,
 	parseEvictionRows,
 	parseFacadeRow,
+	parseHpdLitigationRows,
+	parseLpcArchitectureRow,
+	parseLpcPermitRows,
 	parseTaxAbatements,
 	parseTaxLienRow
 } from '$lib/buildingSignals';
@@ -25,12 +35,14 @@ import {
 } from '$lib/stackingPlan';
 import type { RequestHandler } from './$types';
 import type {
+	CoopIntelligence,
 	DofComparableValuation,
 	HpdViolationsSummary,
 	NearbyBuildingComp,
 	ResidentialOwnershipKind,
 	ResidentialProfile,
 	ResidentialUnit,
+	UnitRenovationInfo,
 	UnitSaleRecord
 } from '$lib/types';
 
@@ -453,6 +465,85 @@ async function fetchFreshResidential(
 			$group: 'residential_commercial_ind'
 		}).toString();
 
+	// NYC DOB NOW & Legacy Certificates of Occupancy
+	const dobCoNowUrl =
+		'https://data.cityofnewyork.us/resource/pkdm-hqz6.json?' +
+		new URLSearchParams({
+			$select: 'bin,job_type,submitted_date,c_of_o_status,c_of_o_filing_type,c_of_o_issuance_date,application_number,number_of_dwelling_units,c_of_o_number',
+			$where: `bbl='${rawBbl}'`,
+			$order: 'submitted_date DESC',
+			$limit: '5'
+		}).toString();
+
+	const dobCoLegacyUrl =
+		'https://data.cityofnewyork.us/resource/bs8b-p36w.json?' +
+		new URLSearchParams({
+			$select: 'bin_number,job_number,job_type,c_o_issue_date,application_status_raw,issue_type',
+			$where: `bbl='${rawBbl}'`,
+			$order: 'c_o_issue_date DESC',
+			$limit: '5'
+		}).toString();
+
+	// NYC DOB Registered Elevators (keyed by BBL, also returns BIN)
+	const elevatorsUrl =
+		'https://data.cityofnewyork.us/resource/e5aq-a4j2.json?' +
+		new URLSearchParams({
+			$select: 'device_number,device_type,device_status,status_date,bin',
+			$where: `bbl='${rawBbl}'`,
+			$limit: '80'
+		}).toString();
+
+	// NYC HPD Housing Litigation (Housing Court lawsuits against owners)
+	const hpdLitUrl =
+		'https://data.cityofnewyork.us/resource/59kj-x8nc.json?' +
+		new URLSearchParams({
+			$select: 'casetype,caseopendate,casestatus,casejudgement,respondent',
+			$where: `boroid='${boroCode}' AND block='${blockNum}' AND lot='${lotNum}'`,
+			$order: 'caseopendate DESC',
+			$limit: '25'
+		}).toString();
+
+	// NYC HPD Registration (provides BIN + registrationid for Managing Agent / Co-op Board Officer)
+	const hpdRegUrl =
+		'https://data.cityofnewyork.us/resource/tesw-yqqr.json?' +
+		new URLSearchParams({
+			$select: 'registrationid,bin,lastregistrationdate',
+			$where: `boroid='${boroCode}' AND block='${blockNum}' AND lot='${lotNum}'`,
+			$order: 'lastregistrationdate DESC',
+			$limit: '1'
+		}).toString();
+
+	// NYC Landmarks Preservation Commission (LPC) Permits (storefront & facade filings in historic districts)
+	const lpcPermitsUrl =
+		'https://data.cityofnewyork.us/resource/dpm2-m9mq.json?' +
+		new URLSearchParams({
+			$select: 'docket,received_date,issue_date,worktypes,regulation_type,applicant_co,applicant_name',
+			$where: `borough='${boroTitle}' AND block='${blockNum}' AND lot='${lotNum}'`,
+			$order: 'received_date DESC',
+			$limit: '10'
+		}).toString();
+
+	// NYC Landmarks Preservation Commission (LPC) Architectural Database (architect, style, material, build date)
+	const lpcArchUrl =
+		'https://data.cityofnewyork.us/resource/gpmc-yuvp.json?' +
+		new URLSearchParams({
+			$select: 'style_prim,style_sec,mat_prim,arch_build,own_devel,build_type,date_combo,date_low,hist_dist',
+			$where: `bbl='${rawBbl}'`,
+			$limit: '1'
+		}).toString();
+
+	// NYC Sheriff / OATH Cannabis & Padlock Enforcement (OATH truncates Staten Island to 'STATEN IS')
+	const boroUpper = boroTitle.toUpperCase();
+	const oathBoro = boroCode === '5' ? 'STATEN IS' : boroUpper;
+	const sheriffOathUrl =
+		'https://data.cityofnewyork.us/resource/jz4z-kudi.json?' +
+		new URLSearchParams({
+			$select: 'violation_date,issuing_agency,respondent_last_name,charge_1_code_description,violation_details,total_violation_amount,balance_due',
+			$where: `violation_location_borough='${oathBoro}' AND violation_location_block_no='${blockPad5}' AND violation_location_lot_no='${lotPad4}' AND (issuing_agency like '%SHERIFF%' OR upper(charge_1_code_description) like '%CANNABIS%' OR upper(charge_1_code_description) like '%MARIJUANA%')`,
+			$order: 'violation_date DESC',
+			$limit: '10'
+		}).toString();
+
 	// Overlap DOF Comparable Valuation (co-op/condo NOI) directly in Stage 1 to eliminate sequential latency
 	const dashedBbl = `${boroCode}-${blockPad5}-${lotPad4}`;
 	const hintCls = hintBldgClass.toUpperCase();
@@ -492,6 +583,14 @@ async function fetchFreshResidential(
 		taxLienRows,
 		facadeRows,
 		evictionRows,
+		dobCoNowRows,
+		dobCoLegacyRows,
+		elevatorRows,
+		hpdLitRows,
+		hpdRegRows,
+		lpcRows,
+		lpcArchRows,
+		sheriffOathRows,
 		stage1CompRows
 	] = await Promise.all([
 		fetchJsonSafe<Record<string, string>>(assessUrl, 6000, 1),
@@ -504,6 +603,14 @@ async function fetchFreshResidential(
 		fetchJsonSafe<Record<string, string>>(taxLienUrl, 3500, 0),
 		fetchJsonSafe<Record<string, string>>(facadeUrl, 3500, 0),
 		fetchJsonSafe<Record<string, string>>(evictionsUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(dobCoNowUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(dobCoLegacyUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(elevatorsUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(hpdLitUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(hpdRegUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(lpcPermitsUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(lpcArchUrl, 3500, 0),
+		fetchJsonSafe<Record<string, string>>(sheriffOathUrl, 3500, 0),
 		stage1CompPromise
 	]);
 
@@ -513,6 +620,23 @@ async function fetchFreshResidential(
 	const taxLien = parseTaxLienRow(taxLienRows[0]);
 	const facadeSafety = parseFacadeRow(facadeRows[0]);
 	const marshalEvictions = parseEvictionRows(evictionRows);
+	const certificateOfOccupancy = parseCertificateOfOccupancy(dobCoNowRows, dobCoLegacyRows);
+	const elevators = parseElevatorRows(elevatorRows);
+	const hpdLitigation = parseHpdLitigationRows(hpdLitRows);
+	const lpcPermits = parseLpcPermitRows(lpcRows);
+	const lpcArchitecture = parseLpcArchitectureRow(lpcArchRows[0]);
+	const cannabisEnforcement = parseCannabisEnforcementRows(sheriffOathRows);
+
+	// Resolve 7-digit NYC BIN from HPD Registration, Elevators, or Certificates of Occupancy
+	const resolvedBin = [
+		hpdRegRows[0]?.bin,
+		elevatorRows[0]?.bin,
+		dobCoNowRows[0]?.bin,
+		dobCoLegacyRows[0]?.bin_number
+	]
+		.map((v) => String(v || '').replace(/\D/g, ''))
+		.find((v) => v.length === 7) || null;
+	const hpdRegistrationId = (hpdRegRows[0]?.registrationid || '').trim() || null;
 
 	const bldgRow = assessRows[0] || {};
 	const assessYear = (bldgRow.year || '2027').trim();
@@ -563,7 +687,7 @@ async function fetchFreshResidential(
 		};
 	}
 
-	// Stage 2: Condo unit roster (STRICT match by condo_number) + fallback comparable if ownership differed from hint
+	// Stage 2: Condo unit roster + comparable + BIN-keyed Boilers/DOB Complaints + HPD Contacts + Co-op ACRIS & DOB Unit Renos
 	const stage2Tasks: Promise<Record<string, string>[]>[] = [];
 
 	const shouldFetchCondoUnits = ownershipKind === 'condo' && Boolean(condoNumber && condoNumber !== '0');
@@ -610,8 +734,354 @@ async function fetchFreshResidential(
 		stage2Tasks.push(Promise.resolve([]));
 	}
 
-	const [rawCondoUnitRows, compRows] = await Promise.all(stage2Tasks);
+	// DOB Boilers (by BIN)
+	stage2Tasks.push(
+		resolvedBin
+			? fetchJsonSafe<Record<string, string>>(
+					'https://data.cityofnewyork.us/resource/52dp-yji6.json?' +
+						new URLSearchParams({
+							$select: 'boiler_id,tracking_number,inspection_date,defects_exist,report_status',
+							$where: `bin_number='${resolvedBin}'`,
+							$order: 'inspection_date DESC',
+							$limit: '20'
+						}).toString(),
+					3500,
+					0
+				)
+			: Promise.resolve([])
+	);
+
+	// DOB Complaints (by BIN)
+	stage2Tasks.push(
+		resolvedBin
+			? fetchJsonSafe<Record<string, string>>(
+					'https://data.cityofnewyork.us/resource/eabe-havv.json?' +
+						new URLSearchParams({
+							$select: 'complaint_number,status,date_entered,complaint_category,disposition_code',
+							$where: `bin='${resolvedBin}'`,
+							$order: 'date_entered DESC',
+							$limit: '25'
+						}).toString(),
+					3500,
+					0
+				)
+			: Promise.resolve([])
+	);
+
+	// HPD Contacts (Managing Agent + Board / Head Officer)
+	stage2Tasks.push(
+		hpdRegistrationId
+			? fetchJsonSafe<Record<string, string>>(
+					'https://data.cityofnewyork.us/resource/feu5-w2e2.json?' +
+						new URLSearchParams({
+							$select:
+								'type,contactdescription,corporationname,firstname,lastname,businesshousenumber,businessstreetname,businesscity,businessstate,businesszip',
+							$where: `registrationid='${hpdRegistrationId}'`,
+							$limit: '15'
+						}).toString(),
+					3500,
+					0
+				)
+			: Promise.resolve([])
+	);
+
+	// Co-op Supercharger: ACRIS Real Property Legals (building mortgages/ground leases + unit transfers),
+	// ACRIS Personal Property Legals (UCC-1 co-op share loans by addr_unit), and DOB NOW apartment renovations
+	const lotPad5 = String(lotNum).padStart(5, '0');
+	if (ownershipKind === 'coop') {
+		stage2Tasks.push(
+			fetchJsonSafe<Record<string, string>>(
+				'https://data.cityofnewyork.us/resource/8h5j-fqxa.json?' +
+					new URLSearchParams({
+						$select: 'document_id,unit,property_type',
+						$where: `borough='${boroCode}' AND block='${blockNum}' AND lot='${lotNum}' AND document_id >= '2003' AND document_id < '3'`,
+						$order: 'document_id DESC',
+						$limit: '260'
+					}).toString(),
+				5500,
+				0
+			)
+		);
+		stage2Tasks.push(
+			fetchJsonSafe<Record<string, string>>(
+				'https://data.cityofnewyork.us/resource/uqqa-hym2.json?' +
+					new URLSearchParams({
+						$select: 'document_id,addr_unit,property_type',
+						$where: `borough='${boroCode}' AND block='${blockNum}' AND lot='${lotNum}' AND addr_unit IS NOT NULL`,
+						$order: 'document_id DESC',
+						$limit: '220'
+					}).toString(),
+				5500,
+				0
+			)
+		);
+		stage2Tasks.push(
+			fetchJsonSafe<Record<string, string>>(
+				'https://data.cityofnewyork.us/resource/rbx6-tga4.json?' +
+					new URLSearchParams({
+						$select: 'issued_date,work_type,job_description,estimated_job_costs',
+						$where: `upper(borough)='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in ('${lotNum}','${lotPad4}','${lotPad5}')`,
+						$order: 'issued_date DESC',
+						$limit: '45'
+					}).toString(),
+				4000,
+				0
+			)
+		);
+	} else {
+		stage2Tasks.push(Promise.resolve([]), Promise.resolve([]), Promise.resolve([]));
+	}
+
+	const [
+		rawCondoUnitRows,
+		compRows,
+		boilerRows,
+		dobComplaintRows,
+		hpdContactRows,
+		coopRpLegals,
+		coopPpLegals,
+		coopDobRows
+	] = await Promise.all(stage2Tasks);
 	const dofComparable = parseComparableRow(compRows[0]);
+	const boilers = parseBoilerRows(boilerRows);
+	const dobComplaints = parseDobComplaintsRows(dobComplaintRows);
+	const dobUnitRenovations: Record<string, UnitRenovationInfo> =
+		ownershipKind === 'coop' ? extractDobUnitRenovations(coopDobRows) : {};
+
+	// Extract HPD Managing Agent & Head Officer / Co-op Board Officer (for co-ops, condos, and rentals)
+	let managingAgent: string | null = null;
+	let managingAgentContact: string | null = null;
+	let managingAgentOffice: import('$lib/types').ManagingAgentOffice | null = null;
+	let boardOfficer: string | null = null;
+	for (const c of hpdContactRows) {
+		const t = (c.type || '').trim().toLowerCase();
+		const person = [c.firstname, c.lastname].filter(Boolean).join(' ').trim();
+		const corp = (c.corporationname || '').trim();
+		const display = cleanOwnerName(corp || person);
+		if (!display) continue;
+		if (!managingAgent && (t === 'agent' || t === 'managingagent' || t.includes('agent'))) {
+			managingAgent = display;
+			managingAgentContact = person ? cleanOwnerName(person) : null;
+			const houseNumber = (c.businesshousenumber || '').trim() || null;
+			const streetName = (c.businessstreetname || '').trim() || null;
+			const city = (c.businesscity || '').trim() || null;
+			const state = (c.businessstate || '').trim() || null;
+			const zip = (c.businesszip || '').trim().slice(0, 5) || null;
+			const parts = [
+				[houseNumber, streetName].filter(Boolean).join(' '),
+				[city, state, zip].filter(Boolean).join(' ')
+			].filter(Boolean);
+			if (houseNumber || streetName || zip) {
+				managingAgentOffice = {
+					houseNumber,
+					streetName,
+					city,
+					state,
+					zip,
+					display: parts.length > 0 ? cleanOwnerName(parts.join(', ')) : null
+				};
+			}
+		} else if (!boardOfficer && (t === 'headofficer' || t === 'officer' || t === 'individualowner')) {
+			boardOfficer = cleanOwnerName(person || corp);
+		}
+	}
+	const residentialManagingAgent: import('$lib/types').ResidentialManagingAgent | null = managingAgent
+		? {
+				name: managingAgent,
+				office: managingAgentOffice,
+				contactName: managingAgentContact,
+				boardOfficer
+			}
+		: null;
+
+	// Stage 3 (Co-ops only): Resolve ACRIS transfer prices/buyers, underlying mortgage/ground lease, and UCC-1 share loans
+	const coopAcrisUnitData = new Map<
+		string,
+		{
+			owner: string | null;
+			lender: string | null;
+			sales: UnitSaleRecord[];
+			hasUcc: boolean;
+		}
+	>();
+	let coopUnderlyingMortgage: CoopIntelligence['underlyingMortgage'] = null;
+	let coopHasGroundLease = false;
+
+	if (ownershipKind === 'coop' && (coopRpLegals.length > 0 || coopPpLegals.length > 0)) {
+		const rpDocToUnit = new Map<string, string>();
+		const rpBldgDocIds: string[] = [];
+		const rpUnitDocIds: string[] = [];
+		for (const r of coopRpLegals) {
+			const id = (r.document_id || '').trim();
+			if (!id) continue;
+			const u = normalizeUnitNumber(r.unit);
+			if (u) {
+				if (!rpDocToUnit.has(id)) {
+					rpDocToUnit.set(id, u);
+					if (rpUnitDocIds.length < 90) rpUnitDocIds.push(id);
+				}
+			} else if (rpBldgDocIds.length < 30 && !rpBldgDocIds.includes(id)) {
+				rpBldgDocIds.push(id);
+			}
+		}
+
+		const ppDocToUnit = new Map<string, string>();
+		const ppUnitDocIds: string[] = [];
+		for (const r of coopPpLegals) {
+			const id = (r.document_id || '').trim();
+			const u = normalizeUnitNumber(r.addr_unit);
+			if (!id || !u || ppDocToUnit.has(id)) continue;
+			ppDocToUnit.set(id, u);
+			if (ppUnitDocIds.length < 85) ppUnitDocIds.push(id);
+		}
+
+		const allRpIds = [...new Set([...rpBldgDocIds, ...rpUnitDocIds])].slice(0, 100);
+		const rpIn = allRpIds.map((id) => `'${id.replace(/'/g, '')}'`).join(',');
+		const ppIn = ppUnitDocIds.map((id) => `'${id.replace(/'/g, '')}'`).join(',');
+
+		const [rpMasters, rpParties, ppMasters, ppParties] = await Promise.all([
+			rpIn
+				? fetchJsonSafe<Record<string, string>>(
+						'https://data.cityofnewyork.us/resource/bnx9-e6tj.json?' +
+							new URLSearchParams({
+								$select: 'document_id,doc_type,document_date,recorded_datetime,document_amt',
+								$where: `document_id in (${rpIn}) AND doc_type in ('DEED','DEEDO','DEEDP','RPTT&RET','MTGE','CEMA','AGMT','MLEA','LEAS')`,
+								$limit: '120'
+							}).toString(),
+						5500,
+						0
+					)
+				: Promise.resolve([]),
+			rpIn
+				? fetchJsonSafe<Record<string, string>>(
+						'https://data.cityofnewyork.us/resource/636b-3b5g.json?' +
+							new URLSearchParams({
+								$select: 'document_id,party_type,name',
+								$where: `document_id in (${rpIn}) AND party_type='2'`,
+								$limit: '150'
+							}).toString(),
+						5000,
+						0
+					)
+				: Promise.resolve([]),
+			ppIn
+				? fetchJsonSafe<Record<string, string>>(
+						'https://data.cityofnewyork.us/resource/sv7x-dduq.json?' +
+							new URLSearchParams({
+								$select: 'document_id,doc_type,recorded_datetime',
+								$where: `document_id in (${ppIn}) AND doc_type in ('UCC1','UCC3')`,
+								$limit: '100'
+							}).toString(),
+						5000,
+						0
+					)
+				: Promise.resolve([]),
+			ppIn
+				? fetchJsonSafe<Record<string, string>>(
+						'https://data.cityofnewyork.us/resource/nbbg-wtuz.json?' +
+							new URLSearchParams({
+								$select: 'document_id,party_type,name',
+								$where: `document_id in (${ppIn}) AND party_type in ('1','2')`,
+								$limit: '180'
+							}).toString(),
+						5000,
+						0
+					)
+				: Promise.resolve([])
+		]);
+
+		const rpPartyByDoc = new Map<string, string>();
+		for (const p of rpParties) {
+			const id = (p.document_id || '').trim();
+			const nm = cleanOwnerName(p.name);
+			if (id && nm && !rpPartyByDoc.has(id)) rpPartyByDoc.set(id, nm);
+		}
+
+		// Process RP masters: building-level underlying mortgage + ground lease, and unit-level transfers
+		rpMasters.sort((a, b) =>
+			String(b.recorded_datetime || b.document_date || '').localeCompare(
+				String(a.recorded_datetime || a.document_date || '')
+			)
+		);
+		for (const m of rpMasters) {
+			const id = (m.document_id || '').trim();
+			const dt = String(m.document_date || m.recorded_datetime || '').slice(0, 10);
+			const amt = Math.round(parseFloat(String(m.document_amt || '0')) || 0);
+			const docType = (m.doc_type || '').trim().toUpperCase();
+			const u = rpDocToUnit.get(id);
+
+			if (!u) {
+				// Building-level record!
+				if (docType === 'MLEA' || docType === 'LEAS') {
+					// Large recorded lease on a co-op building lot can indicate ground lease (or master retail lease)
+					if (amt >= 500_000 || docType === 'LEAS') coopHasGroundLease = true;
+				}
+				if (
+					!coopUnderlyingMortgage &&
+					(docType === 'MTGE' || docType === 'CEMA' || docType === 'AGMT') &&
+					amt >= 250_000
+				) {
+					coopUnderlyingMortgage = {
+						amount: amt,
+						date: dt,
+						label: docType === 'CEMA' ? 'Refinanced underlying mortgage' : 'Underlying mortgage',
+						lender: rpPartyByDoc.get(id) || null
+					};
+				}
+				continue;
+			}
+
+			// Unit-level co-op transfer (DEED / RPTT&RET)
+			if (docType === 'DEED' || docType === 'DEEDO' || docType === 'DEEDP' || docType === 'RPTT&RET') {
+				const buyer = rpPartyByDoc.get(id) || null;
+				let entry = coopAcrisUnitData.get(u);
+				if (!entry) {
+					entry = { owner: null, lender: null, sales: [], hasUcc: false };
+					coopAcrisUnitData.set(u, entry);
+				}
+				if (!entry.owner && buyer) entry.owner = buyer;
+				if (amt >= 50_000 && dt) {
+					entry.sales.push({
+						date: dt,
+						price: amt,
+						unit: u,
+						lot: String(lotNum),
+						sqft: null,
+						pricePerSqft: null,
+						bldgClass,
+						source: 'ACRIS_TRANSFER',
+						buyer
+					});
+				}
+			}
+		}
+
+		// Process Personal Property UCC-1 / UCC-3 co-op share loans
+		const ppValidDocs = new Set(ppMasters.map((m) => (m.document_id || '').trim()).filter(Boolean));
+		const ppDebtorByDoc = new Map<string, string>();
+		const ppLenderByDoc = new Map<string, string>();
+		for (const p of ppParties) {
+			const id = (p.document_id || '').trim();
+			if (!id || (ppValidDocs.size > 0 && !ppValidDocs.has(id))) continue;
+			const nm = cleanOwnerName(p.name);
+			if (!nm) continue;
+			if (p.party_type === '1' && !ppDebtorByDoc.has(id)) ppDebtorByDoc.set(id, nm);
+			if (p.party_type === '2' && !ppLenderByDoc.has(id)) ppLenderByDoc.set(id, nm);
+		}
+		for (const id of ppUnitDocIds) {
+			if (ppValidDocs.size > 0 && !ppValidDocs.has(id)) continue;
+			const u = ppDocToUnit.get(id);
+			if (!u) continue;
+			let entry = coopAcrisUnitData.get(u);
+			if (!entry) {
+				entry = { owner: null, lender: null, sales: [], hasUcc: false };
+				coopAcrisUnitData.set(u, entry);
+			}
+			entry.hasUcc = true;
+			if (!entry.owner && ppDebtorByDoc.has(id)) entry.owner = ppDebtorByDoc.get(id) || null;
+			if (!entry.lender && ppLenderByDoc.has(id)) entry.lender = ppLenderByDoc.get(id) || null;
+		}
+	}
 
 	// Deduplicate condo rows by parid (keep richest market value row if multiple assessment periods)
 	const condoByParid = new Map<string, Record<string, string>>();
@@ -737,8 +1207,13 @@ async function fetchFreshResidential(
 				sales: enrichedSales
 			});
 		}
-	} else if (ownershipKind === 'coop' && sales.some((s) => Boolean(s.unit))) {
-		// Reconstruct Co-op Stacking Plan from all recorded historical apartment sales!
+	} else if (
+		ownershipKind === 'coop' &&
+		(sales.some((s) => Boolean(s.unit)) ||
+			coopAcrisUnitData.size > 0 ||
+			Object.keys(dobUnitRenovations).length > 0)
+	) {
+		// Reconstruct rich Co-op Stacking Plan from DOF Sales + ACRIS 2003–present Transfers + UCC-1 Share Loans + DOB Unit Renos!
 		isReconstructedFromSales = true;
 		const byUnit = new Map<string, UnitSaleRecord[]>();
 		for (const s of sales) {
@@ -747,13 +1222,42 @@ async function fetchFreshResidential(
 			list.push(s);
 			byUnit.set(s.unit, list);
 		}
+		// Merge ACRIS transfer sales (deduplicated against DOF sales within +/- 30 days & same price)
+		for (const [unitNumber, ac] of coopAcrisUnitData.entries()) {
+			const list = byUnit.get(unitNumber) || [];
+			for (const asale of ac.sales) {
+				const dup = list.some(
+					(ds) =>
+						Math.abs(ds.price - asale.price) <= 5000 &&
+						ds.date.slice(0, 7) === asale.date.slice(0, 7)
+				);
+				if (!dup) list.push(asale);
+			}
+			byUnit.set(unitNumber, list);
+		}
+		// Include apartments discovered purely via DOB apartment-level renovation permits
+		for (const u of Object.keys(dobUnitRenovations)) {
+			if (!byUnit.has(u)) byUnit.set(u, []);
+		}
 
 		for (const [unitNumber, unitSales] of byUnit.entries()) {
 			unitSales.sort((a, b) => b.date.localeCompare(a.date));
-			const latest = unitSales[0];
+			const latest = unitSales[0] || null;
+			const ac = coopAcrisUnitData.get(unitNumber);
+			const reno = dobUnitRenovations[unitNumber] || null;
 			const sqft = unitSales.find((s) => s.sqft)?.sqft || null;
 			const category = classifyUnitCategory(bldgClass, unitNumber, null);
 			const parsed = parseFloorAndLine(unitNumber, category, stories);
+			const owner = ac?.owner || latest?.buyer || null;
+			const unitSource: ResidentialUnit['unitSource'] =
+				latest?.source === 'DOF_ROLLING' || latest?.source === 'DOF_ANNUAL'
+					? 'sales'
+					: latest?.source === 'ACRIS_TRANSFER'
+						? 'acris_transfer'
+						: ac?.hasUcc
+							? 'acris_ucc'
+							: 'dob_permit';
+
 			units.push({
 				id: `${rawBbl}:${unitNumber}`,
 				unitNumber,
@@ -766,15 +1270,18 @@ async function fetchFreshResidential(
 				bldgClass,
 				sqft,
 				commonInterestPct: null,
-				owner: null,
-				isEntityOwner: false,
+				owner,
+				isEntityOwner: isEntityOwnerName(owner),
+				lender: ac?.lender || null,
+				lastReno: reno,
+				unitSource,
 				marketValue: null,
 				taxableValue: null,
 				estAnnualTax: null,
 				estMonthlyTax: null,
-				lastSalePrice: latest.price,
-				lastSaleDate: latest.date,
-				lastSalePsf: latest.pricePerSqft || (sqft ? Math.round(latest.price / sqft) : null),
+				lastSalePrice: latest?.price || null,
+				lastSaleDate: latest?.date || null,
+				lastSalePsf: latest ? latest.pricePerSqft || (sqft ? Math.round(latest.price / sqft) : null) : null,
 				sales: unitSales
 			});
 		}
@@ -824,9 +1331,9 @@ async function fetchFreshResidential(
 				? Math.round(estBuildingAnnualTax / 12 / (coopApts || hintUnitsRes))
 				: null;
 
-	// Compute Sponsor / Top Owner Concentration for Condos
+	// Compute Sponsor / Top Owner Concentration for Condos AND Co-ops (when ACRIS shareholder names recovered)
 	let sponsorConcentration: ResidentialProfile['sponsorConcentration'] = null;
-	if (ownershipKind === 'condo' && resUnits.length >= 4) {
+	if ((ownershipKind === 'condo' || ownershipKind === 'coop') && resUnits.length >= 4) {
 		const ownerCounts = new Map<string, { display: string; count: number; uaf: number }>();
 		for (const u of resUnits) {
 			if (!u.owner) continue;
@@ -838,8 +1345,9 @@ async function fetchFreshResidential(
 			ownerCounts.set(key, cur);
 		}
 		const top = [...ownerCounts.values()].sort((a, b) => b.count - a.count || b.uaf - a.uaf)[0];
-		if (top && top.count >= 2) {
-			const pct = Math.round((top.count / resUnits.length) * 100);
+		if (top && top.count >= (ownershipKind === 'coop' ? 3 : 2)) {
+			const denom = ownershipKind === 'coop' ? Math.max(coopApts, resUnits.length) : resUnits.length;
+			const pct = Math.round((top.count / denom) * 100);
 			if (pct >= 10 || top.count >= 3) {
 				sponsorConcentration = {
 					topOwner: top.display,
@@ -894,6 +1402,34 @@ async function fetchFreshResidential(
 			? []
 			: buildBlockComps(rollingRows, annualRows, allowedSalesLots, ownershipKind);
 
+	const coopAbatement = taxAbatements.find((a) => a.code === '6800');
+	const coopUnitsDenom = coopApts || residentialUnitCount || hintUnitsRes;
+	const coopIntel: CoopIntelligence | null =
+		ownershipKind === 'coop'
+			? {
+					managingAgent,
+					boardOfficer,
+					underlyingMortgage: coopUnderlyingMortgage,
+					estDebtPerUnit:
+						coopUnderlyingMortgage && coopUnitsDenom > 0
+							? Math.round(coopUnderlyingMortgage.amount / coopUnitsDenom)
+							: null,
+					hasGroundLease: coopHasGroundLease,
+					acrisTransferUnitCount: [...coopAcrisUnitData.values()].filter((v) => v.sales.length > 0).length,
+					uccLoanUnitCount: [...coopAcrisUnitData.values()].filter((v) => v.hasUcc).length,
+					dobRenoUnitCount: Object.keys(dobUnitRenovations).length,
+					hasCoopTaxAbatement: Boolean(coopAbatement),
+					abatementAmount: coopAbatement?.exemptAmount ?? null
+				}
+			: null;
+
+	const ll97Exposure = computeLl97Exposure({
+		ghgTons: energyGrade?.ghgTons,
+		grossSqft,
+		bldgClass,
+		residentialUnits: residentialUnitCount
+	});
+
 	return {
 		bbl: rawBbl,
 		ownershipKind,
@@ -937,7 +1473,18 @@ async function fetchFreshResidential(
 		taxAbatements,
 		taxLien,
 		facadeSafety,
-		marshalEvictions
+		marshalEvictions,
+		coopIntel,
+		certificateOfOccupancy,
+		elevators,
+		boilers,
+		hpdLitigation,
+		dobComplaints,
+		lpcPermits,
+		cannabisEnforcement,
+		ll97Exposure,
+		lpcArchitecture,
+		managingAgent: residentialManagingAgent
 	};
 }
 
@@ -951,7 +1498,7 @@ export const GET: RequestHandler = async ({ url }) => {
 	const hintUnitsRes = parseInt(url.searchParams.get('unitsRes') || '0', 10) || 0;
 	const hintStories = parseInt(url.searchParams.get('stories') || '0', 10) || null;
 
-	const cacheKey = `v14:${rawBbl}:${hintBldgClass || 'x'}`;
+	const cacheKey = `v18:${rawBbl}:${hintBldgClass || 'x'}`;
 	const cached = residentialCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {

@@ -6,6 +6,27 @@
  */
 
 export type EnergyLetterGrade = 'A' | 'B' | 'C' | 'D';
+export type RestaurantHealthGrade = 'A' | 'B' | 'C' | 'Pending';
+
+export function normalizeDohmhGrade(raw: string | null | undefined): RestaurantHealthGrade | null {
+	const g = (raw || '').trim().toUpperCase();
+	if (g === 'A' || g === 'B' || g === 'C') return g;
+	if (g === 'P' || g === 'Z') return 'Pending';
+	return null;
+}
+
+import type {
+	BuildingBoilersSummary,
+	BuildingCannabisEnforcement,
+	BuildingCertificateOfOccupancy,
+	BuildingDobComplaintsSummary,
+	BuildingElevatorsSummary,
+	BuildingHpdLitigationSummary,
+	BuildingLl97Exposure,
+	BuildingLpcArchitecture,
+	BuildingLpcPermit,
+	UnitRenovationInfo
+} from './types';
 
 export interface BuildingEnergyGrade {
 	reportYear: string | null;
@@ -27,6 +48,21 @@ export interface ActiveSidewalkShed {
 	expiredDate: string;
 	daysUp: number;
 	monthsUp: number;
+	renewals?: number;
+	jobFilingNumber?: string | null;
+}
+
+export function formatShedAge(daysUp: number): string {
+	if (!Number.isFinite(daysUp) || daysUp <= 0) return 'Active';
+	if (daysUp >= 365) {
+		const yrs = Math.floor(daysUp / 365.25);
+		const remMos = Math.floor((daysUp - yrs * 365.25) / 30.4);
+		if (yrs >= 2 && remMos === 0) return `${yrs} yrs`;
+		if (remMos > 0) return `${yrs} ${yrs === 1 ? 'yr' : 'yrs'}, ${remMos} mo`;
+		return `${yrs} ${yrs === 1 ? 'yr' : 'yrs'}`;
+	}
+	const mos = Math.max(1, Math.round(daysUp / 30.4));
+	return `${mos} ${mos === 1 ? 'mo' : 'mos'}`;
 }
 
 export interface BuildingTaxAbatement {
@@ -141,7 +177,10 @@ export function detectActiveSidewalkShed(
 ): ActiveSidewalkShed | null {
 	let earliestIssued = '';
 	let latestExpired = '';
+	const activeJobNumbers = new Set<string>();
+	let primaryJobNumber: string | null = null;
 
+	// Pass 1: find active sidewalk shed filings and their latest expiration date
 	for (const row of dobNowRows) {
 		const workType = (row.work_type || '').toLowerCase();
 		if (!workType.includes('sidewalk shed')) continue;
@@ -155,8 +194,27 @@ export function detectActiveSidewalkShed(
 		const iss = toIsoDate(row.issued_date);
 		if (!exp || exp < todayIso) continue;
 
-		if (!latestExpired || exp > latestExpired) latestExpired = exp;
+		const jobNum = (row.job_filing_number || '').trim();
+		if (jobNum) activeJobNumbers.add(jobNum);
+		if (!latestExpired || exp > latestExpired) {
+			latestExpired = exp;
+			if (jobNum) primaryJobNumber = jobNum;
+		}
 		if (iss && (!earliestIssued || iss < earliestIssued)) earliestIssued = iss;
+	}
+
+	// Pass 2: trace back across historical renewals of those active job filings to find true erection date
+	let renewals = 0;
+	if (activeJobNumbers.size > 0) {
+		for (const row of dobNowRows) {
+			const workType = (row.work_type || '').toLowerCase();
+			if (!workType.includes('sidewalk shed')) continue;
+			const jobNum = (row.job_filing_number || '').trim();
+			if (!jobNum || !activeJobNumbers.has(jobNum)) continue;
+			renewals++;
+			const iss = toIsoDate(row.issued_date);
+			if (iss && (!earliestIssued || iss < earliestIssued)) earliestIssued = iss;
+		}
 	}
 
 	for (const row of dobLegacyRows) {
@@ -191,7 +249,9 @@ export function detectActiveSidewalkShed(
 		issuedDate: refStart,
 		expiredDate: latestExpired,
 		daysUp,
-		monthsUp
+		monthsUp,
+		...(renewals > 1 ? { renewals } : {}),
+		...(primaryJobNumber ? { jobFilingNumber: primaryJobNumber } : {})
 	};
 }
 
@@ -386,6 +446,402 @@ export interface NotableSignalInput {
 	safetyCorridorName?: string | null;
 	priorityCorner?: string | null;
 	minSaleYear?: number;
+	landLeaseCoop?: boolean;
+	hpdLitigation?: BuildingHpdLitigationSummary | null;
+	dobComplaints?: BuildingDobComplaintsSummary | null;
+	elevators?: BuildingElevatorsSummary | null;
+	boilers?: BuildingBoilersSummary | null;
+	lpcPermits?: BuildingLpcPermit[] | null;
+	cannabisEnforcement?: BuildingCannabisEnforcement | null;
+	ll97Exposure?: BuildingLl97Exposure | null;
+	floodRiskTier?: 'high' | 'moderate' | null;
+}
+
+const LL97_FINE_PER_TON = 268;
+
+/**
+ * Estimates NYC Local Law 97 carbon penalty exposure for buildings >= 25,000 sq ft
+ * using official LL97 occupancy group emission caps (tCO2e / sq ft / yr) and LL84 GHG filings.
+ */
+export function computeLl97Exposure(opts: {
+	ghgTons: number | null | undefined;
+	grossSqft: number | null | undefined;
+	bldgClass: string | null | undefined;
+	residentialUnits?: number | null;
+}): BuildingLl97Exposure | null {
+	const ghg = opts.ghgTons ?? 0;
+	const sqft = opts.grossSqft ?? 0;
+	if (!Number.isFinite(ghg) || ghg <= 0 || !Number.isFinite(sqft) || sqft < 25000) return null;
+
+	const cls = (opts.bldgClass || '').trim().toUpperCase();
+	let occupancyGroup: BuildingLl97Exposure['occupancyGroup'] = 'Commercial / Office';
+	let cap2024 = 0.00846;
+	let cap2030 = 0.00453;
+
+	if (cls.startsWith('H')) {
+		occupancyGroup = 'Hotel';
+		cap2024 = 0.00987;
+		cap2030 = 0.00526;
+	} else if (
+		cls.startsWith('R') ||
+		cls.startsWith('D') ||
+		cls.startsWith('C') ||
+		cls.startsWith('S')
+	) {
+		occupancyGroup = 'Residential (R-2)';
+		cap2024 = 0.00675;
+		cap2030 = 0.00407;
+	}
+
+	const limit2024Tons = Math.round(sqft * cap2024);
+	const limit2030Tons = Math.round(sqft * cap2030);
+	const excess2024 = Math.max(0, ghg - limit2024Tons);
+	const excess2030 = Math.max(0, ghg - limit2030Tons);
+	const estFine2024 = Math.round(excess2024 * LL97_FINE_PER_TON);
+	const estFine2030 = Math.round(excess2030 * LL97_FINE_PER_TON);
+	const resUnits = opts.residentialUnits && opts.residentialUnits > 0 ? opts.residentialUnits : null;
+
+	return {
+		ghgTons: Math.round(ghg),
+		grossSqft: Math.round(sqft),
+		occupancyGroup,
+		limit2024Tons,
+		limit2030Tons,
+		estFine2024,
+		estFine2030,
+		estFinePerUnit2030: resUnits && estFine2030 > 0 ? Math.round(estFine2030 / resUnits) : null,
+		compliant2024: estFine2024 === 0,
+		compliant2030: estFine2030 === 0
+	};
+}
+
+function cleanLpcField(v: string | undefined): string | null {
+	const s = (v || '').trim();
+	if (!s || s === '0' || /^not\s+determined$/i.test(s) || /^n\/?a$/i.test(s) || /^none$/i.test(s)) {
+		return null;
+	}
+	return s;
+}
+
+export function parseLpcArchitectureRow(
+	row: Record<string, string | undefined> | undefined
+): BuildingLpcArchitecture | null {
+	if (!row) return null;
+	const style = cleanLpcField(row.style_prim);
+	const secondaryStyle = cleanLpcField(row.style_sec);
+	const material = cleanLpcField(row.mat_prim);
+	const architect = cleanLpcField(row.arch_build);
+	const originalOwner = cleanLpcField(row.own_devel);
+	const buildType = cleanLpcField(row.build_type);
+	const dateBuilt = cleanLpcField(row.date_combo) || cleanLpcField(row.date_low);
+	const historicDistrict = cleanLpcField(row.hist_dist);
+	if (!style && !material && !architect && !buildType && !historicDistrict) return null;
+	return {
+		style,
+		secondaryStyle,
+		material,
+		architect,
+		originalOwner,
+		buildType,
+		dateBuilt,
+		historicDistrict
+	};
+}
+
+const DOB_COMPLAINT_CATEGORIES: Record<string, string> = {
+	'05': 'Work Without a Permit',
+	'06': 'Construction Safety / Debris',
+	'10': 'Debris / Building Condition',
+	'12': 'Illegal Commercial Use in Residential',
+	'14': 'Excavation / Underpinning',
+	'16': 'Illegal Conversion / Rooming',
+	'18': 'Work Contrary to Approved Plans',
+	'31': 'Unlicensed Plumbing / Electrical',
+	'45': 'Illegal Conversion',
+	'49': 'Storefront / Sign Without Permit',
+	'53': 'Vent / Exhaust / Odor',
+	'55': 'Boiler / Heating Defect',
+	'58': 'Sidewalk Shed / Scaffold Hazard',
+	'59': 'Electrical Hazard',
+	'62': 'Elevator Defect / Out of Service',
+	'63': 'Elevator / Escalator Accident',
+	'65': 'Gas Hook-Up / Piping',
+	'73': 'Failure to Maintain Building',
+	'79': 'Facade / Falling Masonry',
+	'83': 'Stop Work Order Violation',
+	'94': 'Plumbing Work Without Permit'
+};
+
+export function parseCertificateOfOccupancy(
+	dobNowRows: Array<Record<string, string | undefined>>,
+	legacyRows: Array<Record<string, string | undefined>>
+): BuildingCertificateOfOccupancy | null {
+	let bestNow: BuildingCertificateOfOccupancy | null = null;
+	for (const r of dobNowRows) {
+		const dt = toIsoDate(r.c_of_o_issuance_date || r.submitted_date);
+		const num = (r.c_of_o_number || r.application_number || '').trim() || null;
+		const status = (r.c_of_o_status || r.c_of_o_filing_type || '').trim() || null;
+		const jobType = (r.job_type || '').trim() || null;
+		const duRaw = parseInt(String(r.number_of_dwelling_units || ''), 10);
+		const dwellingUnits = Number.isFinite(duRaw) && duRaw > 0 ? duRaw : null;
+		if (!dt && !num && !status) continue;
+		if (!bestNow || (dt && (!bestNow.issuedDate || dt > bestNow.issuedDate))) {
+			bestNow = {
+				number: num,
+				issuedDate: dt || null,
+				status,
+				jobType,
+				dwellingUnits,
+				source: 'dob_now'
+			};
+		}
+	}
+	if (bestNow) return bestNow;
+
+	let bestLegacy: BuildingCertificateOfOccupancy | null = null;
+	for (const r of legacyRows) {
+		const dt = toIsoDate(r.c_o_issue_date);
+		const num = (r.job_number || '').trim() || null;
+		const status = (r.issue_type || r.application_status_raw || '').trim() || null;
+		const jobType = (r.job_type || '').trim() || null;
+		if (!dt && !num) continue;
+		if (!bestLegacy || (dt && (!bestLegacy.issuedDate || dt > bestLegacy.issuedDate))) {
+			bestLegacy = {
+				number: num,
+				issuedDate: dt || null,
+				status: status ? `${status} CO` : 'Issued',
+				jobType,
+				dwellingUnits: null,
+				source: 'legacy'
+			};
+		}
+	}
+	return bestLegacy;
+}
+
+export function parseElevatorRows(
+	rows: Array<Record<string, string | undefined>>
+): BuildingElevatorsSummary | null {
+	const seen = new Map<string, { type: string; status: string; date: string }>();
+	for (const r of rows) {
+		const id = (r.device_number || '').trim();
+		if (!id) continue;
+		const dt = toIsoDate(r.status_date);
+		const prev = seen.get(id);
+		if (!prev || (dt && dt > prev.date)) {
+			seen.set(id, {
+				type: (r.device_type || '').trim().toLowerCase(),
+				status: (r.device_status || '').trim().toLowerCase(),
+				date: dt
+			});
+		}
+	}
+	if (seen.size === 0) return null;
+	let active = 0;
+	let outOfService = 0;
+	let passenger = 0;
+	let freight = 0;
+	let latestStatusDate = '';
+	for (const d of seen.values()) {
+		if (d.status.includes('dismantled') || d.status.includes('removed')) continue;
+		if (d.status.includes('active')) active++;
+		else if (d.status.includes('out') || d.status.includes('cease') || d.status.includes('suspend')) outOfService++;
+		else active++;
+		if (d.type.includes('freight') || d.type.includes('dumbwaiter') || d.type.includes('sidewalk')) freight++;
+		else passenger++;
+		if (d.date && d.date > latestStatusDate) latestStatusDate = d.date;
+	}
+	const total = active + outOfService;
+	if (total === 0) return null;
+	return {
+		total,
+		active,
+		outOfService,
+		passenger,
+		freight,
+		latestStatusDate: latestStatusDate || null
+	};
+}
+
+export function parseBoilerRows(
+	rows: Array<Record<string, string | undefined>>
+): BuildingBoilersSummary | null {
+	const byBoiler = new Map<string, { date: string; defect: boolean }>();
+	for (const r of rows) {
+		const id = (r.boiler_id || r.tracking_number || '').trim();
+		if (!id) continue;
+		const dt = toIsoDate(r.inspection_date);
+		const defect = /^(yes|y|true|1)$/i.test((r.defects_exist || '').trim());
+		const prev = byBoiler.get(id);
+		if (!prev || (dt && dt > prev.date)) {
+			byBoiler.set(id, { date: dt, defect });
+		}
+	}
+	if (byBoiler.size === 0) return null;
+	let defects = 0;
+	let latestInspection = '';
+	for (const b of byBoiler.values()) {
+		if (b.defect) defects++;
+		if (b.date && b.date > latestInspection) latestInspection = b.date;
+	}
+	return {
+		total: byBoiler.size,
+		defects,
+		latestInspection: latestInspection || null
+	};
+}
+
+export function parseHpdLitigationRows(
+	rows: Array<Record<string, string | undefined>>
+): BuildingHpdLitigationSummary | null {
+	if (!rows.length) return null;
+	let open = 0;
+	let judgements = 0;
+	const recentCases: BuildingHpdLitigationSummary['recentCases'] = [];
+	for (const r of rows) {
+		const status = (r.casestatus || '').trim();
+		const isOpen = status !== '' && !/closed|dismiss|discontinued|settled/i.test(status);
+		const judgement = /^(yes|y|true|1)$/i.test((r.casejudgement || '').trim());
+		if (isOpen) open++;
+		if (judgement) judgements++;
+		recentCases.push({
+			date: toIsoDate(r.caseopendate),
+			type: (r.casetype || 'Housing Court').trim(),
+			status: status || 'Recorded',
+			judgement,
+			respondent: (r.respondent || '').trim().slice(0, 80)
+		});
+	}
+	recentCases.sort((a, b) => b.date.localeCompare(a.date));
+	return {
+		total: rows.length,
+		open,
+		judgements,
+		recentCases: recentCases.slice(0, 6)
+	};
+}
+
+export function parseDobComplaintsRows(
+	rows: Array<Record<string, string | undefined>>
+): BuildingDobComplaintsSummary | null {
+	if (!rows.length) return null;
+	let active = 0;
+	let stopWorkOrders = 0;
+	const recent: BuildingDobComplaintsSummary['recent'] = [];
+	for (const r of rows) {
+		const status = (r.status || '').trim().toUpperCase();
+		const catCode = (r.complaint_category || '').trim().padStart(2, '0');
+		const disp = (r.disposition_code || '').trim().toUpperCase();
+		const isActive = status === 'ACTIVE' || status === 'OPEN';
+		const isStopWork =
+			catCode === '83' || disp === 'A8' || disp === 'B8' || disp === 'C8' || disp.includes('SWO');
+		if (isActive) active++;
+		if (isStopWork && isActive) stopWorkOrders++;
+		recent.push({
+			date: toIsoDate(r.date_entered),
+			category: DOB_COMPLAINT_CATEGORIES[catCode] || (catCode ? `DOB Category ${catCode}` : 'DOB Complaint'),
+			status: status || 'RECORDED',
+			disposition: disp || '—',
+			isStopWork
+		});
+	}
+	recent.sort((a, b) => b.date.localeCompare(a.date));
+	return {
+		total: rows.length,
+		active,
+		stopWorkOrders,
+		recent: recent.slice(0, 6)
+	};
+}
+
+export function parseLpcPermitRows(
+	rows: Array<Record<string, string | undefined>>
+): BuildingLpcPermit[] {
+	const out: BuildingLpcPermit[] = [];
+	const seen = new Set<string>();
+	for (const r of rows) {
+		const docket = (r.docket || '').trim();
+		if (!docket || seen.has(docket)) continue;
+		seen.add(docket);
+		const date = toIsoDate(r.received_date || r.issue_date);
+		const issueDate = toIsoDate(r.issue_date) || null;
+		const workTypes = (r.worktypes || 'Historic Alteration').trim();
+		const permitType = (r.regulation_type || 'LPC Permit').trim();
+		const applicant = (r.applicant_co || r.applicant_name || '').trim() || null;
+		out.push({ docket, date, issueDate, workTypes, permitType, applicant });
+	}
+	out.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+	return out.slice(0, 8);
+}
+
+const CANNABIS_CHARGE_RE =
+	/\b(cannabis|marijuana|unlicensed\s+cannabis|sealing\s+order|padlock|ocm|unlawful\s+sale\s+of\s+cannabis|flavored\s+vapor)\b/i;
+
+export function parseCannabisEnforcementRows(
+	oathRows: Array<Record<string, string | undefined>>
+): BuildingCannabisEnforcement | null {
+	let count = 0;
+	let latestDate = '';
+	let agency: string | null = null;
+	let respondent: string | null = null;
+	let totalPenalty = 0;
+
+	for (const r of oathRows) {
+		const ag = (r.issuing_agency || '').trim();
+		const charge = `${r.charge_1_code_description || ''} ${r.violation_details || ''}`;
+		const isSheriff = /sheriff/i.test(ag);
+		const isCannabis = CANNABIS_CHARGE_RE.test(charge) || /ocm|cannabis/i.test(ag);
+		if (!isSheriff && !isCannabis) continue;
+		count++;
+		const dt = toIsoDate(r.violation_date);
+		if (dt && dt > latestDate) {
+			latestDate = dt;
+			agency = ag || 'NYC Sheriff';
+			respondent = (r.respondent_last_name || '').trim() || respondent;
+		}
+		const pen = parseFloat(String(r.total_violation_amount || r.balance_due || '0').replace(/,/g, ''));
+		if (Number.isFinite(pen) && pen > 0) totalPenalty += pen;
+	}
+
+	if (count === 0) return null;
+	return {
+		count,
+		latestDate: latestDate || null,
+		agency: agency || 'NYC Sheriff',
+		respondent,
+		totalPenalty: Math.round(totalPenalty)
+	};
+}
+
+const DOB_APT_RE =
+	/\b(?:APT\.?|APARTMENT|UNIT|PH)\s*#?\s*([A-Z0-9]{1,5}(?:[/-][A-Z0-9]{1,4})?)\b/i;
+
+/**
+ * Extracts apartment-level renovation records from DOB NOW / Legacy permit descriptions
+ * so co-op stacking plans can surface units that haven't traded recently + show reno history.
+ */
+export function extractDobUnitRenovations(
+	dobNowRows: Array<Record<string, string | undefined>>
+): Record<string, UnitRenovationInfo> {
+	const map: Record<string, UnitRenovationInfo> = {};
+	for (const r of dobNowRows) {
+		const desc = (r.job_description || '').trim();
+		if (!desc) continue;
+		const m = desc.match(DOB_APT_RE);
+		if (!m) continue;
+		const unit = m[1].toUpperCase().replace(/[^A-Z0-9-]/g, '');
+		if (!unit || unit.length > 6) continue;
+		const date = toIsoDate(r.issued_date);
+		const year = date ? date.slice(0, 4) : '';
+		const costRaw = parseFloat(String(r.estimated_job_costs || '').replace(/[^0-9.]/g, ''));
+		const cost = Number.isFinite(costRaw) && costRaw >= 1000 ? Math.round(costRaw) : null;
+		const scope = (r.work_type || 'Interior Renovation').trim();
+		const prev = map[unit];
+		if (!prev || (date && date > prev.date)) {
+			map[unit] = { year: year || 'Recent', date, cost, scope };
+		}
+	}
+	return map;
 }
 
 function fmtShortMoney(n: number): string {
@@ -446,6 +902,82 @@ export function extractNotableBuildingSignals(
 		});
 	}
 
+	if (input.dobComplaints && input.dobComplaints.stopWorkOrders > 0) {
+		out.push({
+			key: 'dob-swo',
+			label: 'Active Stop Work Order',
+			tone: 'danger',
+			detail: `Active NYC DOB Stop Work Order complaint on record (${input.dobComplaints.active} active DOB complaints)`,
+			action: 'health'
+		});
+	}
+
+	if (input.hpdLitigation && input.hpdLitigation.open > 0) {
+		const n = input.hpdLitigation.open;
+		out.push({
+			key: 'hpd-lit',
+			label: `${n} open HPD court ${n === 1 ? 'case' : 'cases'}`,
+			tone: 'danger',
+			detail: `${n} open NYC HPD Housing Litigation ${n === 1 ? 'case' : 'cases'} (${input.hpdLitigation.total} total on record)`,
+			action: 'health'
+		});
+	}
+
+	if (input.landLeaseCoop) {
+		out.push({
+			key: 'land-lease',
+			label: 'Land-lease co-op',
+			tone: 'warn',
+			detail: 'Recorded ground lease on co-op lot in NYC ACRIS records',
+			action: 'acris'
+		});
+	}
+
+	if (input.cannabisEnforcement && input.cannabisEnforcement.count > 0) {
+		out.push({
+			key: 'sheriff-cannabis',
+			label: 'Sheriff enforcement',
+			tone: 'warn',
+			detail: `${input.cannabisEnforcement.count} ${input.cannabisEnforcement.agency || 'NYC Sheriff'} / cannabis enforcement ${input.cannabisEnforcement.count === 1 ? 'record' : 'records'}${input.cannabisEnforcement.latestDate ? ` (latest ${input.cannabisEnforcement.latestDate.slice(0, 7)})` : ''}`,
+			action: 'health'
+		});
+	}
+
+	if (input.elevators && input.elevators.outOfService > 0) {
+		const n = input.elevators.outOfService;
+		out.push({
+			key: 'elev-oos',
+			label: `${n} elevator out of service`,
+			tone: 'warn',
+			detail: `${n} of ${input.elevators.total} registered NYC DOB elevators currently out of service`,
+			action: 'health'
+		});
+	}
+
+	if (input.boilers && input.boilers.defects > 0) {
+		out.push({
+			key: 'boiler-defect',
+			label: 'Boiler defect on record',
+			tone: 'warn',
+			detail: `${input.boilers.defects} boiler inspection ${input.boilers.defects === 1 ? 'defect' : 'defects'} filed with NYC DOB`,
+			action: 'health'
+		});
+	}
+
+	if (input.lpcPermits && input.lpcPermits.length > 0) {
+		const latestLpc = input.lpcPermits[0];
+		const lpcYr = parseInt((latestLpc.date || '').slice(0, 4), 10);
+		if (Number.isFinite(lpcYr) && lpcYr >= 2025) {
+			out.push({
+				key: 'lpc-recent',
+				label: `LPC permit (${lpcYr})`,
+				tone: 'info',
+				detail: `Recent NYC Landmarks Preservation Commission filing (${latestLpc.docket}: ${latestLpc.workTypes})`,
+				action: 'health'
+			});
+		}
+	}
+
 	if (input.hpdClassC && input.hpdClassC >= 3) {
 		out.push({
 			key: 'hpd-c',
@@ -481,6 +1013,26 @@ export function extractNotableBuildingSignals(
 			label: `${Math.round(input.unusedFarRatio * 100)}% unused air rights`,
 			tone: 'info',
 			detail: `Built FAR ${input.builtFar.toFixed(1)} of ${input.maxAllowedFar.toFixed(1)} allowed — major redevelopment air-rights headroom`,
+			action: null
+		});
+	}
+
+	if (input.ll97Exposure && input.ll97Exposure.estFine2024 >= 2500) {
+		out.push({
+			key: 'll97-fine',
+			label: `LL97 fine risk ~${fmtShortMoney(input.ll97Exposure.estFine2024)}/yr`,
+			tone: 'warn',
+			detail: `Estimated NYC Local Law 97 carbon penalty (${input.ll97Exposure.ghgTons}t vs ${input.ll97Exposure.limit2024Tons}t cap; rises to ~${fmtShortMoney(input.ll97Exposure.estFine2030)}/yr in 2030)`,
+			action: 'health'
+		});
+	}
+
+	if (input.floodRiskTier === 'high') {
+		out.push({
+			key: 'flood-risk',
+			label: 'High flood risk zone',
+			tone: 'warn',
+			detail: 'Located in a high-vulnerability NYC Flood Vulnerability Index census tract (coastal/stormwater risk)',
 			action: null
 		});
 	}

@@ -336,8 +336,14 @@ export function linkifyProse(
 		for (const rawAlias of target.aliases) {
 			const alias = rawAlias.replace(/\s+/g, ' ').trim();
 			if (alias.length < 3) continue;
-			// Avoid matching single common short words like "Ave" or "New"
-			if (alias.length < 4 && !/^\d/.test(alias)) continue;
+			// Avoid matching single common short words like "Ave" or "New" (allow 3-char punctuated brand names like "Co.")
+			if (
+				alias.length < 4 &&
+				!/^\d/.test(alias) &&
+				!(alias.length === 3 && alias.endsWith('.') && target.kind === 'business')
+			) {
+				continue;
+			}
 			const aliasLower = alias.toLowerCase();
 			const existing = aliasMap.get(aliasLower);
 			const prio = target.priority ?? (target.kind === 'building' ? 50 : target.kind === 'business' ? 45 : target.kind === 'block' ? 35 : 30);

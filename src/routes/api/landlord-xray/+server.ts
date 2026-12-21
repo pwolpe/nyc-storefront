@@ -33,7 +33,7 @@ const GENERIC_OWNERS = new Set([
 	'PARKS AND RECREATION'
 ]);
 
-const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v3', 1000 * 60 * 60 * 48, 1200);
+const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v4', 1000 * 60 * 60 * 48, 1200);
 
 const GENERIC_DOS_AGENT_RE =
 	/\b(C\s*T\s+CORPORATION|CORPORATION\s+SERVICE|CSC\b|REGISTERED\s+AGENTS?|LEGALZOOM|INCFILE|NORTHWEST\s+REGISTERED|COGENCY|UNITED\s+CORPORATE|NATIONAL\s+REGISTERED|CAPITOL\s+SERVICES|HARVARD\s+BUSINESS|PARACORP|INCORP\s+SERVICES|ZENBUSINESS|SECRETARY\s+OF\s+STATE)\b/i;
@@ -271,6 +271,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 	let entityName = plutoOwnerParam || 'Owner';
 	let matchedVia: LandlordXrayResponse['matchedVia'] = 'NYC Owner Name';
 	let businessAddress: string | null = null;
+	let managingAgent: string | null = null;
 	const portfolioMap = new Map<
 		string,
 		{ bbl: string; address: string; borough: string; lat: number | null; lng: number | null }
@@ -291,6 +292,9 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		const agentCorp = contacts.find(
 			(c) => c.type === 'Agent' && c.corporationname && c.corporationname.trim().length > 3
 		);
+		if (agentCorp?.corporationname) {
+			managingAgent = titleCase(agentCorp.corporationname);
+		}
 		const corpOwner = contacts.find(
 			(c) =>
 				c.type === 'CorporateOwner' &&
@@ -682,6 +686,36 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 			};
 		});
 
+	// Query portfolio-wide NYC HPD Housing Litigation (59kj-x8nc) in 1 compact batched query
+	let hpdLitigation: LandlordXrayResponse['hpdLitigation'] = null;
+	const litBbls = [...portfolioMap.keys()].slice(0, 25);
+	if (litBbls.length > 0) {
+		const litClauses = litBbls.map((b) => {
+			const bc = b[0];
+			const blk = parseInt(b.slice(1, 6), 10);
+			const lt = parseInt(b.slice(6, 10), 10);
+			return `(boroid='${bc}' AND block='${blk}' AND lot='${lt}')`;
+		});
+		const litUrl =
+			'https://data.cityofnewyork.us/resource/59kj-x8nc.json?' +
+			new URLSearchParams({
+				$select: 'casestatus,casejudgement',
+				$where: litClauses.join(' OR '),
+				$limit: '250'
+			}).toString();
+		const litRows = await fetchJsonSafe<{ casestatus?: string; casejudgement?: string }>(litUrl, 4500);
+		if (litRows.length > 0) {
+			let open = 0;
+			let judgements = 0;
+			for (const r of litRows) {
+				const st = (r.casestatus || '').trim();
+				if (st && !/closed|dismiss|discontinued|settled/i.test(st)) open++;
+				if (/^(yes|y|true|1)$/i.test((r.casejudgement || '').trim())) judgements++;
+			}
+			hpdLitigation = { total: litRows.length, open, judgements };
+		}
+	}
+
 	const responseData: LandlordXrayResponse = {
 		bbl: rawBbl,
 		plutoOwner: plutoOwnerParam,
@@ -693,7 +727,9 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		totalStorefronts,
 		vacantStorefronts,
 		buildings,
-		otherBuildings
+		otherBuildings,
+		hpdLitigation,
+		managingAgent
 	};
 
 	xrayCache.set(rawBbl, responseData);

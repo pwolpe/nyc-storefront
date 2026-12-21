@@ -80,17 +80,31 @@ export function generateBuildingQuestions(opts: {
 		});
 	}
 
-	// 5. Building health / safety / compliance flags
+	// 5. Co-op financial health, managing agent & underlying mortgage
+	if (residential?.ownershipKind === 'coop' && residential.coopIntel) {
+		push({
+			id: 'coop-health',
+			label: 'How are the co-op’s finances & debt?',
+			question: 'Summarize this co-op’s underlying mortgage per apartment, managing agent, commercial retail offset, shareholder sales, and any sponsor or land-lease flags.'
+		});
+	}
+
+	// 6. Building health / safety / compliance flags
 	if (
 		residential?.taxLien ||
 		residential?.facadeSafety?.status?.toLowerCase().includes('unsafe') ||
 		(residential?.hpdViolations?.openClassC ?? 0) >= 3 ||
+		(residential?.hpdLitigation?.open ?? 0) > 0 ||
+		(residential?.dobComplaints?.stopWorkOrders ?? 0) > 0 ||
+		(residential?.elevators?.outOfService ?? 0) > 0 ||
+		(residential?.boilers?.defects ?? 0) > 0 ||
+		(residential?.cannabisEnforcement?.count ?? 0) > 0 ||
 		(residential?.marshalEvictions?.total ?? 0) >= 1
 	) {
 		push({
 			id: 'health',
 			label: 'Any red flags or compliance issues?',
-			question: 'What building health, safety, eviction, violation, or tax lien red flags exist on this property?'
+			question: 'What building health, HPD litigation, DOB complaints, elevator/boiler defects, safety, eviction, or tax lien red flags exist on this property?'
 		});
 	}
 

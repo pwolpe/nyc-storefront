@@ -22,23 +22,24 @@ import {
 } from '$lib/server/openrouter';
 
 const diagnosisCache = new PersistentCache<VacancyDiagnosisResult>(
-	'ai-vacancy-diagnosis-v3',
+	'ai-vacancy-diagnosis-v5',
 	1000 * 60 * 60 * 24 * 14, // 14 days
 	2000
 );
 
-const SYSTEM_PROMPT = `You are an NYC commercial real-estate analyst diagnosing WHY a specific ground-floor storefront is empty, using ONLY the supplied NYC property, permit, landlord, block records, and (when provided) the live web Field Note.
+const SYSTEM_PROMPT = `You are a neutral NYC commercial real-estate data reporter summarizing public-record factors associated with a vacant ground-floor storefront, using ONLY the supplied NYC property, permit, ownership, block records, and (when provided) the live web Field Note. Write in plain, strictly factual language with zero hype, zero editorializing, and zero speculation about owner motives.
 
-CRITICAL CONSISTENCY RULE:
+CRITICAL FACTUALITY & NEUTRALITY RULES:
+- NEVER speculate about landlord intent, motives, financial distress, rent-setting strategy, or wrongdoing (never use accusatory terms like "land banking", "warehousing", "neglect", "abandonment", or "holding vacant"). State only verifiable facts from official NYC records.
 - If a live web Field Note is provided and reports an active buildout, signed lease, or incoming/reopened retail tenant at this property, classify as "opening_soon" and NEVER contradict the Field Note.
 - City Marshal commercial eviction records do NOT name the evicted tenant — only the locked-out address or unit. Never claim a Marshal lockout evicted an active neighboring business on a corner or multi-storefront lot; cite only the locked-out space/address from the record.
 
-Classify the vacancy into EXACTLY ONE archetype:
-- "opening_soon": Active post-DOF commercial buildout, sign, liquor license, recent lease, or interior fit-out permit pointing to an incoming tenant.
-- "land_bank_redev": Significant unused air rights (>=40% unused FAR), demolition/new-building permit, recent assemblage sale, or landlord holding multiple chronic vacancies likely awaiting redevelopment.
-- "physical_legal_bottleneck": Active sidewalk shed, unsafe DOB facade, NYC tax lien, commercial eviction, or landmark/compliance friction slowing lease-up.
-- "chronic_mismatch": Empty 3+ consecutive years with no active fit-out or redevelopment play (ask-rent, oversized footprint, or corridor demand mismatch).
-- "newly_vacant": Recently turned over without chronic multi-year stagnation or major distress flags.
+Classify the public-record pattern into EXACTLY ONE category:
+- "opening_soon": Active post-DOF commercial buildout, sign, liquor license, recent lease, or interior fit-out permit on record.
+- "land_bank_redev": Significant unused zoning FAR (>=40% unused FAR), demolition/new-building permit, or recent assemblage sale on record.
+- "physical_legal_bottleneck": Active sidewalk shed, DOB LL11 unsafe facade, NYC tax lien listing, City Marshal commercial eviction, or DOB/LPC compliance filings on record.
+- "chronic_mismatch": Reported vacant 3+ consecutive DOF years with no active commercial fit-out or new-building permits on record.
+- "newly_vacant": Recently reported vacant without multi-year vacancy history or active redevelopment/compliance filings.
 
 Return STRICT JSON matching:
 {
@@ -145,6 +146,12 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			}
 			if (normalized.facadeUnsafe) factLines.push('DOB Facade Safety (FISP): UNSAFE flag.');
 			if (normalized.taxLien) factLines.push('NYC Tax Lien Sale list: YES.');
+			if ((normalized.stopWorkOrders ?? 0) > 0) factLines.push(`Active DOB Stop Work Orders: ${normalized.stopWorkOrders}.`);
+			if ((normalized.cannabisEnforcementCount ?? 0) > 0) factLines.push(`NYC Sheriff / cannabis enforcement records: ${normalized.cannabisEnforcementCount}.`);
+			if (normalized.recentLpcPermit) {
+				factLines.push(`Recent NYC Landmarks (LPC) permit: ${normalized.recentLpcPermit.docket} (${normalized.recentLpcPermit.date}) — ${normalized.recentLpcPermit.workTypes}.`);
+			}
+			if (normalized.coIssuedYear) factLines.push(`Latest DOB Certificate of Occupancy issued: ${normalized.coIssuedYear}.`);
 			if (normalized.evictionCount > 0) factLines.push(`Commercial marshal evictions: ${normalized.evictionCount}.`);
 			if (normalized.oathCount > 0) factLines.push(`OATH commercial/DOB violations: ${normalized.oathCount}.`);
 			if (normalized.lastSale) {

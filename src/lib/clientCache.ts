@@ -73,6 +73,14 @@ export const buildingCache = new ClientCache<BuildingDossier>(
 export const blockLotsClientCache = new ClientCache<BlockLotsResponse>(1000 * 60 * 30, 160);
 export const blockTenantsClientCache = new ClientCache<BlockTenantsResponse>(1000 * 60 * 20, 160);
 export const xrayClientCache = new ClientCache<LandlordXrayResponse>(1000 * 60 * 30, 120);
+export const managerClientCache = new ClientCache<import('$lib/types').ManagingAgentPortfolioResponse>(
+	1000 * 60 * 30,
+	80
+);
+export const architectClientCache = new ClientCache<import('$lib/types').ArchitectPortfolioResponse>(
+	1000 * 60 * 60,
+	80
+);
 export const acrisClientCache = new ClientCache<{
 	bbl: string;
 	items: import('$lib/types').BuildingAcrisItem[];

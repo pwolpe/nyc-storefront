@@ -24,7 +24,7 @@ interface ClusterBriefResponse {
 	error?: string;
 }
 
-const clusterCache = new PersistentCache<ClusterBriefResponse>('ai-cluster-brief-v4', 1000 * 60 * 60 * 72, 400);
+const clusterCache = new PersistentCache<ClusterBriefResponse>('ai-cluster-brief-v6', 1000 * 60 * 60 * 72, 400);
 const EDGE_TTL_SEC = 60 * 60 * 72; // 72 hours
 
 function getEdgeCache(): Cache | null {
@@ -91,6 +91,22 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			annualRiders: number;
 			recoveryPct: number | null;
 			yoyPct: number | null;
+		} | null;
+		pedestrians?: {
+			latestPeriod: string;
+			peakPm: number;
+			yoyPct: number | null;
+			topLocation: string;
+		} | null;
+		housingPipeline?: {
+			ntaName: string;
+			completed2020To2026: number;
+			underConstruction: number;
+			growthPct: number | null;
+		} | null;
+		floodRisk?: {
+			highRiskPct: number;
+			tier: 'high' | 'moderate';
 		} | null;
 		visionZero?: {
 			storefrontPct: number;
@@ -159,7 +175,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	}
 
 	const edgeCache = getEdgeCache();
-	const edgeKey = new Request(`https://cache.nyc-storefront.internal/cluster-brief/v4/${encodeURIComponent(cacheKey)}`);
+	const edgeKey = new Request(`https://cache.nyc-storefront.internal/cluster-brief/v6/${encodeURIComponent(cacheKey)}`);
 	if (edgeCache) {
 		try {
 			const edgeHit = await edgeCache.match(edgeKey);
@@ -195,10 +211,10 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	const temporal = getTemporalContext();
 
-	const system = `You are a sharp NYC retail & urban data editor writing a concise 2-sentence "Spatial Takeaway" (max 56 words total) for a neighborhood storefront cluster.
-CRITICAL: Explain *why* the vacancy rate looks the way it does — don't just restate numbers!
+	const system = `You are a neutral NYC retail & urban data analyst writing a concise, strictly factual 2-sentence "Spatial Takeaway" (max 56 words total) for a neighborhood storefront cluster.
+CRITICAL: Explain *why* the vacancy rate looks the way it does — don't just restate numbers! Keep the tone plain and matter-of-fact (never use flowery or hype adjectives like "vibrant", "bustling", "charming", "boasts", "standing proudly", or "towering"). Never speculate on landlord motives, financial distress, or wrongdoing; state only verifiable public-record facts.
 - Check "topVacantBuildings" first: if 1 or 2 buildings account for a large share of all empty storefronts (e.g. a major warehouse/redevelopment like Terminal Warehouse at 261 11th Ave or Starrett-Lehigh at 601 W 26th St, or a single large corner lot), NAME that building/address and explain whether the spike comes from newly built unleased bays, a known redevelopment/closing, or broad street-level vacancies.
-- Contrast busy vs. empty streets inside the cluster when relevant, note net 2026 openings vs. closings/evictions if "live2026" shows real movement (always match the current "rate" and "vacant" count in the payload, not an outdated baseline), and cite subway foot-traffic recovery, BID context, or NYC DOT 2029 Vision Zero Priority Corridor status when it helps explain why the corridor is outperforming, lagging, or slated for streetscape changes.
+- Contrast busy vs. empty streets inside the cluster when relevant, note net 2026 openings vs. closings/evictions if "live2026" shows real movement (always match the current "rate" and "vacant" count in the payload, not an outdated baseline), and cite subway foot-traffic recovery, NYC DOT sidewalk pedestrian counts, new apartment construction pipeline (NYC Planning Housing DB), flood exposure, BID context, or NYC DOT 2029 Vision Zero Priority Corridor status when it helps explain why the corridor is outperforming, lagging, or changing.
 - Never describe any past year, month, or season before ${temporal.todayLabel} in future tense. Never invent closings or facts; if using web search, only cite verified NYC retail/building facts. Plain text only — no bullets, no markdown links, no bolding.`;
 
 	try {

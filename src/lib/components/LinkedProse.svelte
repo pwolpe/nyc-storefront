@@ -6,9 +6,10 @@
 		targets?: ProseLinkTarget[];
 		maxInternal?: number;
 		maxExternal?: number;
+		onAnchorClick?: (href: string) => void;
 	}
 
-	let { text, targets = [], maxInternal = 6, maxExternal = 2 }: Props = $props();
+	let { text, targets = [], maxInternal = 6, maxExternal = 2, onAnchorClick }: Props = $props();
 
 	const tokens = $derived(
 		targets.length > 0 && text
@@ -30,6 +31,16 @@
 			class="prose-link is-ext kind-{tok.kind}"
 			title={tok.title}
 		>{tok.text}<span class="pl-arrow" aria-hidden="true">↗</span></a>
+	{:else if tok.href.startsWith('#') && onAnchorClick}
+		<a
+			href={tok.href}
+			class="prose-link is-int kind-{tok.kind}"
+			title={tok.title}
+			onclick={(e) => {
+				e.preventDefault();
+				onAnchorClick(tok.href);
+			}}
+		>{tok.text}</a>
 	{:else}
 		<a
 			href={tok.href}

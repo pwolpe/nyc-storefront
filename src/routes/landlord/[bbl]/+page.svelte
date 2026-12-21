@@ -4,6 +4,7 @@
 	import type { PageData } from './$types';
 	import type { LandlordXrayResponse } from '$lib/types';
 	import { numFmt, pct } from '$lib/format';
+	import { managingAgentHref } from '$lib/managingAgent';
 	import {
 		getMergedLiveReconciliations,
 		xrayClientCache,
@@ -118,7 +119,7 @@
 </script>
 
 <svelte:head>
-	<title>{xray ? `${xray.entityName} — Landlord Portfolio` : ownerParam ? `${ownerParam} — Landlord Portfolio` : 'Landlord Scorecard'} | NYC Storefront Vacancy</title>
+	<title>{xray ? `${xray.entityName} — Owner Portfolio` : ownerParam ? `${ownerParam} — Owner Portfolio` : 'Owner Portfolio'} | NYC Storefront Vacancy</title>
 	<meta property="og:url" content="https://nycstorefront.com/landlord/{bbl}" />
 	<meta property="og:title" content="{xray ? xray.entityName : ownerParam || 'Landlord Portfolio'} — NYC Storefront Vacancy" />
 	<meta property="og:description" content="Linked NYC buildings and storefront vacancy portfolio across NYC HPD, NYS DOS, MapPLUTO & DOF records." />
@@ -133,22 +134,34 @@
 	<main class="wrap">
 		{#if loading}
 			<div class="card surface">
-				<span class="kicker">Landlord X-Ray · Unmasking Portfolio…</span>
-				<p class="sub">Cross-referencing NYC HPD, NY State DOS LLC registry, MapPLUTO &amp; DOF filings…</p>
+				<span class="kicker">Owner Portfolio · Querying Public Records…</span>
+				<p class="sub">Cross-referencing NYC HPD, NY State DOS entity filings, MapPLUTO &amp; DOF records…</p>
 			</div>
 		{:else if !xray}
 			<div class="card surface">
-				<h1>Landlord portfolio unavailable</h1>
+				<h1>Owner portfolio unavailable</h1>
 				<p class="sub">No linked NYC building portfolio could be resolved for BBL {bbl}.</p>
 			</div>
 		{:else}
 			<header class="card surface">
 				<div class="head-row">
 					<div>
-						<span class="kicker">Landlord Portfolio Scorecard · Matched via {xray.matchedVia}</span>
+						<span class="kicker">Owner Portfolio Summary · Matched via {xray.matchedVia}</span>
 						<h1>{xray.entityName}</h1>
 						{#if xray.businessAddress}
 							<p class="sub">Registered office: {xray.businessAddress}</p>
+						{/if}
+						{#if xray.managingAgent && xray.managingAgent.toLowerCase() !== xray.entityName.toLowerCase()}
+							<p class="sub">
+								HPD Managing Agent:
+								<a
+									href={managingAgentHref(xray.managingAgent, { bbl })}
+									class="inline-link"
+									title="View all NYC buildings managed by {xray.managingAgent}"
+								>
+									{xray.managingAgent} ↗
+								</a>
+							</p>
 						{/if}
 					</div>
 					<div class="actions">
@@ -191,6 +204,16 @@
 							{/if}
 						</span>
 					</div>
+					{#if xray.hpdLitigation}
+						<div class="kpi">
+							<strong class:hot={xray.hpdLitigation.open > 0}>
+								{numFmt(xray.hpdLitigation.open)} open
+							</strong>
+							<span>
+								HPD Housing Court ({numFmt(xray.hpdLitigation.total)} total{xray.hpdLitigation.judgements > 0 ? ` · ${xray.hpdLitigation.judgements} judgments` : ''})
+							</span>
+						</div>
+					{/if}
 				</div>
 			</header>
 
@@ -301,6 +324,10 @@
 					</div>
 				</section>
 			{/if}
+
+			<p class="records-note">
+				Linked properties are compiled from NYC HPD registrations, NYS Dept. of State filings, MapPLUTO, and DOF records. Public filings may lag recent property transfers or entity changes.
+			</p>
 		{/if}
 	</main>
 </div>
@@ -495,6 +522,24 @@
 		font-style: normal;
 		color: #b42318;
 		font-weight: 600;
+	}
+
+	.inline-link {
+		color: var(--ink);
+		font-weight: 600;
+		text-decoration: none;
+		border-bottom: 1px solid var(--rule);
+	}
+
+	.inline-link:hover {
+		border-bottom-color: var(--ink);
+	}
+
+	.records-note {
+		font-size: 11.5px;
+		color: var(--muted);
+		text-align: center;
+		margin: 4px 0 0;
 	}
 
 	.kpi-open {

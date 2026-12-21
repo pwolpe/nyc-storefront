@@ -43,6 +43,10 @@ export interface VacancyDiagnosisInput {
 	subwayRecoveryPct?: number | null;
 	fieldNoteVerdict?: string | null;
 	fieldNoteSummary?: string | null;
+	recentLpcPermit?: { docket: string; date: string; workTypes: string } | null;
+	stopWorkOrders?: number;
+	cannabisEnforcementCount?: number;
+	coIssuedYear?: string | null;
 }
 
 export const VACANCY_ARCHETYPE_META: Record<
@@ -50,9 +54,9 @@ export const VACANCY_ARCHETYPE_META: Record<
 	{ label: string; tone: 'green' | 'amber' | 'red' | 'slate' | 'indigo' }
 > = {
 	opening_soon: { label: 'Opening Soon / Active Buildout', tone: 'green' },
-	land_bank_redev: { label: 'Land Banking / Redevelopment', tone: 'indigo' },
-	physical_legal_bottleneck: { label: 'Physical / Legal Bottleneck', tone: 'amber' },
-	chronic_mismatch: { label: 'Chronic Rent / Size Mismatch', tone: 'red' },
+	land_bank_redev: { label: 'Redevelopment Potential', tone: 'indigo' },
+	physical_legal_bottleneck: { label: 'Active Work / Compliance on File', tone: 'amber' },
+	chronic_mismatch: { label: 'Multi-Year Vacancy', tone: 'red' },
 	newly_vacant: { label: 'Newly Vacant / In Transition', tone: 'slate' }
 };
 
@@ -83,7 +87,8 @@ export function classifyVacancyDeterministic(input: VacancyDiagnosisInput): Vaca
 	const hasOpeningBuildout = Boolean(
 		fieldNoteIndicatesBuildout ||
 			(input.openingSignal &&
-				['opening', 'license', 'sign', 'buildout'].includes(input.openingSignal.kind))
+				['opening', 'license', 'sign', 'buildout'].includes(input.openingSignal.kind)) ||
+			(input.recentLpcPermit && parseInt((input.recentLpcPermit.date || '').slice(0, 4), 10) >= 2025)
 	);
 	const hasActiveCommercialPermit = input.recentPermits.some((p) => {
 		const yr = parseInt((p.date || '').slice(0, 4), 10);
@@ -119,12 +124,23 @@ export function classifyVacancyDeterministic(input: VacancyDiagnosisInput): Vaca
 			input.facadeUnsafe ||
 			input.taxLien ||
 			input.evictionCount > 0 ||
+			(input.stopWorkOrders ?? 0) > 0 ||
+			(input.cannabisEnforcementCount ?? 0) > 0 ||
 			input.closingSignal?.kind === 'evicted'
 	);
 
 	// Collect top factual evidence bullets
 	if (input.openingSignal) {
 		evidence.push(`Post-DOF filing: ${input.openingSignal.label}`);
+	}
+	if (input.recentLpcPermit) {
+		evidence.push(`LPC historic permit: ${input.recentLpcPermit.workTypes} (${input.recentLpcPermit.date.slice(0, 4)})`);
+	}
+	if ((input.stopWorkOrders ?? 0) > 0) {
+		evidence.push('Active DOB Stop Work Order');
+	}
+	if ((input.cannabisEnforcementCount ?? 0) > 0) {
+		evidence.push('NYC Sheriff / cannabis enforcement on record');
 	}
 	if (input.activeSidewalkShed) {
 		const yrs =
@@ -164,49 +180,49 @@ export function classifyVacancyDeterministic(input: VacancyDiagnosisInput): Vaca
 	}
 
 	let archetype: VacancyArchetype = 'newly_vacant';
-	let headline = 'Recent turnover without chronic stagnation';
-	let explanation = `${input.address} shows a recent storefront vacancy on ${input.streetName} without multi-year distress signals.`;
+	let headline = 'Recent vacancy on DOF storefront roll';
+	let explanation = `${input.address} shows a recent storefront vacancy on ${input.streetName} with no multi-year vacancy history on file.`;
 	let confidence: 'high' | 'medium' | 'low' = 'medium';
 
 	if (hasOpeningBuildout || (hasActiveCommercialPermit && !hasDemoOrNb && input.consecutiveVacantYears <= 4)) {
 		archetype = 'opening_soon';
 		headline = input.openingSignal
-			? `Active tenant buildout underway (${input.openingSignal.label})`
-			: 'Recent commercial fit-out permit points to incoming tenant';
-		explanation = `Active post-DOF commercial filings at ${input.address} indicate the space is being prepared for a new operator rather than sitting idle.`;
+			? `Active commercial filing on record (${input.openingSignal.label})`
+			: 'Recent commercial fit-out permit filed';
+		explanation = `Active post-DOF commercial filings at ${input.address} indicate interior fit-out or tenant licensing activity on record.`;
 		confidence = hasOpeningBuildout ? 'high' : 'medium';
 	} else if (hasDemoOrNb || (highUnusedFar && (input.consecutiveVacantYears >= 2 || multiEmptyLandlord))) {
 		archetype = 'land_bank_redev';
 		headline = hasDemoOrNb
-			? 'Held for demolition or ground-up redevelopment'
-			: 'Underbuilt lot with significant unused air rights';
+			? 'Demolition or new-building filings on record'
+			: 'Underbuilt lot with substantial unused zoning FAR';
 		explanation = highUnusedFar
-			? `Only ${input.builtFar?.toFixed(1)} of ${input.maxAllowedFar?.toFixed(1)} allowed FAR is built here, giving ownership a strong incentive to keep leases short or hold for redevelopment.`
-			: `Recent demolition or new-building filings point to a redevelopment cycle rather than standard retail leasing.`;
+			? `Per MapPLUTO, ${input.builtFar?.toFixed(1)} of ${input.maxAllowedFar?.toFixed(1)} maximum allowed FAR is currently built on this lot (${Math.round((input.unusedFarRatio || 0) * 100)}% unused zoning capacity).`
+			: `Recent demolition or new-building filings appear in NYC DOB records for this parcel.`;
 		confidence = hasDemoOrNb || (highUnusedFar && input.consecutiveVacantYears >= 3) ? 'high' : 'medium';
 	} else if (hasPhysicalBottleneck) {
 		archetype = 'physical_legal_bottleneck';
 		headline = input.activeSidewalkShed
-			? 'Active sidewalk shed or building work deterring retail leasing'
+			? 'Active DOB sidewalk shed permit on record'
 			: input.evictionCount > 0 || input.closingSignal?.kind === 'evicted'
-				? 'Post-eviction turnover slowing re-leasing'
-				: 'Building compliance or lien friction slowing lease-up';
-		explanation = `${input.address} carries physical or legal friction (${evidence.slice(0, 2).join('; ')}) that typically delays commercial tenants from signing or opening.`;
+				? 'Commercial marshal eviction on record'
+				: 'Open building compliance or tax lien records on file';
+		explanation = `Public records for ${input.address} list active building work or compliance filings (${evidence.slice(0, 2).join('; ')}).`;
 		confidence = input.activeSidewalkShed || input.taxLien || input.facadeUnsafe ? 'high' : 'medium';
 	} else if (input.consecutiveVacantYears >= 3) {
 		archetype = 'chronic_mismatch';
 		headline =
 			input.retailAreaSqft && input.retailAreaSqft >= 4500
-				? `Oversized ${input.retailAreaSqft.toLocaleString()} sq ft bay stuck vacant ${input.consecutiveVacantYears}+ yrs`
-				: `Chronically empty ${input.consecutiveVacantYears} yrs with no active buildout`;
-		explanation = `Empty across ${input.consecutiveVacantYears} straight DOF rolls with no active commercial fit-out permits, pointing to a persistent ask-rent, layout, or corridor demand mismatch on ${input.streetName}.`;
+				? `${input.retailAreaSqft.toLocaleString()} sq ft space reported vacant ${input.consecutiveVacantYears}+ yrs`
+				: `Reported vacant ${input.consecutiveVacantYears} consecutive DOF years`;
+		explanation = `Reported vacant across ${input.consecutiveVacantYears} consecutive NYC DOF filings with no active commercial fit-out permits on record at ${input.streetName}.`;
 		confidence = 'high';
 	} else {
 		archetype = 'newly_vacant';
 		headline = input.closingSignal
-			? `Recent closure (${input.closingSignal.label}) now turning over`
-			: `Recently vacated space entering the ${input.clusterName.split(':')[0]} leasing cycle`;
-		explanation = `${input.address} has only recently turned vacant relative to ${input.streetName}'s ${Math.round(input.blockRate * 100)}% vacancy rate and shows no multi-year abandonment or redevelopment flags.`;
+			? `Recent post-DOF closing (${input.closingSignal.label})`
+			: `Recent storefront vacancy on ${input.streetName}`;
+		explanation = `${input.address} is a recent storefront vacancy on ${input.streetName} (block vacancy ${Math.round(input.blockRate * 100)}%) with no multi-year vacancy or redevelopment filings on record.`;
 		confidence = 'medium';
 	}
 

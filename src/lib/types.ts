@@ -440,10 +440,40 @@ export interface ClusterVisionZeroInfo {
 	latestSipYear: number | null;
 }
 
+export interface ClusterPedestrianInfo {
+	latestPeriod: string;
+	peakPm: number;
+	peakMd: number;
+	peakAm: number;
+	avgPeakHour: number;
+	yoyPct: number | null;
+	vs2019Pct: number | null;
+	topLocation: string;
+	siteCount: number;
+}
+
+export interface ClusterHousingPipelineInfo {
+	ntaName: string;
+	completed2020To2026: number;
+	underConstruction: number;
+	plannedUnits: number;
+	baseUnits2020: number;
+	growthPct: number | null;
+}
+
+export interface ClusterFloodRiskInfo {
+	highRiskPct: number;
+	maxIndex: number;
+	tier: 'high' | 'moderate';
+}
+
 export interface ClusterCorridorContext {
 	bid?: ClusterBidInfo;
 	subway?: ClusterSubwayInfo;
 	visionZero?: ClusterVisionZeroInfo;
+	pedestrians?: ClusterPedestrianInfo;
+	housingPipeline?: ClusterHousingPipelineInfo;
+	floodRisk?: ClusterFloodRiskInfo;
 }
 
 export interface VisionZeroBoroughSummary {
@@ -559,6 +589,19 @@ export interface CorridorContextFile {
 	};
 	transitRecoveryTiers: TransitRecoveryTier[];
 	visionZeroSummary?: VisionZeroSummary;
+	pedestrianSummary?: {
+		latestPeriod: string;
+		siteCount: number;
+		clustersCovered: number;
+		medianPeakPm: number;
+		yoyPct: number | null;
+		vs2019Pct: number | null;
+	};
+	housingPipelineSummary?: {
+		completed2020To2026: number;
+		underConstruction: number;
+		clustersCovered: number;
+	};
 	byCluster: Record<string, ClusterCorridorContext>;
 }
 
@@ -609,6 +652,168 @@ export interface LandlordXrayResponse {
 		href: string | null;
 		isCurrent: boolean;
 	}>;
+	hpdLitigation?: {
+		total: number;
+		open: number;
+		judgements: number;
+	} | null;
+	managingAgent?: string | null;
+}
+
+export interface ManagingAgentOffice {
+	houseNumber: string | null;
+	streetName: string | null;
+	city?: string | null;
+	state?: string | null;
+	zip: string | null;
+	display: string | null;
+}
+
+export interface ResidentialManagingAgent {
+	name: string;
+	office: ManagingAgentOffice | null;
+	contactName: string | null;
+	boardOfficer: string | null;
+}
+
+export interface ManagingAgentVariantMatch {
+	rawName: string;
+	displayName: string;
+	office: string | null;
+	zip: string | null;
+	registrationCount: number;
+	method: 'exact' | 'ai_decision' | 'heuristic';
+	confidence: number;
+}
+
+export interface ManagingAgentBuilding {
+	bbl: string;
+	address: string;
+	borough: string;
+	zipcode: string | null;
+	buildingKind: 'coop' | 'condo' | 'rental' | 'mixed' | 'other';
+	buildingClass: string | null;
+	residentialUnits: number;
+	totalUnits: number;
+	yearBuilt: number | null;
+	stories: number | null;
+	ownerName: string | null;
+	matchedVariant: string;
+	lastRegistrationDate: string | null;
+	registrationEndDate: string | null;
+	isRegistrationCurrent: boolean;
+	openHpdClassC: number;
+	openHpdTotal: number;
+	hpdLitigationOpen: number;
+	hpdLitigationTotal: number;
+	storefrontsTotal: number;
+	storefrontsVacant: number;
+	href: string | null;
+	isSeed: boolean;
+}
+
+export interface ManagingAgentPortfolioResponse {
+	slug: string;
+	canonicalName: string;
+	seedName: string;
+	seedBbl: string | null;
+	primaryOffice: string | null;
+	allOffices: string[];
+	resolution: {
+		usedAiDecision: boolean;
+		model: string | null;
+		candidatesEvaluated: number;
+		variantsMerged: ManagingAgentVariantMatch[];
+		variantsRejectedCount: number;
+	};
+	summary: {
+		totalBuildings: number;
+		currentRegistrations: number;
+		totalResidentialUnits: number;
+		coopCount: number;
+		condoCount: number;
+		rentalCount: number;
+		otherCount: number;
+		boroughCounts: Record<string, number>;
+		openHpdClassC: number;
+		openHpdTotal: number;
+		hpdLitigationOpen: number;
+		hpdLitigationTotal: number;
+		storefrontsTotal: number;
+		storefrontsVacant: number;
+		commercialBuildings: number;
+	};
+	buildings: ManagingAgentBuilding[];
+}
+
+export interface ArchitectVariantMatch {
+	rawName: string;
+	buildingCount: number;
+	method: 'exact' | 'ai_decision' | 'heuristic';
+	confidence: number;
+}
+
+export interface ArchitectBuilding {
+	bbl: string;
+	bin: string | null;
+	address: string;
+	buildingName: string | null;
+	borough: string;
+	yearLow: number | null;
+	yearDisplay: string | null;
+	style: string | null;
+	secondaryStyle: string | null;
+	material: string | null;
+	buildType: string | null;
+	originalUse: string | null;
+	originalOwner: string | null;
+	historicDistrict: string | null;
+	creditRaw: string;
+	href: string | null;
+	isSeed: boolean;
+}
+
+export interface ArchitectPortfolioResponse {
+	slug: string;
+	canonicalName: string;
+	seedName: string;
+	seedBbl: string | null;
+	resolution: {
+		usedAiDecision: boolean;
+		model: string | null;
+		variantsMerged: ArchitectVariantMatch[];
+		variantsRejectedCount: number;
+	};
+	summary: {
+		totalBuildings: number;
+		earliestYear: number | null;
+		latestYear: number | null;
+		boroughCounts: Record<string, number>;
+		topStyles: Array<{ style: string; count: number }>;
+		topDistricts: Array<{ district: string; count: number }>;
+	};
+	buildings: ArchitectBuilding[];
+}
+
+export interface OldestShedEntry {
+	bbl: string;
+	address: string;
+	borough: string;
+	jobFilingNumber: string;
+	firstIssuedDate: string;
+	latestExpirationDate: string;
+	renewals: number;
+	ageDays: number;
+	ageYears: number;
+	ownerName: string | null;
+	buildingClass: string | null;
+	href: string | null;
+}
+
+export interface OldestShedsFile {
+	generatedAt: string;
+	totalActiveShedsSampled: number;
+	sheds: OldestShedEntry[];
 }
 
 export interface StreetViewAuditResult {
@@ -694,6 +899,8 @@ export interface BuildingTenantItem {
 	firstDate: string | null;
 	lastDate: string | null;
 	inspections: number;
+	healthGrade?: 'A' | 'B' | 'C' | 'Pending' | null;
+	healthGradeDate?: string | null;
 }
 
 export interface BuildingListingSignal {
@@ -854,7 +1061,15 @@ export interface UnitSaleRecord {
 	sqft: number | null;
 	pricePerSqft: number | null;
 	bldgClass: string;
-	source: 'DOF_ROLLING' | 'DOF_ANNUAL';
+	source: 'DOF_ROLLING' | 'DOF_ANNUAL' | 'ACRIS_TRANSFER';
+	buyer?: string | null;
+}
+
+export interface UnitRenovationInfo {
+	year: string;
+	date: string;
+	cost: number | null;
+	scope: string;
 }
 
 export interface ResidentialUnit {
@@ -871,6 +1086,9 @@ export interface ResidentialUnit {
 	commonInterestPct: number | null;
 	owner: string | null;
 	isEntityOwner: boolean;
+	lender?: string | null;
+	lastReno?: UnitRenovationInfo | null;
+	unitSource?: 'dof' | 'sales' | 'acris_transfer' | 'acris_ucc' | 'dob_permit';
 	marketValue: number | null;
 	taxableValue: number | null;
 	estAnnualTax: number | null;
@@ -879,6 +1097,119 @@ export interface ResidentialUnit {
 	lastSaleDate: string | null;
 	lastSalePsf: number | null;
 	sales: UnitSaleRecord[];
+}
+
+export interface CoopIntelligence {
+	managingAgent: string | null;
+	boardOfficer: string | null;
+	underlyingMortgage: {
+		amount: number;
+		date: string;
+		label: string;
+		lender: string | null;
+	} | null;
+	estDebtPerUnit: number | null;
+	hasGroundLease: boolean;
+	acrisTransferUnitCount: number;
+	uccLoanUnitCount: number;
+	dobRenoUnitCount: number;
+	hasCoopTaxAbatement: boolean;
+	abatementAmount: number | null;
+}
+
+export interface BuildingCertificateOfOccupancy {
+	number: string | null;
+	issuedDate: string | null;
+	status: string | null;
+	jobType: string | null;
+	dwellingUnits: number | null;
+	source: 'dob_now' | 'legacy';
+}
+
+export interface BuildingElevatorsSummary {
+	total: number;
+	active: number;
+	outOfService: number;
+	passenger: number;
+	freight: number;
+	latestStatusDate: string | null;
+}
+
+export interface BuildingBoilersSummary {
+	total: number;
+	defects: number;
+	latestInspection: string | null;
+}
+
+export interface BuildingHpdLitigationCase {
+	date: string;
+	type: string;
+	status: string;
+	judgement: boolean;
+	respondent: string;
+}
+
+export interface BuildingHpdLitigationSummary {
+	total: number;
+	open: number;
+	judgements: number;
+	recentCases: BuildingHpdLitigationCase[];
+}
+
+export interface BuildingDobComplaintItem {
+	date: string;
+	category: string;
+	status: string;
+	disposition: string;
+	isStopWork: boolean;
+}
+
+export interface BuildingDobComplaintsSummary {
+	total: number;
+	active: number;
+	stopWorkOrders: number;
+	recent: BuildingDobComplaintItem[];
+}
+
+export interface BuildingLpcPermit {
+	docket: string;
+	date: string;
+	issueDate: string | null;
+	workTypes: string;
+	permitType: string;
+	applicant: string | null;
+}
+
+export interface BuildingLl97Exposure {
+	ghgTons: number;
+	grossSqft: number;
+	occupancyGroup: 'Residential (R-2)' | 'Commercial / Office' | 'Hotel';
+	limit2024Tons: number;
+	limit2030Tons: number;
+	estFine2024: number;
+	estFine2030: number;
+	estFinePerUnit2030: number | null;
+	compliant2024: boolean;
+	compliant2030: boolean;
+}
+
+export interface BuildingLpcArchitecture {
+	style: string | null;
+	secondaryStyle: string | null;
+	material: string | null;
+	architect: string | null;
+	originalOwner: string | null;
+	buildType: string | null;
+	dateBuilt: string | null;
+	historicDistrict: string | null;
+}
+
+export interface BuildingCannabisEnforcement {
+	count: number;
+	latestDate: string | null;
+	agency: string | null;
+	respondent: string | null;
+	totalPenalty: number;
 }
 
 export interface StackingPlanFloor {
@@ -977,4 +1308,15 @@ export interface ResidentialProfile {
 	taxLien?: import('./buildingSignals').BuildingTaxLien | null;
 	facadeSafety?: import('./buildingSignals').BuildingFacadeSafety | null;
 	marshalEvictions?: import('./buildingSignals').BuildingEvictionsSummary | null;
+	coopIntel?: CoopIntelligence | null;
+	certificateOfOccupancy?: BuildingCertificateOfOccupancy | null;
+	elevators?: BuildingElevatorsSummary | null;
+	boilers?: BuildingBoilersSummary | null;
+	hpdLitigation?: BuildingHpdLitigationSummary | null;
+	dobComplaints?: BuildingDobComplaintsSummary | null;
+	lpcPermits?: BuildingLpcPermit[];
+	cannabisEnforcement?: BuildingCannabisEnforcement | null;
+	ll97Exposure?: BuildingLl97Exposure | null;
+	lpcArchitecture?: BuildingLpcArchitecture | null;
+	managingAgent?: ResidentialManagingAgent | null;
 }

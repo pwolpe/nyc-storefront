@@ -2,7 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
-import { detectActiveSidewalkShed } from '$lib/buildingSignals';
+import { detectActiveSidewalkShed, normalizeDohmhGrade } from '$lib/buildingSignals';
 import {
 	addressMatchesBuildingFrontages,
 	boroCodeToSlaCounty,
@@ -191,7 +191,7 @@ async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | nu
 }
 
 const dossierCache = new PersistentCache<BuildingDossier>(
-	'building-dossier-v7',
+	'building-dossier-v9',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
@@ -313,7 +313,8 @@ async function fetchFreshDossier(
 	const dofUrl = `https://data.cityofnewyork.us/resource/92iy-9c3n.json?$where=${encodeURIComponent(dofWhere)}&$order=reporting_year%20DESC&$limit=${isCondoBilling ? 350 : 120}`;
 
 	// 3. NYC OATH Hearings & Enforcement
-	const oathUrl = `https://data.cityofnewyork.us/resource/jz4z-kudi.json?$select=${encodeURIComponent('violation_date,issuing_agency,respondent_last_name,violation_location_house,violation_location_street_name,charge_1_code_description,violation_details,hearing_status,total_violation_amount')}&$where=${encodeURIComponent(`violation_location_borough='${boroUpper}' AND violation_location_block_no='${blockPad5}' AND violation_location_lot_no='${lotPad4}'`)}&$order=violation_date%20DESC&$limit=20`;
+	const oathBoro = boroCode === '5' ? 'STATEN IS' : boroUpper;
+	const oathUrl = `https://data.cityofnewyork.us/resource/jz4z-kudi.json?$select=${encodeURIComponent('violation_date,issuing_agency,respondent_last_name,violation_location_house,violation_location_street_name,charge_1_code_description,violation_details,hearing_status,total_violation_amount')}&$where=${encodeURIComponent(`violation_location_borough='${oathBoro}' AND violation_location_block_no='${blockPad5}' AND violation_location_lot_no='${lotPad4}'`)}&$order=violation_date%20DESC&$limit=20`;
 
 	// 4. NYC 311 Service Requests
 	const c311Where =
@@ -325,7 +326,7 @@ async function fetchFreshDossier(
 	// 5. NYC DOB NOW + Legacy DOB Permits (work_permit + expired_date/expiration_date for 0-extra-call active Sidewalk Shed detection)
 	const dobLots = [...new Set([String(lotNum), lotPad4, lotPad5, String(plutoLotNum), plutoLotPad4, plutoLotPad5])];
 	const dobLotIn = dobLots.map((l) => `'${l}'`).join(',');
-	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('issued_date,expired_date,work_permit,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in (${dobLotIn})`)}&$order=issued_date%20DESC&$limit=20`;
+	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('job_filing_number,issued_date,expired_date,work_permit,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`upper(borough)='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in (${dobLotIn})`)}&$order=issued_date%20DESC&$limit=50`;
 
 	const dobLegacyUrl = `https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=${encodeURIComponent('issuance_date,expiration_date,job_type,work_type,permit_status,permit_subtype,owner_s_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block='${blockPad5}' AND lot in ('${lotPad5}','${plutoLotPad5}')`)}&$order=issuance_date%20DESC&$limit=16`;
 
@@ -338,10 +339,11 @@ async function fetchFreshDossier(
 	const dohmhUrl =
 		'https://data.cityofnewyork.us/resource/43nn-pn8j.json?' +
 		new URLSearchParams({
-			$select: 'bbl,dba,cuisine_description,building,street,min(inspection_date) as first_dt,max(inspection_date) as last_dt,count(*) as cnt',
+			$select:
+				'bbl,dba,cuisine_description,building,street,grade,min(inspection_date) as first_dt,max(inspection_date) as last_dt,max(grade_date) as last_grade_dt,count(*) as cnt',
 			$where: tenantWhere,
-			$group: 'bbl,dba,cuisine_description,building,street',
-			$limit: isCondoBilling ? '120' : '30'
+			$group: 'bbl,dba,cuisine_description,building,street,grade',
+			$limit: isCondoBilling ? '180' : '50'
 		}).toString();
 
 	// 7. NYC DCWP Legally Operating Businesses (non-food retail, salons, vintage, garages, smoke shops)
@@ -367,7 +369,7 @@ async function fetchFreshDossier(
 		'https://data.cityofnewyork.us/resource/jz4z-kudi.json?' +
 		new URLSearchParams({
 			$select: 'respondent_last_name,min(violation_date) as first_dt,max(violation_date) as last_dt,count(*) as cnt',
-			$where: `violation_location_borough='${boroUpper}' AND violation_location_block_no='${blockPad5}' AND violation_location_lot_no='${lotPad4}' AND respondent_last_name IS NOT NULL`,
+			$where: `violation_location_borough='${oathBoro}' AND violation_location_block_no='${blockPad5}' AND violation_location_lot_no='${lotPad4}' AND respondent_last_name IS NOT NULL`,
 			$group: 'respondent_last_name',
 			$order: 'cnt DESC',
 			$limit: '60'
@@ -688,17 +690,52 @@ async function fetchFreshDossier(
 			return;
 		}
 		const rank = { active: 3, recent: 2, former: 1 };
+		// Pick the most recent valid DOHMH health grade across merged inspection rows
+		let bestGrade = existing.healthGrade ?? null;
+		let bestGradeDate = existing.healthGradeDate ?? null;
+		if (item.healthGrade) {
+			if (!bestGrade || (item.healthGradeDate || '') > (bestGradeDate || '')) {
+				bestGrade = item.healthGrade;
+				bestGradeDate = item.healthGradeDate ?? null;
+			}
+		}
+		const mergedFirst =
+			existing.firstDate && item.firstDate
+				? existing.firstDate < item.firstDate
+					? existing.firstDate
+					: item.firstDate
+				: item.firstDate || existing.firstDate;
+		const mergedLast =
+			existing.lastDate && item.lastDate
+				? existing.lastDate > item.lastDate
+					? existing.lastDate
+					: item.lastDate
+				: item.lastDate || existing.lastDate;
+		const mergedInspections =
+			existing.source === 'DOHMH' && item.source === 'DOHMH'
+				? existing.inspections + item.inspections
+				: Math.max(existing.inspections, item.inspections);
+
 		if (
 			rank[item.status] > rank[existing.status] ||
 			(rank[item.status] === rank[existing.status] && (item.lastDate || '') > (existing.lastDate || ''))
 		) {
 			tenantMap.set(key, {
 				...item,
-				firstDate: existing.firstDate && item.firstDate
-					? existing.firstDate < item.firstDate
-						? existing.firstDate
-						: item.firstDate
-					: item.firstDate || existing.firstDate
+				firstDate: mergedFirst,
+				lastDate: mergedLast,
+				inspections: mergedInspections,
+				healthGrade: bestGrade,
+				healthGradeDate: bestGradeDate
+			});
+		} else {
+			tenantMap.set(key, {
+				...existing,
+				firstDate: mergedFirst,
+				lastDate: mergedLast,
+				inspections: mergedInspections,
+				healthGrade: bestGrade,
+				healthGradeDate: bestGradeDate
 			});
 		}
 	};
@@ -708,8 +745,12 @@ async function fetchFreshDossier(
 		const name = cleanBusinessName(row.dba);
 		const rawFirst = (row.first_dt || '').slice(0, 10);
 		const rawLast = (row.last_dt || '').slice(0, 10);
+		const rawGradeDt = (row.last_grade_dt || '').slice(0, 10);
 		const firstDate = rawFirst && !rawFirst.startsWith('1900') ? rawFirst : null;
 		const lastDate = rawLast && !rawLast.startsWith('1900') ? rawLast : null;
+		const healthGrade = normalizeDohmhGrade(row.grade);
+		const healthGradeDate =
+			healthGrade && rawGradeDt && !rawGradeDt.startsWith('1900') ? rawGradeDt : null;
 		const lastYear = lastDate ? parseInt(lastDate.slice(0, 4), 10) : 0;
 		const status: BuildingTenantItem['status'] =
 			lastYear >= 2024 ? 'active' : lastYear > 0 ? 'recent' : 'recent';
@@ -724,7 +765,9 @@ async function fetchFreshDossier(
 			status,
 			firstDate,
 			lastDate,
-			inspections: parseInt(row.cnt || '0', 10) || 0
+			inspections: parseInt(row.cnt || '0', 10) || 0,
+			healthGrade,
+			healthGradeDate
 		});
 	}
 
