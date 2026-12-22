@@ -1,11 +1,12 @@
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
+import { checkAiRateLimit, getClientIpSafe } from '$lib/server/aiGuard';
 import type { RequestHandler } from './$types';
 
 const VALID_PHOTO_NAME_RE = /^places\/[A-Za-z0-9_-]{8,200}\/photos\/[A-Za-z0-9_=-]{8,1600}$/;
 
-export const GET: RequestHandler = async ({ url, platform }) => {
+export const GET: RequestHandler = async ({ url, platform, request, getClientAddress }) => {
 	const apiKey = (
 		env.GOOGLE_MAPS_API_KEY ||
 		(platform?.env as Record<string, string> | undefined)?.GOOGLE_MAPS_API_KEY ||
@@ -14,6 +15,11 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 
 	if (!apiKey) {
 		throw error(503, 'Google Maps API key not configured');
+	}
+
+	const clientIp = getClientIpSafe(getClientAddress, request);
+	if (checkAiRateLimit('place-photo', clientIp, 180, 10 * 60 * 1000)) {
+		throw error(429, 'Too many photo requests');
 	}
 
 	const name = (url.searchParams.get('name') || '').trim();
@@ -31,7 +37,6 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 			signal: controller.signal,
 			redirect: 'follow'
 		});
-		clearTimeout(timer);
 		if (!res.ok) {
 			throw error(404, 'Place photo unavailable');
 		}
@@ -45,8 +50,9 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 			}
 		});
 	} catch (e) {
-		clearTimeout(timer);
 		if (e && typeof e === 'object' && 'status' in e) throw e;
 		throw error(502, 'Failed to fetch place photo');
+	} finally {
+		clearTimeout(timer);
 	}
 };

@@ -148,8 +148,11 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
 		]);
 
+	if (!/^[a-z0-9-]+$/i.test(params.id)) {
+		throw error(404, 'Cluster not found');
+	}
 	const [res, lotsRes, dossierRes] = await Promise.all([
-		fetch(`/data/clusters/${params.id}.json`),
+		fetch(`/data/clusters/${encodeURIComponent(params.id)}.json`),
 		raceFast(
 			fetch(
 				`/api/block-lots?cluster=${encodeURIComponent(params.id)}&segment=${encodeURIComponent(params.segmentId)}`

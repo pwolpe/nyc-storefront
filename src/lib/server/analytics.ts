@@ -246,7 +246,7 @@ export function sanitizePath(rawPath: string): string | null {
 	if (q !== -1) p = p.slice(0, q);
 	const h = p.indexOf('#');
 	if (h !== -1) p = p.slice(0, h);
-	if (!p.startsWith('/')) return null;
+	if (!p.startsWith('/') || p.startsWith('//') || p.includes('\\')) return null;
 	if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
 	if (p.length > 160) p = p.slice(0, 160);
 	if (
@@ -410,6 +410,7 @@ export class AnalyticsStore {
 	private saveTimer: ReturnType<typeof setTimeout> | null = null;
 	private dirty = false;
 	private live = new Map<string, LiveVisitor>();
+	private lastLivePruneAt = 0;
 
 	constructor(analyticsDir?: string) {
 		const dir =
@@ -464,9 +465,17 @@ export class AnalyticsStore {
 		const device = detectDevice(input.userAgent, input.width);
 		const ref = normalizeReferrer(input.referrer, input.host);
 
-		// Update live active visitors map
+		// Update live active visitors map (refresh recency & bound memory + O(N) prune cadence)
+		if (this.live.has(visitorHash)) this.live.delete(visitorHash);
 		this.live.set(visitorHash, { lastSeen: nowMs, path, section, device });
-		if (this.live.size > 5000) this.pruneLive(nowMs);
+		if (this.live.size > 5000 && nowMs - this.lastLivePruneAt >= 30_000) {
+			this.lastLivePruneAt = nowMs;
+			this.pruneLive(nowMs);
+		}
+		if (this.live.size > 12_000) {
+			const oldest = this.live.keys().next().value;
+			if (oldest !== undefined) this.live.delete(oldest);
+		}
 
 		// Ensure day bucket
 		let dayBucket = this.data.days[day];

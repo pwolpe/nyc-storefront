@@ -17,6 +17,7 @@ import {
 } from '$lib/server/openrouter';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { isStatsAuthorized } from '$lib/server/statsAuth';
 import type {
 	ArchitectBuilding,
 	ArchitectPortfolioResponse,
@@ -227,12 +228,12 @@ type LpcBldgRow = {
 	the_geom?: unknown;
 };
 
-export const GET: RequestHandler = async ({ url, fetch, platform }) => {
-	const slugParam = (url.searchParams.get('slug') || '').trim().toLowerCase();
-	const nameParam = (url.searchParams.get('name') || '').trim();
+export const GET: RequestHandler = async ({ url, fetch, platform, cookies }) => {
+	const slugParam = (url.searchParams.get('slug') || '').trim().toLowerCase().slice(0, 120);
+	const nameParam = (url.searchParams.get('name') || '').trim().slice(0, 120);
 	const seedBblParam = (url.searchParams.get('bbl') || '').replace(/\D/g, '');
 	const seedBbl = /^[1-5]\d{9}$/.test(seedBblParam) ? seedBblParam : null;
-	const refresh = url.searchParams.get('refresh') === '1';
+	const refresh = url.searchParams.get('refresh') === '1' && isStatsAuthorized(cookies).authorized;
 
 	const seedName = nameParam || slugParam.replace(/-/g, ' ').trim();
 	if (!seedName || seedName.length < 2) {

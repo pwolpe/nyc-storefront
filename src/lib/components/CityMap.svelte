@@ -25,7 +25,8 @@
 
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { goto, replaceState } from '$app/navigation';
+	import { page } from '$app/state';
 	import maplibregl from 'maplibre-gl';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type {
@@ -214,11 +215,11 @@
 							}
 						}
 						if (bestSeg && segDist < 0.004) {
-							await goto(`/cluster/${bestCluster.id}/block/${bestSeg.id}`);
+							await goto(withLens(`/cluster/${bestCluster.id}/block/${bestSeg.id}`, activeLens));
 							return;
 						}
 					}
-					await goto(`/cluster/${bestCluster.id}`);
+					await goto(withLens(`/cluster/${bestCluster.id}`, activeLens));
 				} catch {
 					walkLocateMsg = 'Could not locate block';
 				} finally {
@@ -620,25 +621,35 @@
 						liquorPending: payload.radar.totals.liquorPending,
 						withHistory: payload.radar.totals.withHistory
 					};
+					diningFailed = false;
 				}
+			} else {
+				diningFailed = true;
 			}
 		} catch {
-			// non-fatal
+			diningFailed = true;
 		} finally {
 			diningLoading = false;
 		}
 	}
 
+	let diningFailed = $state(false);
+	let safetyFailed = $state(false);
+
 	async function ensureSafetyData() {
 		if (safetyData || safetyLoading) return;
 		safetyLoading = true;
+		safetyFailed = false;
 		try {
 			const res = await fetch('/api/safety');
 			if (res.ok) {
 				safetyData = (await res.json()) as SafetyApiResponse;
+				safetyFailed = false;
+			} else {
+				safetyFailed = true;
 			}
 		} catch {
-			// non-fatal
+			safetyFailed = true;
 		} finally {
 			safetyLoading = false;
 		}
@@ -672,6 +683,9 @@
 			map.setPaintProperty('clusters-outline', 'line-width', 0.85);
 			if (map.getLayer('clusters-hover-outline')) {
 				map.setPaintProperty('clusters-hover-outline', 'line-color', hoverBorderColorExpr(colorMode));
+			}
+			if (colorMode === 'trend' && trendFilter !== 'all') {
+				applyTrendLens(trendFilter);
 			}
 			return;
 		}
@@ -753,10 +767,11 @@
 			const u = new URL(window.location.href);
 			if (next === 'storefronts') u.searchParams.delete('lens');
 			else u.searchParams.set('lens', next);
-			window.history.replaceState({}, '', u.toString());
+			replaceState(u, page.state);
 		}
 		if (next === 'dining') await ensureDiningData();
 		if (next === 'safety') await ensureSafetyData();
+		if (activeLens !== next) return;
 		applyActiveLensPaint(next);
 	}
 
@@ -1013,7 +1028,7 @@
 				}
 			});
 
-			map.on('mouseenter', 'pulse-points', (e) => {
+			map.on('mousemove', 'pulse-points', (e) => {
 				if (!map || !e.features?.length) return;
 				map.getCanvas().style.cursor = 'pointer';
 				const p = e.features[0].properties as unknown as PulsePointProps | undefined;
@@ -1082,7 +1097,7 @@
 				}
 			});
 
-			map.on('mouseenter', 'dining-points', (e) => {
+			map.on('mousemove', 'dining-points', (e) => {
 				if (!map || !e.features?.length) return;
 				map.getCanvas().style.cursor = 'pointer';
 				const raw = e.features[0].properties as Record<string, unknown> | undefined;
@@ -1186,7 +1201,7 @@
 				}
 			});
 
-			map.on('mouseenter', 'safety-hotspots', (e) => {
+			map.on('mousemove', 'safety-hotspots', (e) => {
 				if (!map || !e.features?.length) return;
 				map.getCanvas().style.cursor = 'pointer';
 				const raw = e.features[0].properties as Record<string, unknown> | undefined;
@@ -1548,7 +1563,9 @@
 						<span class="pulse-sub-stat">
 							{diningTotals
 								? `${diningTotals.michelin} Michelin · ${diningTotals.beard} James Beard`
-								: 'Loading NYC dining data…'}
+								: diningFailed
+									? 'Dining data temporarily unavailable'
+									: 'Loading NYC dining data…'}
 						</span>
 					</div>
 				</div>
@@ -1583,7 +1600,9 @@
 						<span class="pulse-sub-stat">
 							{safetyData
 								? `ped & cyclist injuries · ${safetyData.totals.corridorKilled} killed`
-								: 'Loading NYPD crash & Vision Zero data…'}
+								: safetyFailed
+									? 'Safety data temporarily unavailable'
+									: 'Loading NYPD crash & Vision Zero data…'}
 						</span>
 					</div>
 				</div>
@@ -2364,13 +2383,21 @@
 		padding: 4px 8px;
 	}
 
+	@media (max-width: 840px) {
+		.readout {
+			width: min(340px, calc(100vw - 32px));
+		}
+	}
+
 	@media (max-width: 720px) {
 		.boro-toggle {
 			display: none;
 		}
 		.boro-bar {
-			top: 12px;
+			top: auto;
+			bottom: 72px;
 			right: 12px;
+			z-index: 5;
 		}
 	}
 

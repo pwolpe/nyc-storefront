@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
 import { PersistentCache } from '$lib/server/cache';
+import { checkAiRateLimit, dedupeInFlight, getClientIpSafe, isBotRequest } from '$lib/server/aiGuard';
 import { getAllLiveReconciliations } from '$lib/server/liveLedger';
 import { getOpeningsIndex } from '$lib/server/openingsIndex';
 import { getClosingsIndex } from '$lib/server/closingsIndex';
@@ -248,7 +249,14 @@ function getStaticBizIndex(): IndexedBiz[] {
 			if (closing && closing.kind !== 'evicted' && closing.label) {
 				const nClean = normBiz(name);
 				const cClean = normBiz(closing.label);
-				if (nClean.length >= 4 && (cClean.includes(nClean) || nClean.includes(cClean.split(' ')[0]))) {
+				const cFirst = cClean.split(' ')[0] || '';
+				const GENERIC_FIRST = new Set([
+					'the', 'la', 'le', 'el', 'new', 'nyc', 'east', 'west', 'north', 'south',
+					'cafe', 'bar', 'deli', 'pizza', 'sushi', 'coffee', 'house', 'kitchen', 'club', 'little'
+				]);
+				const firstTokenMatch =
+					cFirst.length >= 4 && !GENERIC_FIRST.has(cFirst) && nClean.split(' ').includes(cFirst);
+				if (nClean.length >= 4 && (cClean.includes(nClean) || nClean.includes(cClean) || firstTokenMatch)) {
 					continue;
 				}
 			}
@@ -787,11 +795,21 @@ async function queryExternalPlacesAndArchive(
 	}
 	if (deduped.length > 0) {
 		extCache.set(cacheKey, deduped);
+	} else {
+		// Short negative cache so repeated/bot misses don't re-hit paid Google Places / OpenRouter
+		extMissCache.set(cacheKey, Date.now());
+		if (extMissCache.size > 600) {
+			const oldest = extMissCache.keys().next().value;
+			if (oldest !== undefined) extMissCache.delete(oldest);
+		}
 	}
 	return deduped;
 }
 
-export const GET: RequestHandler = async ({ url, platform }) => {
+const extMissCache = new Map<string, number>();
+const EXT_MISS_TTL_MS = 1000 * 60 * 5;
+
+export const GET: RequestHandler = async ({ url, platform, request, getClientAddress }) => {
 	const rawQ = (url.searchParams.get('q') || '').trim().slice(0, 90);
 	const qNorm = normBiz(rawQ);
 	if (qNorm.length < 2) {
@@ -874,16 +892,25 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	// 3. When local active index doesn't have an exact match (score < 110), also query live DOHMH
 	//    + Google Places + NYC Open Restaurants Archive so restaurants whose building wasn't in DOF
 	//    (e.g. Pastis at 52–54 Gansevoort St) aren't shadowed by partial substring matches like "Fleur De Pastis"!
-	if (qNorm.length >= 4 && topLocalScore < 110 && !/^\d/.test(qNorm)) {
-		const mapsKey = (
-			env.GOOGLE_MAPS_API_KEY ||
-			(platform?.env as Record<string, string> | undefined)?.GOOGLE_MAPS_API_KEY ||
-			''
-		).trim();
-		const orKey = getOpenRouterKey(platform);
-		const extHits = await queryExternalPlacesAndArchive(rawQ, mapsKey, orKey, platform);
-		hits.push(...extHits);
-		hits.sort((a, b) => b.score - a.score);
+	if (qNorm.length >= 4 && topLocalScore < 110 && !/^\d/.test(qNorm) && !isBotRequest(request)) {
+		const extKey = `ext:${qNorm}`;
+		const missAt = extMissCache.get(extKey);
+		const isRecentMiss = missAt !== undefined && Date.now() - missAt < EXT_MISS_TTL_MS;
+		const clientIp = getClientIpSafe(getClientAddress, request);
+		const isCachedHit = Boolean(extCache.get(extKey));
+		if (!isRecentMiss && (isCachedHit || !checkAiRateLimit('biz-ext', clientIp, 45, 10 * 60 * 1000))) {
+			const mapsKey = (
+				env.GOOGLE_MAPS_API_KEY ||
+				(platform?.env as Record<string, string> | undefined)?.GOOGLE_MAPS_API_KEY ||
+				''
+			).trim();
+			const orKey = getOpenRouterKey(platform);
+			const extHits = await dedupeInFlight(`biz-ext:${qNorm}`, () =>
+				queryExternalPlacesAndArchive(rawQ, mapsKey, orKey, platform)
+			);
+			hits.push(...extHits);
+			hits.sort((a, b) => b.score - a.score);
+		}
 	}
 
 	const deduped: BusinessSearchHit[] = [];

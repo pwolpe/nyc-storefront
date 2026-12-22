@@ -26,6 +26,7 @@ import {
 } from '$lib/server/openrouter';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { isStatsAuthorized } from '$lib/server/statsAuth';
 import type {
 	ClustersFile,
 	ClusterShard,
@@ -246,14 +247,14 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
 	return out;
 }
 
-export const GET: RequestHandler = async ({ url, fetch, platform }) => {
-	const slugParam = (url.searchParams.get('slug') || '').trim().toLowerCase();
-	const nameParam = (url.searchParams.get('name') || '').trim();
+export const GET: RequestHandler = async ({ url, fetch, platform, cookies }) => {
+	const slugParam = (url.searchParams.get('slug') || '').trim().toLowerCase().slice(0, 120);
+	const nameParam = (url.searchParams.get('name') || '').trim().slice(0, 120);
 	let houseParam = normalizeHouseNumber(url.searchParams.get('house'));
 	let zipParam = normalizeZip5(url.searchParams.get('zip'));
 	const seedBblParam = (url.searchParams.get('bbl') || '').replace(/\D/g, '');
 	const seedBbl = /^[1-5]\d{9}$/.test(seedBblParam) ? seedBblParam : null;
-	const refresh = url.searchParams.get('refresh') === '1';
+	const refresh = url.searchParams.get('refresh') === '1' && isStatsAuthorized(cookies).authorized;
 
 	let seedName = nameParam || slugParam.replace(/-/g, ' ').trim();
 	let seedContactPerson: string | null = null;
@@ -897,6 +898,7 @@ export const GET: RequestHandler = async ({ url, fetch, platform }) => {
 	type DofSfRow = {
 		borough_block_lot?: string;
 		reporting_year?: string;
+		filing_due_date?: string;
 		vacant_on_12_31?: string;
 		vacant_6_30_or_date_sold?: string;
 		property_street_address_or?: string;
@@ -967,9 +969,10 @@ export const GET: RequestHandler = async ({ url, fetch, platform }) => {
 					'https://data.cityofnewyork.us/resource/92iy-9c3n.json?' +
 						new URLSearchParams({
 							$select:
-								'borough_block_lot,reporting_year,vacant_on_12_31,vacant_6_30_or_date_sold,property_street_address_or,property_street,unit_number,unit',
-							$where: `borough_block_lot in (${inList})`,
-							$limit: '400'
+								'borough_block_lot,reporting_year,filing_due_date,vacant_on_12_31,vacant_6_30_or_date_sold,property_street_address_or,property_street,unit_number,unit',
+							$where: `borough_block_lot in (${inList}) AND reporting_year >= '2023'`,
+							$order: 'reporting_year DESC',
+							$limit: '600'
 						}).toString(),
 					7000
 				);

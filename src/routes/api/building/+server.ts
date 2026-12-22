@@ -1013,6 +1013,7 @@ async function fetchFreshDossier(
 		for (const row of slaInactiveRows) {
 			const premAddr = (row.actual_address_of_premises || '').trim();
 			if (!premAddr || !addressMatchesBuildingFrontages(premAddr, buildingFrontages)) continue;
+			if (isDbaLessSlaHoldingEntity(row.dba, row.legalname, false)) continue;
 			const name = cleanArchiveBusinessName(row.dba, row.legalname);
 			if (!name || name.length < 2) continue;
 			const firstDate = (row.original_issue_date || '').slice(0, 10) || null;

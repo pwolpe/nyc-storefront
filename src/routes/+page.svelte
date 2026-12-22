@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { replaceState } from '$app/navigation';
 	import type { PageData } from './$types';
 	import { parseMapLens, type MapLens } from '$lib/lens';
 	import TopBar from '$lib/components/TopBar.svelte';
@@ -19,7 +20,7 @@
 			const u = new URL(window.location.href);
 			if (next === 'storefronts') u.searchParams.delete('lens');
 			else u.searchParams.set('lens', next);
-			window.history.replaceState({}, '', u.toString());
+			replaceState(u, page.state);
 		}
 	}
 </script>

@@ -45,6 +45,14 @@ export class ClientCache<T> {
 		this.map.delete(key);
 	}
 
+	deleteByPrefix(prefix: string): void {
+		for (const k of this.map.keys()) {
+			if (k === prefix || k.startsWith(`${prefix}:`)) {
+				this.map.delete(k);
+			}
+		}
+	}
+
 	/** Deduplicates concurrent fetches (e.g. hover prefetch + click!) */
 	async getOrFetch(key: string, fetcher: () => Promise<T | null>): Promise<T | null> {
 		const hit = this.get(key);

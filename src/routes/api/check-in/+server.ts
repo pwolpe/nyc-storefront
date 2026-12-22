@@ -7,6 +7,7 @@ import {
 	isBotRequest
 } from '$lib/server/aiGuard';
 import { recordLiveReconciliation } from '$lib/server/liveLedger';
+import { invalidateBuildingBriefCache } from '$lib/server/briefCache';
 import {
 	callOpenRouter,
 	getDefaultModel,
@@ -66,7 +67,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		);
 	}
 
-	const ip = getClientIpSafe(getClientAddress);
+	const ip = getClientIpSafe(getClientAddress, request);
 	if (checkAiRateLimit('check-in', ip, 10, 1000 * 60 * 10)) {
 		return json(
 			{ accepted: false, reason: 'Too many check-ins from this connection — please wait a few minutes.' },
@@ -255,6 +256,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		if (!saved) {
 			return json({ accepted: false, reason: 'Could not save verified update.' }, { status: 500 });
 		}
+
+		invalidateBuildingBriefCache(bbl);
 
 		return json({
 			accepted: true,

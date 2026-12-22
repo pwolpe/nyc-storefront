@@ -768,12 +768,12 @@ export function buildUnifiedTimeline(params: {
 		});
 	}
 
-	for (const lit of (residential?.hpdLitigation?.recentCases || []).slice(0, 2)) {
+	for (const [idx, lit] of (residential?.hpdLitigation?.recentCases || []).slice(0, 2).entries()) {
 		if (!lit.date) continue;
 		const yr = parseYearFromDate(lit.date) || 2024;
 		const isOpen = !/closed|dismiss|discontinued|settled/i.test(lit.status);
 		events.push({
-			id: `hpdlit-${lit.date}-${lit.type}`,
+			id: `hpdlit-${lit.date}-${lit.type}-${idx}`,
 			date: lit.date,
 			dateLabel: formatEventDate(lit.date),
 			year: yr,

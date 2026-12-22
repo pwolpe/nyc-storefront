@@ -46,6 +46,8 @@ test('path sanitization & classification filters internal routes and extracts cl
 	assert.equal(sanitizePath('/stats'), null);
 	assert.equal(sanitizePath('/api/v'), null);
 	assert.equal(sanitizePath('/health'), null);
+	assert.equal(sanitizePath('//evil.com/phish'), null);
+	assert.equal(sanitizePath('/\\evil.com'), null);
 	assert.equal(sanitizePath('/cluster/c-102/?foo=1#bar'), '/cluster/c-102');
 
 	assert.deepEqual(classifyPath('/'), { section: 'City Map', clusterId: null, isBuilding: false });

@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/stores';
+	import { replaceState } from '$app/navigation';
 	import type { PageData } from './$types';
 	import type {
 		ClusterProps,
@@ -75,13 +76,13 @@
 		viewMode = next;
 		showCount = 40;
 		if (next === 'dining') {
-			ensureDiningRadar();
+			untrack(() => ensureDiningRadar());
 		}
 		if (typeof window !== 'undefined') {
 			const u = new URL(window.location.href);
 			if (next === 'dining') u.searchParams.set('view', 'dining');
 			else u.searchParams.delete('view');
-			window.history.replaceState({}, '', u.toString());
+			replaceState(u, $page.state);
 		}
 	}
 
@@ -118,22 +119,28 @@
 		return Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
 	}
 
-	onMount(async () => {
-		const initialView = $page.url.searchParams.get('view');
-		const initialLane = $page.url.searchParams.get('lane');
-		if (initialView === 'dining') {
+	// Reactively sync ?view= and ?lane= changes (including client-side navigation & Back/Forward)
+	$effect(() => {
+		const qView = $page.url.searchParams.get('view');
+		const qLane = $page.url.searchParams.get('lane');
+		if (qView === 'dining') {
 			viewMode = 'dining';
 			if (
-				initialLane === 'just_opened' ||
-				initialLane === 'liquor_pending' ||
-				initialLane === 'honors' ||
-				initialLane === 'buildout' ||
-				initialLane === 'all_radar'
+				qLane === 'just_opened' ||
+				qLane === 'liquor_pending' ||
+				qLane === 'honors' ||
+				qLane === 'buildout' ||
+				qLane === 'all_radar'
 			) {
-				diningLane = initialLane;
+				diningLane = qLane;
 			}
-			ensureDiningRadar();
+			untrack(() => ensureDiningRadar());
+		} else {
+			viewMode = 'all';
 		}
+	});
+
+	onMount(async () => {
 		const [, changesRes] = await Promise.all([
 			liveSignals.ensurePulse(),
 			fetch('/api/daily-changes?hours=720')
@@ -691,7 +698,7 @@
 					<div class="corr-list">
 						{#each buzzingDiningCorridors as c (c.cid)}
 							<a
-								href="/cluster/{c.cid}?overlay=activity"
+								href="/cluster/{c.cid}?lens=dining"
 								class="corr-row"
 								onmouseenter={() => warmClusterShard(c.cid)}
 							>

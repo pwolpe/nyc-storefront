@@ -912,9 +912,13 @@ export function resolveFocusedTenantScope(opts: {
 		: (opts.latestDofTotal ?? 0);
 	const unitCount = Math.max(doorwayDofTotal, uniqueActive.length);
 
-	// Activate the Tenant Lens ONLY when this doorway actually shares space with another active business
-	// (e.g. Dante + Somssi both at 79 MacDougal St, or a former tenant on a multi-tenant shared address).
-	const isSharedAddressMultiBay = coTenants.length >= 1 && (uniqueActive.length >= 2 || unitCount >= 2);
+	// Activate the Tenant Lens when this doorway shares space with another active business
+	// (e.g. Dante + Somssi both at 79 MacDougal St) OR when a multi-doorway building lets the user
+	// click the primary doorway's active tenant tab (e.g. Gourmet Deli on a corner lot whose side door was evicted).
+	const hasOtherDoorways = !opts.focusedSpace && opts.ledger.spaces.length >= 2;
+	const isSharedAddressMultiBay =
+		(coTenants.length >= 1 && (uniqueActive.length >= 2 || unitCount >= 2)) ||
+		(hasOtherDoorways && Boolean(matchedTenant));
 	if (!isSharedAddressMultiBay) {
 		return {
 			...empty,

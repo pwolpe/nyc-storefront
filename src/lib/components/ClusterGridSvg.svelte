@@ -88,6 +88,15 @@
 	let hoveredNeighborId = $state<string | null>(null);
 	let hoveredDiningKey = $state<string | null>(null);
 
+	// Reset transient hover state whenever client-side navigating to a different cluster
+	$effect(() => {
+		const _cid = shard.cluster.id;
+		hoveredSeg = null;
+		hoveredContext = null;
+		hoveredNeighborId = null;
+		hoveredDiningKey = null;
+	});
+
 	const dofYear = $derived(
 		clustersData.meta.latestDofYear ??
 			clustersData.meta.dofHistory?.[clustersData.meta.dofHistory.length - 1]?.year ??
@@ -146,7 +155,7 @@
 	}
 
 	const activeSeg = $derived.by(() => {
-		if (hoveredSeg) return hoveredSeg;
+		if (hoveredSeg && shard.segments.some((s) => s.id === hoveredSeg!.id)) return hoveredSeg;
 		if (highlightedSegId) {
 			return shard.segments.find((s) => s.id === highlightedSegId) || null;
 		}
@@ -764,65 +773,26 @@
 	// (matching the City Map visual language 1-for-1 instead of coloring entire 600ft street lines!)
 	const projectedDiningDots = $derived.by<ProjectedDiningDot[]>(() => {
 		if (lens !== 'dining') return [];
-		const raw: Array<Omit<ProjectedDiningDot, 'x' | 'y'> & { lng: number; lat: number }> = [];
+		type RawDot = Omit<ProjectedDiningDot, 'x' | 'y'> & { lng: number; lat: number };
+		const starItems: RawDot[] = [];
+		const bibItems: RawDot[] = [];
+		const radarItems: RawDot[] = [];
 		const seen = new Set<string>();
+		const normKey = (bbl: string, name: string) =>
+			`${bbl}:${name.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
 
-		// Openings & Pending first (lower z-order so Michelin gold stars sit crisply on top)
-		for (const it of diningRadar) {
-			if (it.stage === 'buildout') continue;
-			if (!Number.isFinite(it.lat) || !Number.isFinite(it.lng)) continue;
-			const key = `${it.bbl}:${it.name}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			const isPending = it.stage === 'liquor_pending';
-			raw.push({
-				key,
-				name: it.name,
-				kind: isPending ? 'liquor_pending' : 'just_opened',
-				badge: isPending ? 'Liquor Pending' : 'Just Opened',
-				sub: it.previousTenant ? `Prev: ${it.previousTenant}` : it.address,
-				href: `/cluster/${it.cid}/block/${it.sid}/building/${it.bbl}?tenant=${encodeURIComponent(it.name)}`,
-				sid: it.sid,
-				r: isPending ? 6.2 : 5.2,
-				color: isPending ? '#d97706' : '#059669',
-				lng: it.lng,
-				lat: it.lat
-			});
-		}
-
-		// Bib Gourmand & James Beard next
-		for (const h of diningHonors) {
-			const isStar = h.michelin === '3-star' || h.michelin === '2-star' || h.michelin === '1-star';
-			if (isStar) continue;
-			if (!Number.isFinite(h.lat) || !Number.isFinite(h.lng)) continue;
-			const key = `${h.bbl}:${h.name}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
-			raw.push({
-				key,
-				name: h.name,
-				kind: 'bib_or_beard',
-				badge: h.michelin === 'bib-gourmand' ? 'Bib Gourmand' : 'James Beard',
-				sub: `${h.cuisine} · ${h.address}`,
-				href: `/cluster/${h.cid}/block/${h.sid}/building/${h.bbl}?tenant=${encodeURIComponent(h.name)}`,
-				sid: h.sid,
-				r: 7.4,
-				color: '#be123c',
-				lng: h.lng,
-				lat: h.lat
-			});
-		}
-
-		// Michelin Stars on top!
+		// Deduplicate highest-priority honors FIRST so Michelin stars / James Beard / Bib Gourmand
+		// are never overwritten when the same restaurant also has a recent SLA/DOHMH radar entry!
 		for (const h of diningHonors) {
 			const isStar = h.michelin === '3-star' || h.michelin === '2-star' || h.michelin === '1-star';
 			if (!isStar) continue;
 			if (!Number.isFinite(h.lat) || !Number.isFinite(h.lng)) continue;
 			const key = `${h.bbl}:${h.name}`;
-			if (seen.has(key)) continue;
-			seen.add(key);
+			const dk = normKey(h.bbl, h.name);
+			if (seen.has(dk)) continue;
+			seen.add(dk);
 			const stars = h.michelin === '3-star' ? '★★★' : h.michelin === '2-star' ? '★★' : '★';
-			raw.push({
+			starItems.push({
 				key,
 				name: h.name,
 				kind: 'michelin_star',
@@ -837,19 +807,72 @@
 			});
 		}
 
-		// Project & gently de-collide overlapping dots on the same building/corner
+		for (const h of diningHonors) {
+			const isStar = h.michelin === '3-star' || h.michelin === '2-star' || h.michelin === '1-star';
+			if (isStar) continue;
+			if (!Number.isFinite(h.lat) || !Number.isFinite(h.lng)) continue;
+			const key = `${h.bbl}:${h.name}`;
+			const dk = normKey(h.bbl, h.name);
+			if (seen.has(dk)) continue;
+			seen.add(dk);
+			bibItems.push({
+				key,
+				name: h.name,
+				kind: 'bib_or_beard',
+				badge: h.michelin === 'bib-gourmand' ? 'Bib Gourmand' : 'James Beard',
+				sub: `${h.cuisine} · ${h.address}`,
+				href: `/cluster/${h.cid}/block/${h.sid}/building/${h.bbl}?tenant=${encodeURIComponent(h.name)}`,
+				sid: h.sid,
+				r: 7.4,
+				color: '#be123c',
+				lng: h.lng,
+				lat: h.lat
+			});
+		}
+
+		for (const it of diningRadar) {
+			if (it.stage === 'buildout') continue;
+			if (!Number.isFinite(it.lat) || !Number.isFinite(it.lng)) continue;
+			const key = `${it.bbl}:${it.name}`;
+			const dk = normKey(it.bbl, it.name);
+			if (seen.has(dk)) continue;
+			seen.add(dk);
+			const isPending = it.stage === 'liquor_pending';
+			radarItems.push({
+				key,
+				name: it.name,
+				kind: isPending ? 'liquor_pending' : 'just_opened',
+				badge: isPending ? 'Liquor Pending' : 'Just Opened',
+				sub: it.previousTenant ? `Prev: ${it.previousTenant}` : it.address,
+				href: `/cluster/${it.cid}/block/${it.sid}/building/${it.bbl}?tenant=${encodeURIComponent(it.name)}`,
+				sid: it.sid,
+				r: isPending ? 6.2 : 5.2,
+				color: isPending ? '#d97706' : '#059669',
+				lng: it.lng,
+				lat: it.lat
+			});
+		}
+
+		// Paint radar first, then Bib/Beard, then Michelin gold stars crisply on top!
+		const raw = [...radarItems, ...bibItems, ...starItems];
+
+		// Project & gently de-collide overlapping dots on dense food halls / corners with an expanding spiral
 		const placed: ProjectedDiningDot[] = [];
 		for (const item of raw) {
-			let [x, y] = blueprint.toSvg(item.lng, item.lat);
-			if (x < FRAME_L + 6 || x > FRAME_R - 6 || y < FRAME_T + 6 || y > FRAME_B - 6) continue;
+			const [x0, y0] = blueprint.toSvg(item.lng, item.lat);
+			if (x0 < FRAME_L + 6 || x0 > FRAME_R - 6 || y0 < FRAME_T + 6 || y0 > FRAME_B - 6) continue;
+			let x = x0;
+			let y = y0;
 			let tries = 0;
 			while (
-				tries < 8 &&
+				tries < 14 &&
 				placed.some((p) => Math.hypot(p.x - x, p.y - y) < 10.5)
 			) {
-				const angle = (tries * Math.PI) / 3 + 0.4;
-				x = Number((x + Math.cos(angle) * 9).toFixed(1));
-				y = Number((y + Math.sin(angle) * 9).toFixed(1));
+				const ring = 1 + Math.floor(tries / 6);
+				const angle = ((tries % 6) * Math.PI) / 3 + 0.4 + ring * 0.25;
+				const dist = ring * 10.5;
+				x = Number(Math.max(FRAME_L + 8, Math.min(FRAME_R - 8, x0 + Math.cos(angle) * dist)).toFixed(1));
+				y = Number(Math.max(FRAME_T + 8, Math.min(FRAME_B - 8, y0 + Math.sin(angle) * dist)).toFixed(1));
 				tries++;
 			}
 			placed.push({ ...item, x, y });
@@ -984,6 +1007,15 @@
 		<div class="bp-overlay-banner is-activity">
 			<span class="ob-copy">
 				<strong>{liveLabels.fullRange} Live Changes:</strong> Highlighting {activitySegCount} {activitySegCount === 1 ? 'block' : 'blocks'} with post-DOF reopenings (green), closings/evictions (red), or active filings.
+			</span>
+			<div class="ob-actions">
+				<button type="button" class="ob-clear" onclick={() => onOverlayChange('none')}>Clear</button>
+			</div>
+		</div>
+	{:else if lens === 'storefronts' && safetySpotlight}
+		<div class="bp-overlay-banner is-activity">
+			<span class="ob-copy">
+				<strong>Vision Zero 2029 Corridors:</strong> Highlighting {safetySegCount} high-crash priority {safetySegCount === 1 ? 'block' : 'blocks'} in this cluster.
 			</span>
 			<div class="ob-actions">
 				<button type="button" class="ob-clear" onclick={() => onOverlayChange('none')}>Clear</button>

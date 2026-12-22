@@ -110,7 +110,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		return json(baseline);
 	}
 
-	const ip = getClientIpSafe(getClientAddress);
+	const ip = getClientIpSafe(getClientAddress, request);
 	if (checkAiRateLimit('vacancy-diagnosis', ip, 40, 1000 * 60 * 10)) {
 		return json(baseline);
 	}

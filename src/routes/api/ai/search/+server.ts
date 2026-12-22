@@ -8,7 +8,7 @@ import type {
 	SegmentSummary
 } from '$lib/types';
 import { buildLivePulsePayload } from '$lib/server/pulseIndex';
-import { dedupeInFlight, isBotRequest } from '$lib/server/aiGuard';
+import { dedupeInFlight, getClientIpSafe, isBotRequest } from '$lib/server/aiGuard';
 import {
 	callOpenRouter,
 	callOpenRouterDecision,
@@ -55,6 +55,16 @@ interface AiSearchResponse {
 
 const searchCache = new Map<string, { at: number; data: AiSearchResponse }>();
 const CACHE_TTL_MS = 1000 * 60 * 30;
+const MAX_SEARCH_CACHE = 400;
+
+function setSearchCache(key: string, data: AiSearchResponse): void {
+	if (searchCache.has(key)) searchCache.delete(key);
+	searchCache.set(key, { at: Date.now(), data });
+	if (searchCache.size > MAX_SEARCH_CACHE) {
+		const oldest = searchCache.keys().next().value;
+		if (oldest !== undefined) searchCache.delete(oldest);
+	}
+}
 let cachedClusters: ClustersFile | null = null;
 let cachedCorridorCtx: CorridorContextFile | null = null;
 let cachedCatalogText = '';
@@ -143,6 +153,7 @@ async function loadClusters(fetchFn: typeof fetch): Promise<{
 	]);
 
 	if (clustersRes) {
+		if (!clustersRes.ok) throw new Error(`Failed to load cluster catalog (${clustersRes.status})`);
 		cachedClusters = (await clustersRes.json()) as ClustersFile;
 	}
 	if (ctxRes && ctxRes.ok) {
@@ -255,7 +266,8 @@ async function resolveAddressToTarget(
 } | null> {
 	try {
 		const res = await globalThis.fetch(
-			`https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(addressQuery)}&size=1`
+			`https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(addressQuery)}&size=1`,
+			{ signal: AbortSignal.timeout(3500) }
 		);
 		if (!res.ok) return null;
 		const geo = await res.json();
@@ -414,13 +426,7 @@ export const POST: RequestHandler = async ({ request, fetch, platform, getClient
 		return json({ configured: true, answer: '', results: [] } satisfies AiSearchResponse);
 	}
 
-	const clientIp = (() => {
-		try {
-			return getClientAddress();
-		} catch {
-			return 'unknown';
-		}
-	})();
+	const clientIp = getClientIpSafe(getClientAddress, request);
 	if (isSearchRateLimited(clientIp)) {
 		return json(
 			{
@@ -465,7 +471,7 @@ export const POST: RequestHandler = async ({ request, fetch, platform, getClient
 					answer: OFF_TOPIC_REPLY,
 					results: []
 				};
-				searchCache.set(cacheKey, { at: Date.now(), data: blocked });
+				setSearchCache(cacheKey, blocked);
 				return json(blocked);
 			}
 			if (intentAns?.choice === 'nyc_area_analytics' && intentAns.confidence >= 0.8) {
@@ -581,15 +587,15 @@ ${catalog}`;
 		};
 
 		if (responseData.answer || responseData.results.length > 0) {
-			searchCache.set(cacheKey, { at: Date.now(), data: responseData });
+			setSearchCache(cacheKey, responseData);
 		}
 		return json(responseData);
-	} catch (e) {
+	} catch {
 		return json({
 			configured: true,
 			answer: '',
 			results: [],
-			error: e instanceof Error ? e.message : 'AI search failed'
+			error: 'AI search is temporarily unavailable.'
 		} satisfies AiSearchResponse);
 	}
 };

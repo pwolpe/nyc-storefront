@@ -60,7 +60,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		return json({ error: 'AI is not configured on this server.' }, { status: 503 });
 	}
 
-	const ip = getClientIpSafe(getClientAddress);
+	const ip = getClientIpSafe(getClientAddress, request);
 	if (checkAiRateLimit('building-ask', ip, 25, 1000 * 60 * 10)) {
 		return json({ error: 'Rate limit reached — please try again in a few minutes.' }, { status: 429 });
 	}
@@ -85,7 +85,11 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	}
 
 	const useOnline = questionNeedsLiveWeb(question);
-	const cacheKey = `${bbl}:${useOnline ? 'web' : 'rec'}:${question.toLowerCase().replace(/\s+/g, ' ')}`;
+	let ctxHash = 5381;
+	for (let i = 0; i < context.length; i++) {
+		ctxHash = ((ctxHash << 5) + ctxHash) ^ context.charCodeAt(i);
+	}
+	const cacheKey = `${bbl}:${useOnline ? 'web' : 'rec'}:${(ctxHash >>> 0).toString(36)}:${question.toLowerCase().replace(/\s+/g, ' ')}`;
 	const hit = askCache.get(cacheKey);
 	if (hit) return json(hit);
 

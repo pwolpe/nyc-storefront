@@ -259,6 +259,15 @@
 		return retail.find((p) => Boolean(p.photoName)) ?? retail[0] ?? null;
 	});
 
+	let lastPlacePhotoName = '';
+	$effect(() => {
+		const nextName = primaryLivePlace?.photoName || '';
+		if (nextName !== lastPlacePhotoName) {
+			lastPlacePhotoName = nextName;
+			placeImgFailed = false;
+		}
+	});
+
 	const placePhotoSrc = $derived(
 		primaryLivePlace?.photoName && !placeImgFailed
 			? `/api/place-photo?name=${encodeURIComponent(primaryLivePlace.photoName)}`
@@ -541,9 +550,18 @@
 		return '#3f3f3c';
 	});
 
+	let mapRenderSeq = 0;
+
 	async function renderMap(targetMode: 'parcel' | 'aerial') {
 		if (!mapContainer || dossier.lat === null || dossier.lng === null) return;
+		const seq = ++mapRenderSeq;
+		const expectedBbl = dossier.bbl;
 		const maplibregl = (await import('maplibre-gl')).default;
+
+		// Bail cleanly if unmounted, navigated to another building, or switched modes during dynamic import
+		if (seq !== mapRenderSeq || !mapContainer || mode !== targetMode || dossier.bbl !== expectedBbl) {
+			return;
+		}
 
 		if (mapInstance) {
 			mapInstance.remove();

@@ -432,22 +432,27 @@
 					const suffix = qs.toString() ? `?${qs.toString()}` : '';
 					await goto(`/cluster/${cid}/block/${bestSeg.id}/building/${preferredBbl}${suffix}`);
 				} else {
-					await goto(`/cluster/${cid}/block/${bestSeg.id}`);
+					await goto(withLens(`/cluster/${cid}/block/${bestSeg.id}`, lens));
 				}
 				closeSearch();
 				return true;
 			}
 		}
 
-		await goto(`/cluster/${cid}`);
+		await goto(withLens(`/cluster/${cid}`, lens));
 		closeSearch();
 		return true;
 	}
+
+	let aiSearchAbort: AbortController | null = null;
 
 	async function runAiSearch(rawQ?: string) {
 		const q = (rawQ ?? query).trim();
 		if (q.length < 3) return;
 		if (rawQ) query = rawQ;
+		aiSearchAbort?.abort();
+		const ctrl = new AbortController();
+		aiSearchAbort = ctrl;
 		open = true;
 		aiLoading = true;
 		aiError = '';
@@ -460,9 +465,11 @@
 			const res = await fetch('/api/ai/search', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ query: q })
+				body: JSON.stringify({ query: q }),
+				signal: ctrl.signal
 			});
 			const data = await res.json();
+			if (ctrl.signal.aborted) return;
 			if (!data.configured) {
 				aiError = 'Add OPENROUTER_API_KEY in .env to enable AI search.';
 			} else if (data.error) {
@@ -474,10 +481,13 @@
 					aiError = 'No matching NYC blocks or clusters found.';
 				}
 			}
-		} catch {
+		} catch (e) {
+			if ((e as { name?: string })?.name === 'AbortError' || ctrl.signal.aborted) return;
 			aiError = 'AI search failed — try an address or neighborhood name.';
 		} finally {
-			aiLoading = false;
+			if (aiSearchAbort === ctrl) {
+				aiLoading = false;
+			}
 		}
 	}
 
@@ -606,6 +616,9 @@
 	}
 
 	function closeSearch() {
+		aiSearchAbort?.abort();
+		aiSearchAbort = null;
+		aiLoading = false;
 		open = false;
 		query = '';
 		activeIdx = -1;
@@ -733,7 +746,7 @@
 				id: `cluster:${i}`,
 				run: async () => {
 					closeSearch();
-					await goto(`/cluster/${cid}`);
+					await goto(withLens(`/cluster/${cid}`, lens));
 				}
 			});
 		}
@@ -900,7 +913,7 @@
 				<span class="sep" aria-hidden="true">/</span>
 				{#if building}
 					<a
-						href="/cluster/{cluster.id}/block/{block.id}"
+						href={withLens(`/cluster/${cluster.id}/block/${block.id}`, lens)}
 						class="crumb"
 						title={block.label}
 					>
@@ -986,7 +999,7 @@
 						}
 					}}
 					onkeydown={onInputKeydown}
-					placeholder="Address, business, manager, or ask…"
+					placeholder="Address, business, or ask…"
 					role="combobox"
 					aria-label="Search NYC addresses, businesses, managing agents, or ask a question"
 					aria-expanded={showDropdown}
@@ -1961,10 +1974,11 @@
 		.bar-right {
 			width: 100%;
 			gap: 6px;
+			flex-wrap: wrap;
 		}
 		.search-shell {
-			flex: 1 1 0%;
-			min-width: 0;
+			flex: 1 1 180px;
+			min-width: 140px;
 		}
 		.find-form {
 			width: 100%;

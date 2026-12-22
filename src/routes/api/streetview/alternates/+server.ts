@@ -185,7 +185,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		} satisfies StreetViewAlternatesResponse);
 	}
 
-	const clientIp = getClientIpSafe(getClientAddress);
+	const clientIp = getClientIpSafe(getClientAddress, request);
 	if (checkAiRateLimit('sv-alternates', clientIp, 45, 1000 * 60 * 10)) {
 		return json({ error: 'Rate limit reached' }, { status: 429 });
 	}

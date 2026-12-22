@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
+	import { replaceState } from '$app/navigation';
 	import type { PageData } from './$types';
 	import type {
 		BlockLot,
@@ -47,11 +48,22 @@
 		hotspots: SafetyHotspot[];
 	} | null>(null);
 
+	let blockSafetyError = $state(false);
+	let blockDiningAbort: AbortController | null = null;
+	let blockSafetyAbort: AbortController | null = null;
+
 	async function loadBlockDining(cid: string) {
 		if (blockDiningData?.clusterId === cid) return;
+		blockDiningAbort?.abort();
+		const ctrl = new AbortController();
+		blockDiningAbort = ctrl;
 		try {
-			const res = await fetch(`/api/dining-radar?cluster=${encodeURIComponent(cid)}`);
-			if (res.ok) blockDiningData = await res.json();
+			const res = await fetch(`/api/dining-radar?cluster=${encodeURIComponent(cid)}`, {
+				signal: ctrl.signal
+			});
+			if (res.ok && !ctrl.signal.aborted && cluster.id === cid) {
+				blockDiningData = await res.json();
+			}
 		} catch {
 			// non-fatal
 		}
@@ -59,16 +71,27 @@
 
 	async function loadBlockSafety(sid: string, cid: string) {
 		if (blockSafetyData?.segmentId === sid) return;
+		blockSafetyAbort?.abort();
+		const ctrl = new AbortController();
+		blockSafetyAbort = ctrl;
+		blockSafetyError = false;
 		try {
 			const res = await fetch(
-				`/api/safety?segment=${encodeURIComponent(sid)}&cluster=${encodeURIComponent(cid)}`
+				`/api/safety?segment=${encodeURIComponent(sid)}&cluster=${encodeURIComponent(cid)}`,
+				{ signal: ctrl.signal }
 			);
 			if (res.ok) {
 				const raw = await res.json();
-				blockSafetyData = { segmentId: sid, ...raw };
+				if (!ctrl.signal.aborted && seg.id === sid) {
+					blockSafetyData = { segmentId: sid, ...raw };
+				}
+			} else if (!ctrl.signal.aborted && seg.id === sid) {
+				blockSafetyError = true;
 			}
-		} catch {
-			// non-fatal
+		} catch (e) {
+			if ((e as { name?: string })?.name !== 'AbortError' && seg.id === sid) {
+				blockSafetyError = true;
+			}
 		}
 	}
 
@@ -78,7 +101,7 @@
 			const u = new URL(window.location.href);
 			if (next === 'storefronts') u.searchParams.delete('lens');
 			else u.searchParams.set('lens', next);
-			window.history.replaceState({}, '', u.toString());
+			replaceState(u, page.state);
 		}
 		if (next === 'dining') void loadBlockDining(cluster.id);
 		if (next === 'safety') void loadBlockSafety(seg.id, cluster.id);
@@ -89,8 +112,10 @@
 		const sid = seg.id;
 		const urlLens = parseMapLens(page.url.searchParams.get('lens'));
 		activeLens = urlLens;
-		if (urlLens === 'dining') void loadBlockDining(cid);
-		if (urlLens === 'safety') void loadBlockSafety(sid, cid);
+		untrack(() => {
+			if (urlLens === 'dining') void loadBlockDining(cid);
+			if (urlLens === 'safety') void loadBlockSafety(sid, cid);
+		});
 	});
 	const vzCluster = $derived(data.corridorContext?.byCluster?.[cluster.id]?.visionZero ?? null);
 	const vzCorridorName = $derived(vzCluster?.segmentCorridor?.[seg.id] ?? null);
@@ -774,7 +799,7 @@
 							Borders
 							{#each seg.dividingClusters as dc, i}
 								{#if i > 0}, {/if}
-								<a href="/cluster/{dc.id}" class="border-link" title="{dc.name} ({pct(dc.vacancy_rate, 1)} vacancy)">
+								<a href={withLens(`/cluster/${dc.id}`, activeLens)} class="border-link" title="{dc.name} ({pct(dc.vacancy_rate, 1)} vacancy)">
 									{dc.name.split(':')[0].trim()} ↗
 								</a>
 							{/each}
@@ -915,6 +940,8 @@
 							<span>DOT Priority Corner ({vzPriorityCorner})</span>
 						{/if}
 					</div>
+				{:else if blockSafetyError}
+					<p class="lb-empty">NYPD collision history temporarily unavailable for this block.</p>
 				{:else}
 					<p class="lb-empty">Loading NYPD pedestrian &amp; cyclist collision history for this block…</p>
 				{/if}

@@ -28,7 +28,11 @@ import {
 	isBotRequest,
 	registerInFlight
 } from '$lib/server/aiGuard';
-import { clearLiveReconciliation, recordLiveReconciliation } from '$lib/server/liveLedger';
+import {
+	clearLiveReconciliation,
+	getLiveReconciliation,
+	recordLiveReconciliation
+} from '$lib/server/liveLedger';
 import { lookupOpeningSignal } from '$lib/server/openingsIndex';
 import { lookupClosingSignal } from '$lib/server/closingsIndex';
 import {
@@ -294,6 +298,7 @@ function deriveLiveReconciliation(opts: {
 	livePlaces: LivePlaceSignal[];
 	verdictTag?: string;
 	summary: string;
+	hasPostDofClosing?: boolean;
 }): LiveReconciliation | null {
 	const latest = opts.dofYears?.[0];
 	if (!latest || latest.total <= 0) return null;
@@ -409,6 +414,37 @@ function deriveLiveReconciliation(opts: {
 				};
 			}
 		}
+	}
+
+	// Case 1.5: Post-DOF commercial eviction or closing recorded, but live web / Places confirms a new tenant is NOW OPEN
+	if (opts.hasPostDofClosing && verdictSaysOpen && !verdictSaysNotOpen) {
+		const foldName = (s: string) =>
+			s
+				.normalize('NFD')
+				.replace(/[\u0300-\u036f]/g, '')
+				.toLowerCase()
+				.replace(/[^a-z0-9]/g, '');
+		const existingTenantNames = new Set((opts.tenants || []).map((t) => foldName(t.name)));
+		const newOp = operationalPlaces.find((p) => {
+			const norm = foldName(p.name);
+			return norm.length >= 3 && !existingTenantNames.has(norm);
+		});
+		const summaryCandidate = extractCandidateNamesFromText(summary).find((n) => {
+			const norm = foldName(n);
+			return norm.length >= 3 && !existingTenantNames.has(norm);
+		});
+		const businessName = newOp?.name || summaryCandidate || 'Re-leased storefront';
+		return {
+			bbl: opts.bbl,
+			status: 'reopened',
+			businessName,
+			rating: newOp?.rating ?? null,
+			reviewCount: newOp?.reviewCount ?? null,
+			primaryType: newOp?.primaryType ?? null,
+			source: newOp ? 'google_places' : 'live_web',
+			verifiedAt: new Date().toISOString(),
+			dofYear
+		};
 	}
 
 	// Case 2: Single storefront filed OPEN in latest DOF, but confirmed CLOSED_PERMANENTLY today
@@ -557,15 +593,18 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		} satisfies BuildingBriefResponse);
 	}
 
-	const bbl = (payload.bbl || '').trim();
-	if (!bbl) {
-		return json({
-			configured: true,
-			summary: '',
-			citations: [],
-			webGrounded: false,
-			error: 'Missing BBL'
-		} satisfies BuildingBriefResponse);
+	const bbl = String(payload.bbl || '').split('.')[0].replace(/\D/g, '').trim();
+	if (!/^[1-5]\d{9}$/.test(bbl)) {
+		return json(
+			{
+				configured: true,
+				summary: '',
+				citations: [],
+				webGrounded: false,
+				error: 'Invalid BBL'
+			} satisfies BuildingBriefResponse,
+			{ status: 400 }
+		);
 	}
 
 	const focusAddress = (payload.focusAddress || '').trim();
@@ -590,6 +629,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			.map((a) => a.split('.')[0].trim())
 			.filter((a) => /^[1-5]\d{9}$/.test(a) && a !== bbl)
 	);
+	const serverVerifiedAliasSet = new Set<string>();
 	// Auto-discover the DOF storefront unit BBL when visiting a condo billing BBL directly (e.g. 1007677501 -> 1007671001)
 	if (payload.address || (payload.lat != null && payload.lng != null)) {
 		// forBbl: a bare 32 m proximity match aliases a storefront-less building to a neighbour's storefront
@@ -599,9 +639,11 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		});
 		if (matchedLoc?.bbl && matchedLoc.bbl !== bbl) {
 			aliasSet.add(matchedLoc.bbl);
+			serverVerifiedAliasSet.add(matchedLoc.bbl);
 		}
 	}
 	const aliasBbls = [...aliasSet];
+	const serverVerifiedAliases = [...serverVerifiedAliasSet];
 	const postDofFiling =
 		lookupOpeningSignal(bbl) ??
 		aliasBbls.map((a) => lookupOpeningSignal(a)).find((s): s is NonNullable<typeof s> => Boolean(s)) ??
@@ -669,17 +711,25 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const activeTenantKey = preTenantScope.active ? preTenantScope.key : '';
 	const cacheKey = buildBriefCacheKey(bbl, focusSlug, activeTenantKey);
 
+	const isProtectedLedgerRecord = (targetBbl: string): boolean => {
+		const existing = getLiveReconciliation(targetBbl);
+		return existing?.source === 'user_photo' || existing?.source === 'admin';
+	};
+
 	const recordReconciliationWithAliases = (rec: LiveReconciliation | null | undefined) => {
 		// Never overwrite the whole building's citywide live ledger when viewing a single space or tenant lens
 		if (focusSlug || activeTenantKey) return;
+		const targets = [bbl, ...serverVerifiedAliases];
 		if (!rec) {
-			clearLiveReconciliation(bbl);
-			for (const alias of aliasBbls) clearLiveReconciliation(alias);
+			for (const t of targets) {
+				if (!isProtectedLedgerRecord(t)) clearLiveReconciliation(t);
+			}
 			return;
 		}
-		recordLiveReconciliation(rec);
-		for (const alias of aliasBbls) {
-			recordLiveReconciliation({ ...rec, bbl: alias });
+		for (const t of targets) {
+			if (!isProtectedLedgerRecord(t)) {
+				recordLiveReconciliation(t === bbl ? rec : { ...rec, bbl: t });
+			}
 		}
 	};
 
@@ -754,13 +804,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				});
 			}
 			return json(shared);
-		} catch (e) {
+		} catch {
 			const errResp: BuildingBriefResponse = {
 				configured: true,
 				summary: '',
 				citations: [],
 				webGrounded: false,
-				error: e instanceof Error ? e.message : 'Field note unavailable'
+				error: 'Field note unavailable'
 			};
 			return wantsStream
 				? new Response(JSON.stringify({ type: 'done', data: errResp }) + '\n', {
@@ -770,7 +820,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		}
 	}
 
-	const clientIp = getClientIpSafe(getClientAddress);
+	const clientIp = getClientIpSafe(getClientAddress, request);
 	if (checkAiRateLimit('building-brief', clientIp, 30, 1000 * 60 * 10)) {
 		const limited: BuildingBriefResponse = {
 			configured: true,
@@ -830,16 +880,6 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					})
 				: [];
 
-		// If caller already navigated away during the Google Places lookup, abort before spending any LLM tokens
-		if (request.signal.aborted) {
-			return {
-				configured: true,
-				summary: '',
-				citations: [],
-				webGrounded: false
-			};
-		}
-
 		// Emit ~250ms ground-truth Places signal immediately so the hero pill & photo tab appear before the LLM starts!
 		if (emit && !isResidentialOnly && livePlaces.length > 0) {
 			const preliminaryReconciliation = deriveLiveReconciliation({
@@ -849,7 +889,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				permits: payload.permits,
 				livePlaces,
 				verdictTag: undefined,
-				summary: ''
+				summary: '',
+				hasPostDofClosing: Boolean(postDofClosing)
 			});
 			emit({
 				type: 'places',
@@ -1262,7 +1303,7 @@ ${JSON.stringify(compactFacts)}`;
 
 			let parsed = cleanWebText(ai.text, ai.citations);
 			let citations = ai.citations;
-			let webGrounded = useOnlineSearch && (ai.citations.length > 0 || true);
+			let webGrounded = useOnlineSearch && ai.citations.length > 0;
 
 			// Detective 2nd-Hop: only for commercial storefronts with an actual stale future-tense phrase or active post-DOF opening filing
 			const followUp = isResidentialOnly
@@ -1282,7 +1323,9 @@ ${JSON.stringify(compactFacts)}`;
 							zipcode: payload.zipcode,
 							lat: payload.lat,
 							lng: payload.lng,
-							candidateNames: draftNames
+							candidateNames: draftNames,
+							alternateAddresses: focusSlug ? [] : allFrontageAddrs,
+							strictSingleAddress: Boolean(focusSlug)
 						});
 						if (namePlaces.length > 0) {
 							const seenNames = new Set(livePlaces.map((p) => p.name.toLowerCase()));
@@ -1388,7 +1431,8 @@ ${parsed.summary}`;
 						permits: payload.permits,
 						livePlaces,
 						verdictTag: parsed.verdictTag,
-						summary: parsed.summary
+						summary: parsed.summary,
+						hasPostDofClosing: Boolean(postDofClosing)
 					});
 			recordReconciliationWithAliases(liveReconciliation);
 
@@ -1429,7 +1473,8 @@ ${parsed.summary}`;
 						permits: payload.permits,
 						livePlaces,
 						verdictTag: parsed.verdictTag,
-						summary: parsed.summary
+						summary: parsed.summary,
+						hasPostDofClosing: Boolean(postDofClosing)
 					});
 			recordReconciliationWithAliases(liveReconciliation);
 			data = {

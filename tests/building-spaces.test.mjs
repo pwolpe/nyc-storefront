@@ -458,3 +458,47 @@ test('resolveFocusedTenantScope activates Tenant Lens for same-address multi-bay
 	assert.equal(buildBriefCacheKey('1005260028', '', ''), '1005260028');
 	assert.equal(buildBriefCacheKey('1005260025', '89-macdougal-st', ''), '1005260025:space:89-macdougal-st');
 });
+
+test('corner lot with 1 active primary tenant and 1 evicted side door allows selecting the primary tenant tab', () => {
+	const ledger = buildBuildingSpaceLedger({
+		primaryAddress: '100 8 Avenue',
+		closingSignal: {
+			bbl: '1007650001',
+			kind: 'evicted',
+			label: 'Commercial eviction · 262 W 15th St (Ground Floor)',
+			detail: 'NYC City Marshal executed commercial lockout on 2025-11-25',
+			date: '2025-11-25',
+			sources: ['MARSHAL'],
+			raw: [{ src: 'MARSHAL', date: '2025-11-25', text: '262 WEST 15TH STREET GROUND FLOOR' }]
+		},
+		activeTenants: [
+			{
+				name: 'Gourmet Deli On 8th Ave',
+				category: 'Deli',
+				source: 'DOHMH',
+				status: 'active',
+				firstDate: '2018-01-01',
+				lastDate: '2026-04-01',
+				inspections: 6,
+				address: '100 8th Ave'
+			}
+		]
+	});
+
+	assert.equal(ledger.spaces.length, 2);
+	const deliScope = resolveFocusedTenantScope({
+		focusedTenant: 'Gourmet Deli On 8th Ave',
+		ledger,
+		latestDofTotal: 2
+	});
+	assert.equal(deliScope.active, true);
+	assert.equal(deliScope.displayName, 'Gourmet Deli On 8th Ave');
+});
+
+test('Queens hyphenated primary address matches its own slug and never fabricates a second frontage', () => {
+	const norm = normalizeFrontageAddress('82-15 Roosevelt Ave');
+	assert.ok(norm);
+	assert.equal(norm.slug, '82-15-roosevelt-ave');
+	const frontages = extractBuildingFrontages({ primaryAddress: '82-15 Roosevelt Ave' });
+	assert.equal(resolveFocusedFrontage(frontages, '82-15-roosevelt-ave'), null);
+});

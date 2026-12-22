@@ -9,6 +9,7 @@ import {
 	restorePreviousReconciliation
 } from '$lib/server/liveLedger';
 import { isStatsAuthorized } from '$lib/server/statsAuth';
+import { invalidateBuildingBriefCache } from '$lib/server/briefCache';
 
 const VALID_STATUSES = new Set<LiveReconciliation['status']>([
 	'reopened',
@@ -24,12 +25,12 @@ export const GET: RequestHandler = ({ cookies, setHeaders }) => {
 	});
 	return json({
 		byBbl: getAllLiveReconciliations(),
-		canModerate: isStatsAuthorized(cookies)
+		canModerate: isStatsAuthorized(cookies).authorized
 	});
 };
 
 export const PATCH: RequestHandler = async ({ request, cookies }) => {
-	if (!isStatsAuthorized(cookies)) {
+	if (!isStatsAuthorized(cookies).authorized) {
 		return json({ error: 'Unauthorized' }, { status: 401 });
 	}
 
@@ -80,11 +81,12 @@ export const PATCH: RequestHandler = async ({ request, cookies }) => {
 	if (!saved) {
 		return json({ error: 'Could not save update (missing business name)' }, { status: 400 });
 	}
+	invalidateBuildingBriefCache(bbl);
 	return json({ ok: true, record: saved });
 };
 
 export const DELETE: RequestHandler = ({ url, cookies }) => {
-	if (!isStatsAuthorized(cookies)) {
+	if (!isStatsAuthorized(cookies).authorized) {
 		return json({ error: 'Unauthorized' }, { status: 401 });
 	}
 
@@ -96,9 +98,11 @@ export const DELETE: RequestHandler = ({ url, cookies }) => {
 	const restorePrev = url.searchParams.get('restorePrevious') === '1';
 	if (restorePrev) {
 		const restored = restorePreviousReconciliation(bbl);
+		invalidateBuildingBriefCache(bbl);
 		return json({ ok: true, bbl, restored });
 	}
 
 	clearLiveReconciliation(bbl);
+	invalidateBuildingBriefCache(bbl);
 	return json({ ok: true, bbl, restored: null });
 };

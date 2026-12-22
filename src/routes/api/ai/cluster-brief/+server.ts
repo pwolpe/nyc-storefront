@@ -132,7 +132,11 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	}
 
 	const id = (payload.id || '').trim();
-	if (!id) return json({ configured: true, summary: '', error: 'Missing id' } satisfies ClusterBriefResponse);
+	if (!/^c-\d+$/.test(id)) {
+		return json({ configured: true, summary: '', error: 'Invalid id' } satisfies ClusterBriefResponse, {
+			status: 400
+		});
+	}
 
 	// Enrich with server-side 2026 openings & closings so the brief ALWAYS matches the live adjusted header
 	try {
@@ -195,7 +199,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		return json({ configured: true, summary: '' } satisfies ClusterBriefResponse);
 	}
 
-	const clientIp = getClientIpSafe(getClientAddress);
+	const clientIp = getClientIpSafe(getClientAddress, request);
 	if (checkAiRateLimit('cluster-brief', clientIp, 30, 1000 * 60 * 10)) {
 		return json(
 			{ configured: true, summary: '', error: 'Rate limit reached' } satisfies ClusterBriefResponse,
@@ -276,11 +280,11 @@ CRITICAL: Explain *why* the vacancy rate looks the way it does — don't just re
 		});
 
 		return json(data);
-	} catch (e) {
+	} catch {
 		return json({
 			configured: true,
 			summary: '',
-			error: e instanceof Error ? e.message : 'Summary unavailable'
+			error: 'Summary unavailable'
 		} satisfies ClusterBriefResponse);
 	}
 };

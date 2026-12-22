@@ -1,5 +1,7 @@
 import { json } from '@sveltejs/kit';
+import { dev } from '$app/environment';
 import { env } from '$env/dynamic/private';
+import { safeEqual } from '$lib/server/statsAuth';
 import type { RequestHandler } from './$types';
 
 const ARCGIS_CHECK_URL =
@@ -32,8 +34,12 @@ export const GET: RequestHandler = async ({ fetch }) => {
 };
 
 export const POST: RequestHandler = async ({ request }) => {
-	const token = env.SYNC_TOKEN;
-	if (token && request.headers.get('authorization') !== `Bearer ${token}`) {
+	const token = (env.SYNC_TOKEN || '').trim();
+	if (!dev && !token) {
+		return json({ error: 'Sync endpoint not configured' }, { status: 403 });
+	}
+	const authHeader = (request.headers.get('authorization') || '').trim();
+	if (token && !safeEqual(authHeader, `Bearer ${token}`)) {
 		return json({ error: 'Unauthorized' }, { status: 401 });
 	}
 
@@ -49,7 +55,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		};
 
 		return json({ ok: true, meta });
-	} catch (err) {
-		return json({ ok: false, error: String(err) }, { status: 502 });
+	} catch {
+		return json({ ok: false, error: 'Upstream data check failed' }, { status: 502 });
 	}
 };

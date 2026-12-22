@@ -194,6 +194,7 @@
 				e.preventDefault();
 				goto(withLens(`/cluster/${spatialNav.down.clusterId}/block/${spatialNav.down.segId}`, lens));
 			} else if (e.key === ' ' && timelineYears.length >= 2) {
+				if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return;
 				e.preventDefault();
 				togglePlayback();
 			}
@@ -202,7 +203,13 @@
 		return () => window.removeEventListener('keydown', onKey);
 	});
 
-	onDestroy(() => stopPlayback());
+	onDestroy(() => {
+		stopPlayback();
+		if (prefetchTimer) {
+			clearTimeout(prefetchTimer);
+			prefetchTimer = null;
+		}
+	});
 
 	function lotStreakAtYear(lot: BlockLot, year: number): number {
 		const bbls = new Set<string>();
@@ -463,6 +470,12 @@
 
 	let selectedLotId = $state<string | null>(null);
 	let hoveredLotId = $state<string | null>(null);
+
+	$effect(() => {
+		const _sid = segment.id;
+		selectedLotId = null;
+		hoveredLotId = null;
+	});
 
 	const allLots = $derived([...displaySideA, ...displaySideB]);
 
@@ -2277,6 +2290,7 @@
 		justify-content: space-between;
 		padding: 0 12px;
 		color: #f4f4f2;
+		overflow: hidden;
 	}
 
 	.roadway::before {
@@ -2381,6 +2395,7 @@
 	@media (max-width: 600px) {
 		.roadway {
 			padding: 0 6px;
+			gap: 4px;
 		}
 		.roadway > * {
 			min-width: 0;
@@ -2388,12 +2403,21 @@
 		.cross-end {
 			padding: 0 3px;
 			gap: 3px;
+			max-width: 34%;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
 		}
 		.road-center {
 			padding: 0 4px;
+			min-width: 0;
+			overflow: hidden;
 		}
 		.road-name {
 			letter-spacing: 0.04em;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
 		}
 		.road-len {
 			display: none;

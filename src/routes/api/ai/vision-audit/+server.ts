@@ -72,7 +72,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	}
 
 	const bbl = String(body.bbl || '').replace(/\D/g, '').slice(0, 10);
-	if (!bbl) return json({ error: 'Missing bbl' }, { status: 400 });
+	if (!/^[1-5]\d{9}$/.test(bbl)) return json({ error: 'Invalid bbl' }, { status: 400 });
 
 	const dofVacant = Number(body.dofVacant) || 0;
 	const dofTotal = Number(body.dofTotal) || 0;
@@ -94,7 +94,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		} satisfies StreetViewAuditResult);
 	}
 
-	const clientIp = getClientIpSafe(getClientAddress);
+	const clientIp = getClientIpSafe(getClientAddress, request);
 	if (checkAiRateLimit('vision-audit', clientIp, 30, 1000 * 60 * 10)) {
 		return json({ error: 'Rate limit reached' }, { status: 429 });
 	}

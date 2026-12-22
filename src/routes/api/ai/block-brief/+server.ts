@@ -80,8 +80,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const sid = (body.segmentId || '').trim().slice(0, 24);
 	const street = (body.streetName || '').trim().slice(0, 80);
 	const between = (body.between || '').trim().slice(0, 80);
-	if (!sid || !street) {
-		return json({ error: 'Missing block identifier' }, { status: 400 });
+	if (!/^seg-\d+$/.test(sid) || (cid && !/^c-\d+$/.test(cid)) || !street) {
+		return json({ error: 'Invalid block identifier' }, { status: 400 });
 	}
 
 	const vzKey = body.safetyCorridor ? 'vz1' : body.priorityCorner ? 'vzc' : 'vz0';
@@ -102,7 +102,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		return json({ configured: true, summary, cached: true });
 	}
 
-	const clientIp = getClientIpSafe(getClientAddress);
+	const clientIp = getClientIpSafe(getClientAddress, request);
 	if (checkAiRateLimit('block-brief', clientIp, 40, 1000 * 60 * 10)) {
 		return json({ configured: true, summary: '' }, { status: 429 });
 	}

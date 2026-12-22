@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
+import { checkAiRateLimit, getClientIpSafe } from '$lib/server/aiGuard';
 import {
 	computeCompassBearing,
 	haversineMeters,
@@ -10,6 +11,12 @@ import {
 import type { RequestHandler } from './$types';
 
 const VALID_PANO_RE = /^[A-Za-z0-9_-]{8,128}$/;
+const NYC_ADDRESS_RE =
+	/\b(?:new\s+york|manhattan|brooklyn|queens|bronx|staten\s+island|ny\b|10\d{3}|11\d{3})\b/i;
+
+function isWithinNycBounds(lat: number, lng: number): boolean {
+	return lat >= 40.47 && lat <= 40.95 && lng >= -74.28 && lng <= -73.68;
+}
 
 function parseBoundedNumber(raw: string | null, min: number, max: number): number | null {
 	if (raw === null || raw.trim() === '') return null;
@@ -34,22 +41,29 @@ async function fetchMetadata(location: string, apiKey: string): Promise<StreetVi
 	}
 }
 
-async function fetchStreetViewImage(params: URLSearchParams): Promise<Response | null> {
+async function fetchStreetViewImage(params: URLSearchParams): Promise<{
+	buf: ArrayBuffer;
+	contentType: string;
+} | null> {
 	const svUrl = `https://maps.googleapis.com/maps/api/streetview?${params.toString()}`;
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 8000);
 	try {
 		const res = await globalThis.fetch(svUrl, { signal: controller.signal });
-		clearTimeout(timer);
 		if (!res.ok) return null;
-		return res;
+		const buf = await res.arrayBuffer();
+		return {
+			buf,
+			contentType: res.headers.get('content-type') || 'image/jpeg'
+		};
 	} catch {
-		clearTimeout(timer);
 		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
-export const GET: RequestHandler = async ({ url, platform }) => {
+export const GET: RequestHandler = async ({ url, platform, request, getClientAddress }) => {
 	const apiKey = (
 		env.GOOGLE_MAPS_API_KEY ||
 		(platform?.env as Record<string, string> | undefined)?.GOOGLE_MAPS_API_KEY ||
@@ -60,14 +74,26 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 		throw error(503, 'Street View API key not configured');
 	}
 
+	const clientIp = getClientIpSafe(getClientAddress, request);
+	if (checkAiRateLimit('streetview', clientIp, 180, 10 * 60 * 1000)) {
+		throw error(429, 'Too many imagery requests');
+	}
+
 	const rawPano = (url.searchParams.get('pano') || '').trim();
 	const pano = VALID_PANO_RE.test(rawPano) ? rawPano : '';
-	const address = (url.searchParams.get('address') || '').trim();
+	const address = (url.searchParams.get('address') || '').trim().slice(0, 140);
 	const latStr = (url.searchParams.get('lat') || '').trim();
 	const lngStr = (url.searchParams.get('lng') || '').trim();
 	const latNum = latStr ? Number(latStr) : NaN;
 	const lngNum = lngStr ? Number(lngStr) : NaN;
 	const hasCoords = Number.isFinite(latNum) && Number.isFinite(lngNum);
+
+	if (hasCoords && !isWithinNycBounds(latNum, lngNum)) {
+		throw error(400, 'Coordinates must be within New York City');
+	}
+	if (!pano && !hasCoords && address && !NYC_ADDRESS_RE.test(address)) {
+		throw error(400, 'Address must be within New York City');
+	}
 
 	let heading = parseBoundedNumber(url.searchParams.get('heading'), 0, 360);
 	const pitch = parseBoundedNumber(url.searchParams.get('pitch'), -30, 45) ?? 4;
@@ -87,18 +113,18 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 			key: apiKey
 		});
 
-	let res: Response | null = null;
+	let img: { buf: ArrayBuffer; contentType: string } | null = null;
 
 	// 1. Primary path: lock onto a pre-validated panorama ID & facade-facing heading
 	if (pano) {
 		const params = baseParams();
 		params.set('pano', pano);
 		if (heading !== null) params.set('heading', String(heading));
-		res = await fetchStreetViewImage(params);
+		img = await fetchStreetViewImage(params);
 	}
 
 	// 2. Fallback / direct caller path (e.g., rotated pano ID or cold OG image URL without pano)
-	if (!res && (address || hasCoords)) {
+	if (!img && (address || hasCoords)) {
 		let resolvedPano = '';
 		let fallbackLocation = hasCoords ? `${latNum},${lngNum}` : address;
 
@@ -172,17 +198,16 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 			params.set('source', 'outdoor');
 		}
 		if (heading !== null) params.set('heading', String(heading));
-		res = await fetchStreetViewImage(params);
+		img = await fetchStreetViewImage(params);
 	}
 
-	if (!res) {
+	if (!img) {
 		throw error(404, 'Street View imagery unavailable for this location');
 	}
 
-	const buf = await res.arrayBuffer();
-	return new Response(buf, {
+	return new Response(img.buf, {
 		headers: {
-			'Content-Type': res.headers.get('content-type') || 'image/jpeg',
+			'Content-Type': img.contentType,
 			'Cache-Control': dev
 				? 'public, max-age=3600'
 				: 'public, max-age=86400, s-maxage=604800'

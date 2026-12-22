@@ -15,7 +15,27 @@ export function isBotRequest(request: Request): boolean {
 	return BOT_UA_RE.test(ua);
 }
 
-export function getClientIpSafe(getClientAddress?: () => string): string {
+export function getClientIpSafe(
+	getClientAddress?: () => string,
+	request?: Request
+): string {
+	// Behind Railway / Cloudflare proxies, prefer proxy-appended client IP so all visitors
+	// do not share one internal proxy IP bucket. Use the rightmost x-forwarded-for entry
+	// (appended by Railway's edge) to resist spoofed leading X-Forwarded-For values.
+	if (request) {
+		const cfIp = (request.headers.get('cf-connecting-ip') || '').trim();
+		if (cfIp) return cfIp;
+		const xff = (request.headers.get('x-forwarded-for') || '').trim();
+		if (xff) {
+			const parts = xff
+				.split(',')
+				.map((p) => p.trim())
+				.filter(Boolean);
+			if (parts.length > 0) return parts[parts.length - 1];
+		}
+		const realIp = (request.headers.get('x-real-ip') || '').trim();
+		if (realIp) return realIp;
+	}
 	if (!getClientAddress) return 'unknown';
 	try {
 		return getClientAddress() || 'unknown';

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import { page } from '$app/state';
+	import { replaceState } from '$app/navigation';
 	import type { PageData } from './$types';
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
@@ -61,34 +62,50 @@
 	} | null>(null);
 	let clusterSafetyLoading = $state(false);
 
+	let clusterDiningInFlightCid = '';
+	let clusterSafetyInFlightCid = '';
+
 	async function loadClusterDining(cid: string) {
-		if (clusterDiningData?.clusterId === cid || clusterDiningLoading) return;
+		if (clusterDiningData?.clusterId === cid || clusterDiningInFlightCid === cid) return;
+		clusterDiningInFlightCid = cid;
 		clusterDiningLoading = true;
 		try {
 			const res = await fetch(`/api/dining-radar?cluster=${encodeURIComponent(cid)}`);
 			if (res.ok) {
-				clusterDiningData = await res.json();
+				const json = await res.json();
+				if (cluster.id === cid) {
+					clusterDiningData = json;
+				}
 			}
 		} catch {
 			// non-fatal
 		} finally {
-			clusterDiningLoading = false;
+			if (clusterDiningInFlightCid === cid) {
+				clusterDiningInFlightCid = '';
+				clusterDiningLoading = false;
+			}
 		}
 	}
 
 	async function loadClusterSafety(cid: string) {
-		if (clusterSafetyData?.clusterId === cid || clusterSafetyLoading) return;
+		if (clusterSafetyData?.clusterId === cid || clusterSafetyInFlightCid === cid) return;
+		clusterSafetyInFlightCid = cid;
 		clusterSafetyLoading = true;
 		try {
 			const res = await fetch(`/api/safety?cluster=${encodeURIComponent(cid)}`);
 			if (res.ok) {
 				const raw = await res.json();
-				clusterSafetyData = { clusterId: cid, ...raw };
+				if (cluster.id === cid) {
+					clusterSafetyData = { clusterId: cid, ...raw };
+				}
 			}
 		} catch {
 			// non-fatal
 		} finally {
-			clusterSafetyLoading = false;
+			if (clusterSafetyInFlightCid === cid) {
+				clusterSafetyInFlightCid = '';
+				clusterSafetyLoading = false;
+			}
 		}
 	}
 
@@ -99,25 +116,38 @@
 			const u = new URL(window.location.href);
 			if (next === 'storefronts') u.searchParams.delete('lens');
 			else u.searchParams.set('lens', next);
-			window.history.replaceState({}, '', u.toString());
+			replaceState(u, page.state);
 		}
 		if (next === 'dining') void loadClusterDining(cluster.id);
 		if (next === 'safety') void loadClusterSafety(cluster.id);
 	}
 
+	let lastClusterIdForUi = '';
 	$effect(() => {
 		const cid = cluster.id;
 		const urlLens = parseMapLens(page.url.searchParams.get('lens'));
 		const ov = page.url.searchParams.get('overlay');
+
+		if (cid !== lastClusterIdForUi) {
+			lastClusterIdForUi = cid;
+			highlightedStreetSlug = null;
+			highlightedSegId = null;
+			highlightedNeighborId = null;
+			highlightedDiningKey = null;
+			if (ov !== 'activity') blockListTab = 'hot';
+		}
+
 		if (urlLens !== 'storefronts') {
 			activeLens = urlLens;
 			mapOverlay = 'none';
-			if (urlLens === 'dining') void loadClusterDining(cid);
-			if (urlLens === 'safety') void loadClusterSafety(cid);
+			untrack(() => {
+				if (urlLens === 'dining') void loadClusterDining(cid);
+				if (urlLens === 'safety') void loadClusterSafety(cid);
+			});
 		} else if (ov === 'safety') {
 			activeLens = 'safety';
 			mapOverlay = 'none';
-			void loadClusterSafety(cid);
+			untrack(() => void loadClusterSafety(cid));
 		} else if (ov === 'activity') {
 			activeLens = 'storefronts';
 			mapOverlay = 'activity';
@@ -1311,7 +1341,13 @@
 								</div>
 							{:else}
 								<p class="hb-empty">
-									No blocks in this cluster {blockListTab === 'worsening' ? 'worsened' : 'improved'} meaningfully between {dofYear - 1} and {dofYear}.
+									{#if blockListTab === 'filings'}
+										No post-DOF live storefront changes recorded in this cluster yet.
+									{:else if blockListTab === 'hot'}
+										No blocks with tracked storefronts in this cluster.
+									{:else}
+										No blocks in this cluster {blockListTab === 'worsening' ? 'worsened' : 'improved'} meaningfully between {dofYear - 1} and {dofYear}.
+									{/if}
 								</p>
 							{/if}
 						</div>

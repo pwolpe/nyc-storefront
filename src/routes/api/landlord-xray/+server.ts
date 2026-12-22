@@ -199,12 +199,14 @@ async function resolveBuildingHref(
 
 export const GET: RequestHandler = async ({ url, fetch }) => {
 	const rawBbl = (url.searchParams.get('bbl') || '').replace(/\D/g, '');
-	const plutoOwnerParam = (url.searchParams.get('owner') || '').trim();
+	const plutoOwnerParam = (url.searchParams.get('owner') || '').trim().slice(0, 120);
 	if (!/^[1-5]\d{9}$/.test(rawBbl)) {
 		throw error(400, 'Invalid NYC BBL');
 	}
 
-	const cached = xrayCache.get(rawBbl);
+	const ownerKey = plutoOwnerParam.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 48);
+	const cacheKey = ownerKey ? `${rawBbl}|${ownerKey}` : rawBbl;
+	const cached = xrayCache.get(cacheKey);
 	if (cached) {
 		return json(cached, {
 			headers: { 'Cache-Control': dev ? 'no-store' : 'public, max-age=3600, s-maxage=43200' }
@@ -732,7 +734,9 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		managingAgent
 	};
 
-	xrayCache.set(rawBbl, responseData);
+	if (portfolioMap.size > 0 || Boolean(entityName && entityName !== plutoOwnerParam)) {
+		xrayCache.set(cacheKey, responseData);
+	}
 
 	return json(responseData, {
 		headers: { 'Cache-Control': dev ? 'no-store' : 'public, max-age=3600, s-maxage=43200' }

@@ -663,15 +663,25 @@
 					};
 					fieldNoteClientCache.set(cacheKey, note);
 					if (!focusSlug && !tenantBriefKey) {
-						if (res.liveReconciliation) {
-							recordClientReconciliation(res.liveReconciliation);
-							for (const a of initialAliases) {
-								recordClientReconciliation({ ...res.liveReconciliation, bbl: a });
-							}
-						} else {
-							clearClientReconciliation(targetBbl);
-							for (const a of initialAliases) {
-								clearClientReconciliation(a);
+						const curSrc = liveSignals.liveReconciliations[targetBbl]?.source;
+						const isProtected = curSrc === 'user_photo' || curSrc === 'admin';
+						if (!isProtected) {
+							if (res.liveReconciliation) {
+								recordClientReconciliation(res.liveReconciliation);
+								for (const a of initialAliases) {
+									const aSrc = liveSignals.liveReconciliations[a]?.source;
+									if (aSrc !== 'user_photo' && aSrc !== 'admin') {
+										recordClientReconciliation({ ...res.liveReconciliation, bbl: a });
+									}
+								}
+							} else {
+								clearClientReconciliation(targetBbl);
+								for (const a of initialAliases) {
+									const aSrc = liveSignals.liveReconciliations[a]?.source;
+									if (aSrc !== 'user_photo' && aSrc !== 'admin') {
+										clearClientReconciliation(a);
+									}
+								}
 							}
 						}
 					}
@@ -769,6 +779,7 @@
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
 			const tag = (document.activeElement?.tagName || '').toUpperCase();
 			if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+			if (document.querySelector('[role="dialog"]')) return;
 
 			if (e.key === 'ArrowLeft' && prevBuilding) {
 				e.preventDefault();
@@ -793,6 +804,7 @@
 		showAllRows = false;
 		healthSubFilter = 'all';
 		unitDrawer = null;
+		focusHistoricNonce = 0;
 
 		const applyDossier = (json: BuildingDossier) => {
 			dossier = json;
@@ -978,21 +990,30 @@
 	const focusedFrontage = $derived.by(() => {
 		const resolved = resolveFocusedFrontage(buildingFrontages, rawSpaceParam);
 		if (resolved) return resolved;
-		// During SSR (before client-only closingSignal loads), still resolve a valid non-primary ?space= slug
-		if (rawSpaceParam && ssrDossier) {
-			const normParam = normalizeFrontageAddress(rawSpaceParam.replace(/-/g, ' '));
-			const normPrimary = normalizeFrontageAddress(ssrDossier.address);
-			if (normParam && (!normPrimary || normParam.compactKey !== normPrimary.compactKey)) {
-				return {
-					...normParam,
-					isPrimary: false,
-					dofYearsSeen: [],
-					latestDofVacant: null,
-					hasMarshalEviction: false,
-					marshalDate: null,
-					marshalDetail: null
-				};
-			}
+		if (!rawSpaceParam || !ssrDossier) return null;
+		const cleanSlug = rawSpaceParam.trim().toLowerCase();
+		// If ?space= matches the building's primary frontage slug (including Queens hyphenated house numbers
+		// like 82-15-roosevelt-ave), it is the primary doorway — never parse hyphens into fake spaces!
+		const normPrimary = normalizeFrontageAddress(ssrDossier.address);
+		if (
+			(normPrimary && normPrimary.slug === cleanSlug) ||
+			buildingFrontages.some((f) => f.isPrimary && f.slug === cleanSlug)
+		) {
+			return null;
+		}
+		// Only allow SSR/pre-hydration fallback before client liveSignals (carrying Marshal eviction doorways) load
+		if (liveSignals.loadedClosings) return null;
+		const normParam = normalizeFrontageAddress(rawSpaceParam.replace(/-/g, ' '));
+		if (normParam && (!normPrimary || normParam.compactKey !== normPrimary.compactKey)) {
+			return {
+				...normParam,
+				isPrimary: false,
+				dofYearsSeen: [],
+				latestDofVacant: null,
+				hasMarshalEviction: false,
+				marshalDate: null,
+				marshalDetail: null
+			};
 		}
 		return null;
 	});
@@ -1347,6 +1368,19 @@
 			};
 		}
 
+		if (isEvictionReopened) {
+			const spaceText = partialEvictionInfo.evictedSpace
+				? ` at ${partialEvictionInfo.evictedSpace}`
+				: focusedFrontage
+					? ` at ${focusedFrontage.display}`
+					: '';
+			const evDate = closingSignal?.date || focusedFrontage?.marshalDate;
+			return {
+				tone: 'better' as const,
+				text: `Storefront${spaceText} has re-leased since the ${evDate ? formatMonthYear(evDate) : 'prior'} City Marshal lockout.`
+			};
+		}
+
 		if (closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial && latest.vacant === 0) {
 			const spaceText = partialEvictionInfo.evictedSpace
 				? ` at ${partialEvictionInfo.evictedSpace}`
@@ -1493,6 +1527,16 @@
 		return [];
 	});
 
+	const aiVerdictSaysOpen = $derived(
+		Boolean(
+			aiFieldNote &&
+				aiFieldNote.bbl === dossier?.bbl &&
+				/^(?:now\s+open|open\s*&\s*busy|reopened|newly\s+open)$/i.test(
+					(aiFieldNote.verdictTag || '').trim()
+				)
+		)
+	);
+
 	const liveReconciliation = $derived.by<LiveReconciliation | null>(() => {
 		const cleanBbl = (dossier?.bbl || '').split('.')[0].trim();
 		if (!cleanBbl) return null;
@@ -1508,6 +1552,18 @@
 			if (merged[cleanBbl]) return merged[cleanBbl];
 			for (const a of data.initialAliases || []) {
 				if (merged[a]) return merged[a];
+			}
+			// If a post-DOF closing/eviction occurred, but live Field Note explicitly confirms "Now open",
+			// reconcile to reopened instead of falling back to stale "closed".
+			if (aiVerdictSaysOpen && (closingSignal || focusedFrontage?.hasMarshalEviction)) {
+				return {
+					bbl: cleanBbl,
+					status: 'reopened',
+					businessName: 'Re-leased storefront',
+					source: 'live_web',
+					verifiedAt: '',
+					dofYear: latestDofYear
+				};
 			}
 			if (
 				openingSignal?.kind === 'reopened' ||
@@ -1566,6 +1622,26 @@
 			if (alreadyKnown) return null;
 		}
 		return rec;
+	});
+
+	const isEvictionReopened = $derived(
+		Boolean(
+			(focusedFrontage?.hasMarshalEviction || closingSignal?.kind === 'evicted') &&
+				(aiVerdictSaysOpen || liveReconciliation?.status === 'reopened')
+		)
+	);
+
+	const reopenedSpaceBizName = $derived.by(() => {
+		if (!isEvictionReopened) return '';
+		const name = (liveReconciliation?.businessName || '').trim();
+		if (
+			liveReconciliation?.status === 'reopened' &&
+			name &&
+			!/^(?:re-?leased|open)\s+storefront$/i.test(name)
+		) {
+			return name;
+		}
+		return '';
 	});
 
 	const liveOperationalRetail = $derived.by(() =>
@@ -1990,14 +2066,19 @@
 					}
 				} else if (sp.frontage.hasMarshalEviction || sp.latestDofVacant) {
 					const isDoorActive = Boolean(!isTenantScopedView && focusedFrontage?.slug === sp.frontage.slug);
+					const doorReopened = Boolean(sp.frontage.hasMarshalEviction && isEvictionReopened);
 					tabs.push({
 						key: `door:${sp.frontage.slug}`,
 						label: sp.frontage.display,
-						sub: sp.frontage.hasMarshalEviction ? 'Commercial eviction' : 'Vacant storefront',
+						sub: doorReopened
+							? reopenedSpaceBizName || 'Re-leased · Now open'
+							: sp.frontage.hasMarshalEviction
+								? 'Commercial eviction'
+								: 'Vacant storefront',
 						spaceSlug: slug,
 						tenantName: null,
 						isActive: isDoorActive,
-						hasEviction: sp.frontage.hasMarshalEviction
+						hasEviction: sp.frontage.hasMarshalEviction && !doorReopened
 					});
 				} else if (sp.hasStorefrontSignal || !sp.frontage.isPrimary) {
 					const isDoorActive = Boolean(!isTenantScopedView && focusedFrontage?.slug === sp.frontage.slug);
@@ -2052,12 +2133,19 @@
 		if (tabs.length < 2) return null;
 
 		const isWholeBuildingActive = !isTenantScopedView && !focusedFrontage;
+		let visibleTabs = tabs.slice(0, 6);
+		if (tabs.length > 6 && !visibleTabs.some((tb) => tb.isActive)) {
+			const activeTab = tabs.find((tb) => tb.isActive);
+			if (activeTab) {
+				visibleTabs = [...visibleTabs.slice(0, 5), activeTab];
+			}
+		}
 		return {
 			headingCount: tabs.length,
 			headingContext: isMultiDoor
 				? 'in this building'
 				: `share ${focusedFrontage?.display || ssrDossier.address}`,
-			tabs: tabs.slice(0, 6),
+			tabs: visibleTabs,
 			isWholeBuildingActive
 		};
 	});
@@ -3467,6 +3555,22 @@
 									</span>
 								{/if}
 							{/each}
+						{:else if focusedFrontage?.hasMarshalEviction && isEvictionReopened}
+							<span
+								class="status-pill tone-reopened"
+								title="Live records confirm this doorway has re-leased since the prior City Marshal lockout"
+							>
+								{reopenedSpaceBizName ? `Re-leased · ${reopenedSpaceBizName}` : 'Re-leased · Now open'}
+							</span>
+							<span
+								class="status-pill tone-baseline"
+								title={focusedFrontage.marshalDetail || `Prior City Marshal commercial lockout at ${focusedFrontage.fullDisplay}`}
+							>
+								Prior eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
+							</span>
+							{#if dossier.address}
+								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
+							{/if}
 						{:else if focusedFrontage?.hasMarshalEviction}
 							<span
 								class="status-pill tone-vacant"
@@ -3949,14 +4053,27 @@
 						{/if}
 
 						{#if closingSignal}
-							<details class="filing-line is-closing">
+							<details class="filing-line is-closing" class:is-historical={isEvictionReopened}>
 								<summary class="fl-summary">
-									<span class="fl-dot closing" aria-hidden="true"></span>
-									<span class="fl-src closing">
+									<span
+										class="fl-dot"
+										class:closing={!isEvictionReopened}
+										class:historical={isEvictionReopened}
+										aria-hidden="true"
+									></span>
+									<span
+										class="fl-src"
+										class:closing={!isEvictionReopened}
+										class:historical={isEvictionReopened}
+									>
 										{closingSignal.sources.join('+')}{closingSignal.date ? ` ${closingSignal.date.slice(0, 7)}` : ''}
 									</span>
 									<span class="fl-text">
-										<strong>{closingSignal.label}</strong>{#if closingSignal.detail} · {closingSignal.detail}{/if}
+										<strong>
+											{isEvictionReopened
+												? closingSignal.label.replace(/^Commercial eviction/i, 'Prior eviction')
+												: closingSignal.label}
+										</strong>{#if closingSignal.detail} · {closingSignal.detail}{/if}
 									</span>
 									{#if closingSignal.raw && closingSignal.raw.length > 0}
 										<span class="fl-toggle">Record</span>
@@ -4122,6 +4239,9 @@
 								compactTrigger
 								showBanner={false}
 								onUpdated={(rec) => {
+									if (dossier?.bbl) {
+										fieldNoteClientCache.deleteByPrefix(dossier.bbl);
+									}
 									if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl) {
 										aiFieldNote = { ...aiFieldNote, liveReconciliation: rec };
 									}
@@ -4145,6 +4265,9 @@
 						{liveReconciliation}
 						showTrigger={false}
 						onUpdated={(rec) => {
+							if (dossier?.bbl) {
+								fieldNoteClientCache.deleteByPrefix(dossier.bbl);
+							}
 							if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl) {
 								aiFieldNote = { ...aiFieldNote, liveReconciliation: rec };
 							}
@@ -4601,7 +4724,8 @@
 						>
 							Who Owns What ↗
 						</a>
-						<details class="more-records-disclosure">
+						{#key dossier.bbl}
+							<details class="more-records-disclosure">
 							<summary>More NYC records ▾</summary>
 							<div class="mrd-menu">
 								<a
@@ -4644,6 +4768,7 @@
 								{/if}
 							</div>
 						</details>
+						{/key}
 					</div>
 				</div>
 			</section>
@@ -7391,6 +7516,10 @@
 		background: #c4281c;
 	}
 
+	.fl-dot.historical {
+		background: var(--muted-light);
+	}
+
 	.fl-src {
 		flex: none;
 		font-family: var(--font-mono);
@@ -7402,6 +7531,10 @@
 
 	.fl-src.closing {
 		color: #b42318;
+	}
+
+	.fl-src.historical {
+		color: var(--muted);
 	}
 
 	.fl-text {

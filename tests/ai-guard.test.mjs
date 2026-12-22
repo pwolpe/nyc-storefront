@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkAiRateLimit, dedupeInFlight, isBotRequest } from '../src/lib/server/aiGuard.ts';
+import { checkAiRateLimit, dedupeInFlight, getClientIpSafe, isBotRequest } from '../src/lib/server/aiGuard.ts';
 
 test('isBotRequest blocks crawlers/scrapers and allows real browsers', () => {
 	const mkReq = (ua) => new Request('https://nycstorefront.com/api/ai/building-brief', { headers: ua ? { 'user-agent': ua } : {} });
@@ -55,4 +55,27 @@ test('checkAiRateLimit enforces per-IP sliding window limit', () => {
 	assert.equal(checkAiRateLimit(bucket, ip, 3, 60_000), true);
 	// Different IP is unaffected
 	assert.equal(checkAiRateLimit(bucket, '203.0.113.99', 3, 60_000), false);
+});
+
+test('getClientIpSafe prefers proxy-appended client IP over internal proxy getClientAddress', () => {
+	const proxyAddr = () => '100.64.0.1';
+	const req1 = new Request('https://nycstorefront.com/api/ai/building-brief', {
+		headers: { 'x-forwarded-for': '198.51.100.7' }
+	});
+	assert.equal(getClientIpSafe(proxyAddr, req1), '198.51.100.7');
+
+	// Uses rightmost x-forwarded-for entry to prevent spoofed leading IPs bypassing rate limits
+	const reqSpoof = new Request('https://nycstorefront.com/api/ai/building-brief', {
+		headers: { 'x-forwarded-for': '1.2.3.4, 203.0.113.55' }
+	});
+	assert.equal(getClientIpSafe(proxyAddr, reqSpoof), '203.0.113.55');
+
+	const reqCf = new Request('https://nycstorefront.com/api/ai/building-brief', {
+		headers: { 'cf-connecting-ip': '203.0.113.88', 'x-forwarded-for': '1.2.3.4' }
+	});
+	assert.equal(getClientIpSafe(proxyAddr, reqCf), '203.0.113.88');
+
+	// Falls back to getClientAddress when no proxy headers present
+	const reqDirect = new Request('https://nycstorefront.com/api/ai/building-brief');
+	assert.equal(getClientIpSafe(proxyAddr, reqDirect), '100.64.0.1');
 });

@@ -54,6 +54,20 @@
 	let modBusy = $state(false);
 	let modError = $state('');
 
+	// Reset open modals/drafts when client-side navigating to a different building
+	$effect(() => {
+		const _bbl = bbl;
+		modalOpen = false;
+		editOpen = false;
+		businessNameHint = '';
+		note = '';
+		photoDataUrl = null;
+		photoFileName = '';
+		errorMsg = '';
+		successMsg = '';
+		modError = '';
+	});
+
 	const canModerate = $derived(liveSignals.canModerate);
 	const isCommunityOrAdmin = $derived(
 		liveReconciliation?.source === 'user_photo' || liveReconciliation?.source === 'admin'
