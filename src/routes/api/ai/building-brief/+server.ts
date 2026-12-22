@@ -701,7 +701,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v23/${encodeURIComponent(cacheKey)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v25/${encodeURIComponent(cacheKey)}`
 	);
 	if (edgeCache) {
 		try {
@@ -1133,7 +1133,7 @@ CRITICAL TEMPORAL, TONE & GROUND-TRUTH RULES:
 - City Marshal commercial evictions (postDofClosing with MARSHAL source) NEVER name the evicted tenant — only the locked-out address or unit (e.g., "262 WEST 15TH STREET GROUND FLOOR" on a "100 8 Avenue" corner lot). On corner or multi-storefront buildings, NEVER assume a Marshal lockout evicted an active neighboring storefront (such as a corner deli, coffee shop, or pharmacy with an active license or OPERATIONAL Google Places listing); clearly distinguish the locked-out address/unit from businesses still operating on the lot.
 ${isTenantScoped ? `- FOCUSED RESTAURANT / BUSINESS ON SHARED ADDRESS: The reader specifically pulled up "${tenantScope.displayName}" at "${targetAddress}" — ONE of ${tenantScope.unitCount} ground-floor storefronts sharing this street address alongside ${tenantScope.coTenants.map((t) => t.name).join(', ')}. Lead directly with "${tenantScope.displayName}": its current status as of ${temporal.todayLabel}, concept/cuisine, when it opened (or closed), and use live web search for "${tenantScope.displayName}" "${targetAddress}" NYC to confirm WHICH prior restaurant occupied "${tenantScope.displayName}"'s specific bay (never conflate its bay with ${tenantScope.coTenants.map((t) => t.name).join(' / ')}'s bay!). Mention neutrally in one brief clause that it occupies one of the building's ${tenantScope.unitCount} ground-floor storefronts alongside ${tenantScope.coTenants.map((t) => t.name).join(' and ')}.` : ''}
 ${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigated to "${targetAddress}"${shortFocusAddress && shortFocusAddress !== targetAddress ? ` (also written "${shortFocusAddress}")` : ''} — ONE street-level storefront space inside corner/multi-bay building "${payload.address || bbl}" (owned by ${payload.ownerName || 'the lot owner'}). Report strictly on "${targetAddress}" using focusedSpace + live web search for BOTH "${targetAddress}" AND "${shortFocusAddress || targetAddress}" in NYC. NEVER write "the building is fully occupied by X" when otherSpacesOnSameLot lists another doorway (e.g., if Dame occupies 87 MacDougal St while Mermaid Oyster Bar occupies 89 MacDougal St, say the 89 MacDougal St storefront is occupied by Mermaid Oyster Bar, optionally noting it shares the corner building with Dame at 87 MacDougal St). NEVER attribute a former tenant from another doorway or unassignedLotRecords to "${targetAddress}" unless live web search confirms it operated at that exact street number.` : ''}
-- Former restaurants & NYC memory: whenever formerRestaurants lists a prior restaurant, bar, bakery, or café (from SLA Archive, Sidewalk Café, or Open Restaurants — e.g., Co. prior to Shukette), weave in one brief factual mention of what operated there before — EXCEPT on multi-storefront buildings (2+ retail units or 2+ active restaurants sharing the same street address, e.g., Dante and Somssi at 79 MacDougal St): NEVER claim a long-standing active tenant occupies the space formerly held by a prior restaurant from the *other* bay! Only say "in the space formerly occupied by X" when live web search or exact doorway records confirm which specific bay X occupied; otherwise state neutrally that X previously operated at the building/address.
+- Former restaurants, re-concepts & NYC room lineage: NYC DOHMH deletes closed restaurants and same-owner re-concepts overwrite liquor licenses, so city archives frequently miss 2023–${temporal.year} predecessors! When searching the live web for any restaurant or hospitality storefront (especially a recently opened or awaiting-inspection restaurant, or a focused business), ALWAYS check what restaurant immediately preceded it in that specific bay (including 2023–${temporal.year} closures and same-group re-concepts) and emit a FORMER: line for every verified predecessor not already listed in formerRestaurants. Whenever formerRestaurants or verified web history identifies a prior restaurant in that exact bay (e.g., Co. prior to Shukette), weave in one brief factual mention. On multi-storefront buildings (2+ retail units or 2+ active restaurants sharing the same street address), NEVER claim a long-standing active tenant occupies the space formerly held by a prior restaurant from the *other* bay! Only say "in the space formerly occupied by X" when live web search or exact doorway records confirm which specific bay X occupied; otherwise state neutrally that X previously operated at the building/address.
 - MULTI-STOREFRONT LOTS & NEWLY PERMITTED RESTAURANTS: When storefrontSpacesOnLot (or DOF/tenants/liveGooglePlaces) shows multiple distinct storefronts on the same tax lot (for example, 87 MacDougal St and 89 MacDougal St inside 188 Bleecker St, or two restaurants sharing the same address), name ALL confirmed active ground-floor businesses with their doorway addresses — never let one anchor tenant crowd out a second or newly opened neighbor. Any DOHMH tenant marked awaitingFirstInspection: true is a newly permitted, currently active food business awaiting its first health inspection — NEVER describe it as a former or closed restaurant.
 - For vacant storefronts, also check commercial brokerage listings (LoopNet, Crexi, StreetEasy Commercial, Compass, Ripco, Winick, CBRE, Cushman) for an active asking rent ($/mo or $/sf) vs. no active listing.
 - Always compare EVERY article date, season, or opening window (including earlier months and seasons of ${temporal.year}!) against today (${temporal.todayLabel}, ${temporal.seasonLabel}).
@@ -1150,7 +1150,13 @@ TIMELINE: <year or span> | <crisp milestone, max 10 words>
 TIMELINE: <earlier year or span> | <prior tenant, sale, or renovation>
 TIMELINE: <earliest notable year> | <historical milestone or construction>
 (Always output 3-4 TIMELINE lines newest-first compressing the building's true story: current live status, notable past tenants, major sales or renovations.)
-FORMER: <optional — include up to 3 lines ONLY for verified notable former ground-floor businesses at this address not already active today, formatted "YYYY-YYYY | Business Name | Category", e.g. "2009-2019 | Co. | Pizza restaurant">`;
+FORMER: <include up to 5 lines for EVERY verified former ground-floor business/restaurant at this address not currently active — ESPECIALLY 2023–${temporal.year} closures or same-owner re-concepts missing from city records! Format "YYYY-YYYY | Business Name | Category | before <CurrentTenant or doorway>" when the bay/successor is confirmed, or "YYYY-YYYY | Business Name | Category", e.g. "2009-2019 | Co. | Pizza restaurant | before Shukette">`;
+
+		const predecessorHint = isTenantScoped
+			? `\nPredecessor check: verify via live web search which restaurant immediately preceded "${tenantScope.displayName}" at "${targetAddress}" (including any 2023–${temporal.year} closure or re-concept under the same restaurant group), mention it briefly if confirmed, and include it on a FORMER: line.`
+			: normalizedPayloadTenants.some((t) => t.status === 'active' && (t.awaitingInspection || (t.firstDate || '') >= '2024-01-01'))
+				? `\nPredecessor check: verify via live web search which restaurant(s) operated in this space immediately before the current tenant(s) (2023–${temporal.year} closures or re-concepts missing from city records) and include any verified predecessor on a FORMER: line.`
+				: '';
 
 		const user = `Today's date: ${temporal.todayLabel} (${temporal.seasonLabel}).
 NYC storefront: ${
@@ -1159,7 +1165,7 @@ NYC storefront: ${
 				: focusAddress
 					? `${targetAddress} (side-street retail space in corner building ${payload.address || bbl})`
 					: payload.address || bbl
-		}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
+		}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.${predecessorHint}
 Structured NYC public records & live ground truth:
 ${JSON.stringify(compactFacts)}`;
 
@@ -1334,7 +1340,11 @@ ${parsed.summary}`;
 
 					const verified = cleanWebText(verifyAi.text);
 					if (verified.summary) {
-						parsed = { ...verified, storyBeats: verified.storyBeats || parsed.storyBeats };
+						parsed = {
+							...verified,
+							storyBeats: verified.storyBeats || parsed.storyBeats,
+							formerTenants: verified.formerTenants || parsed.formerTenants
+						};
 						citations = mergeCitations(citations, verifyAi.citations, 5);
 						webGrounded = true;
 					}

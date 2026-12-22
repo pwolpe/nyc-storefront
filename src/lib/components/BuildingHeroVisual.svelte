@@ -27,6 +27,8 @@
 		livePlaces?: BuildingLivePlace[];
 		visionAudit?: StreetViewAuditResult | null;
 		focusedTenant?: string | null;
+		focusHistoricNonce?: number;
+		onHistoricAvailability?: (info: { available: boolean; yearLabel: string }) => void;
 	}
 
 	let {
@@ -35,7 +37,9 @@
 		liveReconciliation = null,
 		livePlaces = [],
 		visionAudit = null,
-		focusedTenant = null
+		focusedTenant = null,
+		focusHistoricNonce = 0,
+		onHistoricAvailability
 	}: Props = $props();
 
 	type ViewMode = 'street' | 'live' | 'compare' | 'parcel' | 'aerial';
@@ -164,9 +168,14 @@
 		const cached = historicPhotoClientCache.get(cacheKey);
 		if (cached) {
 			historicPhoto = cached;
+			onHistoricAvailability?.({
+				available: Boolean(cached.available && cached.imageUrl),
+				yearLabel: cached.yearLabel || '1980s'
+			});
 			return;
 		}
 		historicPhoto = null;
+		onHistoricAvailability?.({ available: false, yearLabel: '1980s' });
 		if (!/^[1-5]\d{9}$/.test(targetBbl)) return;
 
 		const controller = new AbortController();
@@ -182,11 +191,25 @@
 				if (!controller.signal.aborted && res?.bbl === targetBbl) {
 					historicPhotoClientCache.set(cacheKey, res);
 					historicPhoto = res;
+					onHistoricAvailability?.({
+						available: Boolean(res.available && res.imageUrl),
+						yearLabel: res.yearLabel || '1980s'
+					});
 				}
 			})
 			.catch(() => {});
 
 		return () => controller.abort();
+	});
+
+	let lastHandledHistoricNonce = 0;
+	$effect(() => {
+		const n = focusHistoricNonce;
+		if (n > 0 && n !== lastHandledHistoricNonce && historicPhoto?.available && historicPhoto.imageUrl) {
+			lastHandledHistoricNonce = n;
+			mode = 'compare';
+			wipePct = 62;
+		}
 	});
 
 	function updateWipeFromClientX(clientX: number) {

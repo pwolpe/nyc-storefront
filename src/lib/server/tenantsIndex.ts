@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { BlockTenantInfo, TenantRecord } from '$lib/types';
+import type { BlockTenantInfo, TenantRecord, TenantRelocationLink } from '$lib/types';
+import { foldTenantName } from '$lib/tenantStatus';
+import { getBblLocationMap } from './pulseIndex';
 
 type CompactTenantSource = 'R' | 'L' | 'D' | 'G' | 'C';
 type CompactTenantTuple = [string, string, CompactTenantSource, 'a' | 'r' | 'f', string];
@@ -13,8 +15,18 @@ const SOURCE_CODE_MAP: Record<CompactTenantSource, TenantRecord['source']> = {
 	C: 'OCM'
 };
 
+const GENERIC_RELOCATION_NAME_RE =
+	/^(?:pizza|pizzeria|deli|bakery|cafe|coffee|restaurant|bar|grill|kitchen|market|grocery|bodega|cleaners|laundromat|pharmacy|salon|barber|spa|nails|wine|liquor|smoke\s*shop|starbucks|dunkin|subway|mcdonalds|chipotle|sweetgreen|cvs|duane\s*reade|walgreens|chase|citibank|bank\s*of\s*america|td\s*bank|pret\s*a\s*manger|blank\s*street|joe\s*and\s*the\s*juice|van\s*leeuwen|dig|cava|shake\s*shack|just\s*salad|gregorys\s*coffee|blue\s*bottle|peets|domino|papa\s*johns|popeyes|wendys|burger\s*king|kfc|taco\s*bell|five\s*guys|panda\s*express|nypd|usps|fedex|ups)$/i;
+
 let indexByBbl: Record<string, CompactTenantTuple[]> | null = null;
 let loadAttempted = false;
+
+interface ActiveNameEntry {
+	bbl: string;
+	name: string;
+}
+
+let activeByFoldedName: Map<string, ActiveNameEntry[]> | null = null;
 
 function ensureLoaded(): Record<string, CompactTenantTuple[]> {
 	if (indexByBbl) return indexByBbl;
@@ -40,6 +52,105 @@ function ensureLoaded(): Record<string, CompactTenantTuple[]> {
 	}
 	indexByBbl = {};
 	return indexByBbl;
+}
+
+function ensureActiveNameIndex(): Map<string, ActiveNameEntry[]> {
+	if (activeByFoldedName) return activeByFoldedName;
+	const db = ensureLoaded();
+	const map = new Map<string, ActiveNameEntry[]>();
+	for (const [bbl, rows] of Object.entries(db)) {
+		for (const [name, _cat, src, st, dt] of rows || []) {
+			// Only index active hospitality / retail businesses (including awaiting-inspection DOHMH)
+			const isActive = st === 'a' || (src === 'R' && !dt);
+			if (!isActive || !name) continue;
+			const k = foldTenantName(name);
+			if (k.length < 5) continue;
+			let list = map.get(k);
+			if (!list) {
+				list = [];
+				map.set(k, list);
+			}
+			if (!list.some((e) => e.bbl === bbl)) {
+				list.push({ bbl, name });
+			}
+		}
+	}
+	activeByFoldedName = map;
+	return map;
+}
+
+function haversineM(lat1: number, lng1: number, lat2: number, lng2: number): number {
+	const dLat = (lat2 - lat1) * 111320;
+	const dLng = (lng2 - lng1) * 111320 * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
+	return Math.round(Math.hypot(dLat, dLng));
+}
+
+/**
+ * Checks in 0ms whether a former NYC storefront business (e.g. "Mermaid Oyster Bar" formerly at
+ * 79 MacDougal St, or "JG Melon" formerly at 89 MacDougal St) is currently active at another NYC
+ * building. Automatically excludes chains (4+ locations) and generic names.
+ */
+export function findActiveRelocationForTenant(opts: {
+	name: string;
+	excludeBbls: Set<string>;
+	lat?: number | null;
+	lng?: number | null;
+}): TenantRelocationLink | null {
+	const rawName = (opts.name || '').trim();
+	if (rawName.length < 5 || GENERIC_RELOCATION_NAME_RE.test(rawName)) return null;
+	const k = foldTenantName(rawName);
+	if (k.length < 5) return null;
+
+	const entries = ensureActiveNameIndex().get(k);
+	// Skip chains (4+ NYC locations) or missing matches
+	if (!entries || entries.length === 0 || entries.length >= 4) return null;
+
+	const locMap = getBblLocationMap();
+	const candidates: Array<{
+		bbl: string;
+		name: string;
+		address: string;
+		cid: string;
+		sid: string;
+		distanceM: number | null;
+	}> = [];
+
+	for (const e of entries) {
+		if (opts.excludeBbls.has(e.bbl)) continue;
+		const loc = locMap.get(e.bbl);
+		if (!loc || !loc.cid || !loc.sid) continue;
+		const dist =
+			opts.lat != null &&
+			opts.lng != null &&
+			Number.isFinite(opts.lat) &&
+			Number.isFinite(opts.lng) &&
+			Number.isFinite(loc.lat) &&
+			Number.isFinite(loc.lng)
+				? haversineM(opts.lat, opts.lng, loc.lat, loc.lng)
+				: null;
+		candidates.push({
+			bbl: e.bbl,
+			name: e.name,
+			address: loc.address,
+			cid: loc.cid,
+			sid: loc.sid,
+			distanceM: dist
+		});
+	}
+
+	if (candidates.length === 0) return null;
+	candidates.sort((a, b) => (a.distanceM ?? 999999) - (b.distanceM ?? 999999));
+	const best = candidates[0];
+	const kind: TenantRelocationLink['kind'] =
+		best.distanceM !== null && best.distanceM <= 600 ? 'nearby_move' : 'other_location';
+
+	return {
+		bbl: best.bbl,
+		address: best.address,
+		href: `/cluster/${best.cid}/block/${best.sid}/building/${best.bbl}?tenant=${encodeURIComponent(best.name)}`,
+		distanceM: best.distanceM,
+		kind
+	};
 }
 
 export function getAllPrebakedTenants(): Record<string, CompactTenantTuple[]> {

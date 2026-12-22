@@ -9,6 +9,7 @@ import {
 	addressMatchesBuildingFrontages,
 	boroCodeToSlaCounty,
 	cleanArchiveBusinessName,
+	extractPremisesBayHint,
 	parseHistoricalAddress
 } from '$lib/historicalTenants';
 import {
@@ -25,7 +26,8 @@ import { PersistentCache } from '$lib/server/cache';
 import { lookupCondoBillingBbl } from '$lib/server/condoUnitsIndex';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
-import { lookupPrebakedTenants } from '$lib/server/tenantsIndex';
+import { findActiveRelocationForTenant, lookupPrebakedTenants } from '$lib/server/tenantsIndex';
+import { lookupTenantHistory } from '$lib/server/tenantHistoryIndex';
 import type { RequestHandler } from './$types';
 import type {
 	BuildingDossier,
@@ -193,7 +195,7 @@ async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | nu
 }
 
 const dossierCache = new PersistentCache<BuildingDossier>(
-	'building-dossier-v11',
+	'building-dossier-v13',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
@@ -224,7 +226,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v30:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v32:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -760,11 +762,14 @@ async function fetchFreshDossier(
 				? existing.inspections + normalizedItem.inspections
 				: Math.max(existing.inspections, normalizedItem.inspections);
 		const mergedAwaitingInspection =
-			!mergedLast && !mergedFirst && Boolean(existing.awaitingInspection || normalizedItem.awaitingInspection);
+			(existing.source === 'DOHMH' && Boolean(existing.awaitingInspection) && !bestGrade) ||
+			(normalizedItem.source === 'DOHMH' && Boolean(normalizedItem.awaitingInspection) && !bestGrade) ||
+			(!mergedLast && !mergedFirst && Boolean(existing.awaitingInspection || normalizedItem.awaitingInspection));
 		const mergedAddrInfo = mergeTenantAddresses(
 			[existing.address, ...(existing.addresses || [])],
 			[normalizedItem.address, ...(normalizedItem.addresses || [])]
 		);
+		const mergedBayNote = existing.bayNote || normalizedItem.bayNote || null;
 
 		const base =
 			rank[normalizedItem.status] > rank[existing.status] ||
@@ -782,6 +787,7 @@ async function fetchFreshDossier(
 			healthGradeDate: bestGradeDate,
 			...(mergedAddrInfo.address ? { address: mergedAddrInfo.address } : {}),
 			...(mergedAddrInfo.addresses ? { addresses: mergedAddrInfo.addresses } : {}),
+			...(mergedBayNote ? { bayNote: mergedBayNote } : {}),
 			...(mergedAwaitingInspection ? { awaitingInspection: true } : { awaitingInspection: false })
 		});
 	};
@@ -882,9 +888,17 @@ async function fetchFreshDossier(
 		});
 	}
 
-	// Multi-decade historical storefront lookup: NYS SLA Inactive Licenses (6dg3-2z7i, 1981–present)
-	// + NYC Historical Sidewalk Café Licenses (qcdj-rwhu, ~2000–2020), matched strictly against
-	// ALL street frontages on this parcel (PLUTO + DOF + DOHMH + DCWP + Open Restaurants, e.g. 311 W 24 St + 230/236/240 9th Ave).
+	// Daily DOHMH / Dining Out snapshot archive (0ms): preserves closed or re-concepted restaurants
+	// that NYC Open Data silently deletes once a permit ends or changes DBA.
+	for (const archived of lookupTenantHistory(allMatchedBbls)) {
+		addTenant(archived);
+	}
+
+	// Multi-decade historical + active liquor storefront lookup:
+	// - NYS SLA Inactive Licenses (6dg3-2z7i, 1981–present), sorted newest-first so 2015–2026 closures never truncate
+	// - NYS SLA Active Licenses (9s3h-dpkz), capturing exact license start dates, bay notes, and active bars/restaurants
+	// - NYC Historical Sidewalk Café Licenses (qcdj-rwhu, ~2000–2020)
+	// Matched strictly against ALL street frontages on this parcel (including space-separated ranges like "79 81 MACDOUGAL ST").
 	const buildingFrontages = [
 		...new Set(
 			[
@@ -913,17 +927,35 @@ async function fetchFreshDossier(
 
 	if (buildingFrontages.length > 0 && houseNums.length > 0) {
 		const slaCounty = boroCodeToSlaCounty(boroCode);
-		const slaNumClauses = houseNums.map((n) => `actual_address_of_premises like '${n} %'`).join(' OR ');
-		const slaWhere = zip5
-			? `premises_county='${slaCounty}' AND zip_code='${zip5}' AND (${slaNumClauses})`
-			: `premises_county='${slaCounty}' AND (${slaNumClauses})`;
+		const slaInactiveNumClauses = houseNums
+			.map((n) => `actual_address_of_premises like '${n} %' OR actual_address_of_premises like '${n}-%'`)
+			.join(' OR ');
+		const slaInactiveWhere = zip5
+			? `premises_county='${slaCounty}' AND zip_code='${zip5}' AND (${slaInactiveNumClauses})`
+			: `premises_county='${slaCounty}' AND (${slaInactiveNumClauses})`;
 		const slaInactiveUrl =
 			'https://data.ny.gov/resource/6dg3-2z7i.json?' +
 			new URLSearchParams({
 				$select:
 					'dba,legalname,description,actual_address_of_premises,original_issue_date,expiration_date',
-				$where: slaWhere,
-				$order: 'original_issue_date ASC',
+				$where: slaInactiveWhere,
+				$order: 'expiration_date DESC',
+				$limit: '100'
+			}).toString();
+
+		const slaActiveNumClauses = houseNums
+			.map((n) => `actualaddressofpremises like '${n} %' OR actualaddressofpremises like '${n}-%'`)
+			.join(' OR ');
+		const slaActiveWhere = zip5
+			? `premisescounty='${slaCounty}' AND zipcode='${zip5}' AND (${slaActiveNumClauses})`
+			: `premisescounty='${slaCounty}' AND (${slaActiveNumClauses})`;
+		const slaActiveUrl =
+			'https://data.ny.gov/resource/9s3h-dpkz.json?' +
+			new URLSearchParams({
+				$select:
+					'dba,legalname,description,actualaddressofpremises,originalissuedate,expirationdate',
+				$where: slaActiveWhere,
+				$order: 'originalissuedate DESC',
 				$limit: '40'
 			}).toString();
 
@@ -939,10 +971,32 @@ async function fetchFreshDossier(
 				$limit: '25'
 			}).toString();
 
-		const [slaInactiveRows, cafeRows] = await Promise.all([
-			fetchJsonSafe<Record<string, string>>(slaInactiveUrl, 3200),
+		const [slaInactiveRows, slaActiveRows, cafeRows] = await Promise.all([
+			fetchJsonSafe<Record<string, string>>(slaInactiveUrl, 3400),
+			fetchJsonSafe<Record<string, string>>(slaActiveUrl, 3200),
 			fetchJsonSafe<Record<string, string>>(sidewalkCafeUrl, 2800)
 		]);
+
+		for (const row of slaActiveRows) {
+			const premAddr = (row.actualaddressofpremises || '').trim();
+			if (!premAddr || !addressMatchesBuildingFrontages(premAddr, buildingFrontages)) continue;
+			const name = cleanArchiveBusinessName(row.dba, row.legalname);
+			if (!name || name.length < 2) continue;
+			const issueDate = (row.originalissuedate || '').slice(0, 10) || null;
+			const desc = (row.description || '').trim();
+			const bayNote = extractPremisesBayHint(premAddr);
+			addTenant({
+				name,
+				category: desc || 'Restaurant / Bar',
+				source: 'SLA_ACTIVE',
+				status: 'active',
+				firstDate: issueDate,
+				lastDate: issueDate,
+				inspections: 0,
+				address: premAddr || null,
+				...(bayNote ? { bayNote } : {})
+			});
+		}
 
 		for (const row of slaInactiveRows) {
 			const premAddr = (row.actual_address_of_premises || '').trim();
@@ -953,6 +1007,7 @@ async function fetchFreshDossier(
 			const lastDate = (row.expiration_date || '').slice(0, 10) || firstDate;
 			const desc = (row.description || '').trim();
 			const category = desc ? `${desc} (SLA Archive)` : 'Restaurant / Bar (SLA Archive)';
+			const bayNote = extractPremisesBayHint(premAddr);
 			addTenant({
 				name,
 				category,
@@ -961,7 +1016,8 @@ async function fetchFreshDossier(
 				firstDate,
 				lastDate,
 				inspections: 0,
-				address: premAddr || null
+				address: premAddr || null,
+				...(bayNote ? { bayNote } : {})
 			});
 		}
 
@@ -1168,9 +1224,20 @@ async function fetchFreshDossier(
 	}
 
 	const rank = { active: 3, recent: 2, former: 1 };
-	const tenants = [...tenantMap.values()].sort(
-		(a, b) => rank[b.status] - rank[a.status] || (b.lastDate || '').localeCompare(a.lastDate || '')
-	);
+	const tenants = [...tenantMap.values()]
+		.map((t) => {
+			if (t.status !== 'former') return t;
+			const relocatedTo = findActiveRelocationForTenant({
+				name: t.name,
+				excludeBbls: allMatchedBbls,
+				lat: Number.isFinite(plutoLat) ? plutoLat : null,
+				lng: Number.isFinite(plutoLng) ? plutoLng : null
+			});
+			return relocatedTo ? { ...t, relocatedTo } : t;
+		})
+		.sort(
+			(a, b) => rank[b.status] - rank[a.status] || (b.lastDate || '').localeCompare(a.lastDate || '')
+		);
 
 	const oathCases: BuildingOathItem[] = oathRows.slice(0, 16).map((r) => ({
 		date: (r.violation_date || '').slice(0, 10),

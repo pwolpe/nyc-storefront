@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs';
 import { classifyDohmhTenant, compactDohmhStatusCode } from '../src/lib/tenantStatus.js';
+import { diffAndArchiveVanishedTenants } from '../src/lib/tenantHistoryDiff.js';
 
 function loadSocrataToken() {
 	if (process.env.SOCRATA_APP_TOKEN) return process.env.SOCRATA_APP_TOKEN.trim();
@@ -258,6 +259,8 @@ function restorePrevSource(srcCode) {
 	return restored;
 }
 
+const succeededSources = new Set();
+
 // 1. NYC DOHMH restaurants (43nn-pn8j)
 try {
 	console.log('Fetching NYC DOHMH restaurants (43nn-pn8j)...');
@@ -276,6 +279,7 @@ try {
 		const cat = r.cuisine_description && r.cuisine_description !== 'Other' ? r.cuisine_description : 'Food & Drink';
 		addTenant(bbl, name, cat, 'R', stCode, classified.lastDate || '');
 	}
+	if (dohmh.length >= 1000) succeededSources.add('R');
 	console.log(`  processed ${dohmh.length} DOHMH rows (${awaitingCount} newly permitted / awaiting first inspection).`);
 } catch (err) {
 	const n = restorePrevSource('R');
@@ -321,6 +325,7 @@ try {
 		addTenant(bbl, name, cat, 'D', 'a', dt);
 		diningMatched++;
 	}
+	if (dining.length >= 50) succeededSources.add('D');
 	console.log(`  matched ${diningMatched} active Dining Out NYC cafe rows to cluster BBLs.`);
 } catch (err) {
 	console.warn('  Dining Out NYC fetch skipped:', err.message);
@@ -409,3 +414,31 @@ const outPath = 'static/data/nyc-tenants-index.json';
 fs.writeFileSync(outPath, JSON.stringify({ syncedAt: new Date().toISOString(), byBbl: out }));
 const sizeKb = Math.round(fs.statSync(outPath).size / 1024);
 console.log(`Wrote ${outPath}: ${Object.keys(out).length} BBLs (${sizeKb} KB uncompressed).`);
+
+// Append-only snapshot diff archive: preserve any DOHMH or Dining Out NYC restaurant
+// that vanished since the previous sync (closed or re-concepted under the same LLC).
+const historyPath = 'static/data/nyc-tenants-history.json';
+let existingHistory = {};
+try {
+	const prevHist = JSON.parse(fs.readFileSync(historyPath, 'utf8'));
+	if (prevHist?.byBbl) existingHistory = prevHist.byBbl;
+} catch {
+	// fresh archive
+}
+const diffed = diffAndArchiveVanishedTenants({
+	prevByBbl,
+	nextByBbl: out,
+	existingHistory,
+	succeededSources
+});
+fs.writeFileSync(
+	historyPath,
+	JSON.stringify({
+		updatedAt: new Date().toISOString(),
+		count: diffed.totalEntries,
+		byBbl: diffed.byBbl
+	})
+);
+console.log(
+	`Wrote ${historyPath}: ${diffed.totalEntries} archived historical restaurants across ${Object.keys(diffed.byBbl).length} BBLs (+${diffed.newlyArchived} newly archived).`
+);

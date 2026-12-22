@@ -1,7 +1,7 @@
 /**
  * Pure helpers for matching and normalizing multi-decade NYC historical storefront tenants
- * from NYS SLA Inactive Licenses (6dg3-2z7i, 1981–present), NYC Historical Sidewalk Cafés
- * (qcdj-rwhu), and live web-grounded FORMER: lines.
+ * from NYS SLA Active/Inactive Licenses (9s3h-dpkz, 6dg3-2z7i, 1981–present), NYC Historical
+ * Sidewalk Cafés (qcdj-rwhu), and live web-grounded FORMER: lines.
  */
 
 export interface ParsedHistoricalAddress {
@@ -32,19 +32,75 @@ const BORO_TO_SLA_COUNTY: Record<string, string> = {
 	'5': 'Richmond'
 };
 
+const STREET_SUFFIX_WORD_RE = /^(?:st|str|street|ave|av|avenue|blvd|boulevard|pl|place|rd|road|dr|drive|ln|lane|sq|square|pkwy|parkway)$/i;
+
 export function boroCodeToSlaCounty(boroCode: string): string {
 	return BORO_TO_SLA_COUNTY[boroCode] || 'New York';
 }
 
+/**
+ * Extracts a sub-unit / storefront bay hint from NYS SLA premises strings
+ * (e.g. "79 81 MACDOUGAL ST SOUTH STORE" -> "South store", "79 81 MACDOUGAL ST N/STORE &" -> "North store").
+ */
+export function extractPremisesBayHint(raw: string | null | undefined): string | null {
+	const s = String(raw || '').trim();
+	if (!s) return null;
+	if (/\b(?:s\/?store|south\s+store|so\.?\s+store)\b/i.test(s)) return 'South store';
+	if (/\b(?:n\/?store|north\s+store|no\.?\s+store)\b/i.test(s)) return 'North store';
+	if (/\b(?:e\/?store|east\s+store)\b/i.test(s)) return 'East store';
+	if (/\b(?:w\/?store|west\s+store)\b/i.test(s)) return 'West store';
+	if (/\bcorner\s+store\b/i.test(s)) return 'Corner store';
+	const storeNum = s.match(/\bstore\s*(?:#|no\.?\s*)?([0-9]{1,2}|[A-F])\b/i);
+	if (storeNum) return `Store ${storeNum[1].toUpperCase()}`;
+	if (/\b(?:basement|bsmt|cellar)\b/i.test(s)) return 'Basement';
+	return null;
+}
+
+/**
+ * Detects NYS SLA space-separated house-number ranges like "79 81 MACDOUGAL ST"
+ * while avoiding numbered streets like "100 8 AVENUE" or "10 12 AVE".
+ */
+function matchSpaceRangePrefix(s: string): { a: number; b: number; rest: string } | null {
+	const m = s.match(/^(\d+)[a-z]?\s+(\d+)[a-z]?\s+(.+)$/i);
+	if (!m) return null;
+	// If the second number has an ordinal suffix (e.g. "230 9TH AVE"), it's a street name, not a range
+	if (/^\d+[a-z]?\s+\d+(?:st|nd|rd|th)\b/i.test(s)) return null;
+	const a = parseInt(m[1], 10);
+	const b = parseInt(m[2], 10);
+	if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a || b - a > 16) return null;
+	const firstRestWord = m[3].trim().split(/\s+/)[0] || '';
+	// Reject "10 12 AVE" where "12" is the numbered avenue itself
+	if (STREET_SUFFIX_WORD_RE.test(firstRestWord)) return null;
+	return { a, b, rest: m[3].trim() };
+}
+
 function normalizeStreetCore(raw: string): string {
 	let s = (raw || '')
-		.toLowerCase()
+		.trim()
+		.replace(/\b(?:n\/store|s\/store|e\/store|w\/store|south\s+store|north\s+store|east\s+store|west\s+store|corner\s+store)\b.*$/i, '')
 		.replace(/\b(?:apt|suite|ste|unit|fl|floor|store|stores|cellar|bsmt|basement|ground|grd)\b.*$/i, '')
 		.trim();
 
-	// Strip leading house number or range BEFORE stripping hyphens
+	// Strip leading space-separated range (NYS SLA format: "79 81 MACDOUGAL ST") OR hyphen/slash range OR single number
+	const spaceRange = matchSpaceRangePrefix(s);
+	if (spaceRange) {
+		s = spaceRange.rest;
+	} else {
+		s = s.replace(/^\d+[a-z]?(?:\s*[-&/]\s*\d+[a-z]?)?\s+/i, '');
+	}
+
 	s = s
-		.replace(/^\d+[a-z]?(?:\s*[-&/]\s*\d+[a-z]?)?\s+/, '')
+		.toLowerCase()
+		.replace(/\b(?:mac|mc)\s+dougal\b/g, 'macdougal')
+		.replace(/\bmcdougal\b/g, 'macdougal')
+		.replace(/\bla\s+guardia\b/g, 'laguardia')
+		.replace(/\bde\s+kalb\b/g, 'dekalb')
+		.replace(/\bde\s+lancey\b/g, 'delancey')
+		.replace(/\bbleeker\b/g, 'bleecker')
+		.replace(/\bsaint\b/g, 'st')
+		.replace(/\bmount\b/g, 'mt')
+		.replace(/\bfort\b/g, 'ft')
+		.replace(/\bavenue\s+of\s+the\s+americas\b/g, '6 ave')
 		.replace(/[^a-z0-9\s]/g, ' ')
 		.replace(/\s+/g, ' ')
 		.trim();
@@ -74,29 +130,41 @@ function normalizeStreetCore(raw: string): string {
 	return filtered.join(' ');
 }
 
+function expandRange(a: number, b: number): string[] {
+	const out: string[] = [];
+	if (Number.isFinite(a)) out.push(String(a));
+	if (Number.isFinite(b) && b !== a) {
+		out.push(String(b));
+		if (b > a && b - a <= 16) {
+			const step = (b - a) % 2 === 0 ? 2 : 1;
+			for (let n = a + step; n < b; n += step) out.push(String(n));
+		}
+	}
+	return out;
+}
+
 function extractHouseNumbers(raw: string): string[] {
 	const s = (raw || '').trim();
-	const out: string[] = [];
-	// Range like "230-234 9th Ave" or "230/232"
+	// 1. Hyphen / slash / ampersand range like "230-234 9th Ave" or "79/81"
 	const rangeMatch = s.match(/^(\d+)[a-z]?\s*[-/&]\s*(\d+)[a-z]?\b/i);
 	if (rangeMatch) {
 		const a = parseInt(rangeMatch[1], 10);
 		const b = parseInt(rangeMatch[2], 10);
-		if (Number.isFinite(a)) out.push(String(a));
-		if (Number.isFinite(b) && b !== a) {
-			out.push(String(b));
-			// Expand small same-parity frontage ranges (e.g. 230-234 -> 230, 232, 234)
-			if (b > a && b - a <= 12) {
-				const step = (b - a) % 2 === 0 ? 2 : 1;
-				for (let n = a + step; n < b; n += step) out.push(String(n));
-			}
+		// Keep Queens hyphenated numbers (e.g. "37-12") intact when b < a or diff > 20
+		if (Number.isFinite(a) && Number.isFinite(b) && b > a && b - a <= 16) {
+			return [...new Set(expandRange(a, b))];
 		}
-		return out;
 	}
+	// 2. NYS SLA space-separated range like "79 81 MACDOUGAL ST"
+	const spaceRange = matchSpaceRangePrefix(s);
+	if (spaceRange) {
+		return [...new Set(expandRange(spaceRange.a, spaceRange.b))];
+	}
+	// 3. Single house number (plus Queens hyphenated form)
+	const out: string[] = [];
 	const single = s.match(/^(\d+)(?:-\d+)?[a-z]?\b/i);
 	if (single) {
 		out.push(single[1]);
-		// Keep full Queens hyphenated house number (e.g. "37-12") too
 		const hyphen = s.match(/^(\d+-\d+)\b/);
 		if (hyphen) out.push(hyphen[1]);
 	}
@@ -120,19 +188,20 @@ function streetsMatch(a: string, b: string): boolean {
 	const stripType = (s: string) => s.replace(/\b(st|ave|blvd|pl|rd|dr|ln|way|sq)\b/g, '').replace(/\s+/g, ' ').trim();
 	const ca = stripType(a);
 	const cb = stripType(b);
-	if (ca && cb && ca === cb) return true;
+	if (ca && cb && (ca === cb || ca.replace(/\s+/g, '') === cb.replace(/\s+/g, ''))) return true;
 	// Require same compass direction if both have one (never match E 24 with W 24)
 	const dirA = a.match(/^(w|e|n|s)\b/)?.[1] || '';
 	const dirB = b.match(/^(w|e|n|s)\b/)?.[1] || '';
 	if (dirA && dirB && dirA !== dirB) return false;
 	const stripDir = (s: string) => s.replace(/^(w|e|n|s)\s+/, '').trim();
-	return Boolean(stripDir(ca) && stripDir(ca) === stripDir(cb));
+	const da = stripDir(ca);
+	const db = stripDir(cb);
+	return Boolean(da && (da === db || da.replace(/\s+/g, '') === db.replace(/\s+/g, '')));
 }
 
 /**
- * Strictly checks whether a historical archive address (e.g. "230 9TH AVENUE") matches
- * any known street frontage on this NYC building (e.g. PLUTO "311 West 24 Street" or
- * DOF storefront "230 9th Avenue"), preventing across-the-street leaks like "231 9th Ave".
+ * Strictly checks whether a historical archive address (e.g. "230 9TH AVENUE" or "79 81 MACDOUGAL ST SOUTH STORE")
+ * matches any known street frontage on this NYC building, preventing across-the-street leaks like "231 9th Ave".
  */
 export function addressMatchesBuildingFrontages(
 	candidateAddr: string,
@@ -157,7 +226,7 @@ export function cleanArchiveBusinessName(dba?: string | null, legalname?: string
 	const raw = (dba || legalname || '').trim().replace(/\s+/g, ' ');
 	if (!raw) return '';
 	// Strip pure placeholder DBA values
-	if (/^(?:n\/a|none|unknown|same|dba|tbd|\.+|-+)$/i.test(raw)) {
+	if (/^(?:n\/a|none|null|unknown|same|dba|tbd|\.+|-+)$/i.test(raw)) {
 		if (legalname && legalname.trim() !== raw) return cleanArchiveBusinessName(legalname, null);
 		return '';
 	}
@@ -180,11 +249,16 @@ export interface ParsedFormerTenant {
 	category: string;
 	firstDate: string | null;
 	lastDate: string | null;
+	/** Optional doorway address if specified on the FORMER line (e.g. "89 MacDougal St") */
+	address?: string | null;
+	/** Optional successor business name if specified (e.g. "before Somssi" -> "Somssi") */
+	replacedBy?: string | null;
 }
 
 /**
- * Parses optional `FORMER: 2009-2019 | Co. (Pizza) | Pizza restaurant` lines emitted by
- * `building-brief` and strips them cleanly from the prose.
+ * Parses `FORMER: 2024-2026 | Acru | Korean restaurant | before Somssi` (or 3-field
+ * `FORMER: 2009-2019 | Co. | Pizza restaurant`) lines emitted by `building-brief`
+ * and strips them cleanly from the prose.
  */
 export function parseFormerTenantLines(text: string): {
 	body: string;
@@ -194,17 +268,49 @@ export function parseFormerTenantLines(text: string): {
 	const kept: string[] = [];
 	const formerTenants: ParsedFormerTenant[] = [];
 
+	const stripCitations = (raw: string) =>
+		raw
+			.replace(/[*#"`]/g, '')
+			.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
+			.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
+			.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
+			.replace(/\s*\[\d+\]/g, '')
+			.replace(/\s+/g, ' ')
+			.trim();
+
 	for (const line of lines) {
-		const m = line.match(/^\s*(?:[-*•]\s*)?FORMER\s*:\s*([^|]+)\|([^|]+)(?:\|(.+))?$/i);
+		const m = line.match(/^\s*(?:[-*•]\s*)?FORMER\s*:\s*([^|]+)\|([^|]+)(?:\|([^|]+))?(?:\|(.+))?$/i);
 		if (m) {
-			const rawSpan = m[1].replace(/[*#"`]/g, '').trim();
-			const name = m[2].replace(/[*#"`]/g, '').trim().slice(0, 64);
-			const category = (m[3] || 'Former Storefront').replace(/[*#"`]/g, '').trim().slice(0, 44);
+			const rawSpan = stripCitations(m[1]);
+			const name = stripCitations(m[2]).slice(0, 64);
+			const category = stripCitations(m[3] || 'Former Storefront').slice(0, 44) || 'Former Storefront';
+			const rawNote = stripCitations(m[4] || '').slice(0, 72);
 			const years = [...rawSpan.matchAll(/\b(19[5-9]\d|20[0-2]\d)\b/g)].map((x) => x[1]);
 			const firstDate = years[0] ? `${years[0]}-01-01` : null;
 			const lastDate = years[1] ? `${years[1]}-12-31` : years[0] ? `${years[0]}-12-31` : null;
-			if (name.length >= 2 && formerTenants.length < 4) {
-				formerTenants.push({ name, category, firstDate, lastDate });
+
+			let replacedBy: string | null = null;
+			let address: string | null = null;
+			if (rawNote) {
+				const beforeMatch = rawNote.match(/(?:before|prior\s+to|replaced\s+by|predecessor\s+to)\s+([^,;()]+)/i);
+				if (beforeMatch && beforeMatch[1].trim().length >= 2) {
+					replacedBy = beforeMatch[1].trim().slice(0, 48);
+				}
+				const addrMatch = rawNote.match(/\b(\d+[A-Za-z]?(?:-\d+)?\s+[A-Za-z0-9 .'-]{3,36}(?:St|Street|Ave|Avenue|Pl|Place|Blvd|Rd|Broadway)\.?)\b/i);
+				if (addrMatch) {
+					address = addrMatch[1].trim();
+				}
+			}
+
+			if (name.length >= 2 && formerTenants.length < 6) {
+				formerTenants.push({
+					name,
+					category,
+					firstDate,
+					lastDate,
+					...(address ? { address } : {}),
+					...(replacedBy ? { replacedBy } : {})
+				});
 			}
 		} else {
 			kept.push(line);

@@ -148,8 +148,10 @@ export function explainSourceTag(
 		| 'DINING_OUT'
 		| 'NYS_AG'
 		| 'OCM'
+		| 'SLA_ACTIVE'
 		| 'SLA_ARCHIVE'
 		| 'SIDEWALK_CAFE'
+		| 'DOHMH_ARCHIVE'
 		| 'WEB_ARCHIVE'
 		| 'GOOGLE_PLACES'
 ): string {
@@ -158,9 +160,11 @@ export function explainSourceTag(
 	if (source === 'DINING_OUT') return 'Dining Out NYC';
 	if (source === 'NYS_AG') return 'NYS Retail Food';
 	if (source === 'OCM') return 'NYS Cannabis';
+	if (source === 'SLA_ACTIVE') return 'Liquor License';
 	if (source === 'OPEN_RESTAURANTS') return 'Outdoor Dining';
 	if (source === 'SLA_ARCHIVE') return 'SLA Archive';
 	if (source === 'SIDEWALK_CAFE') return 'Sidewalk Café';
+	if (source === 'DOHMH_ARCHIVE') return 'Health Archive';
 	if (source === 'WEB_ARCHIVE') return 'Web Archive';
 	if (source === 'GOOGLE_PLACES') return 'Google Places';
 	return 'City Archive';

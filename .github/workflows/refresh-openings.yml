@@ -52,6 +52,7 @@ jobs:
             node scripts/build-openings-index.mjs
           fi
           node scripts/build-closings-index.mjs || echo "Closings index refresh skipped; keeping previous file"
+          node scripts/build-tenants-index.mjs || echo "Tenants index & history archive refresh skipped; keeping previous files"
 
       - name: Run guardrail tests
         run: npm test
@@ -71,13 +72,13 @@ jobs:
 
       - name: Commit and push if filings changed
         run: |
-          if git diff --quiet -- static/data/nyc-openings-index.json static/data/nyc-closings-index.json; then
+          if git diff --quiet -- static/data/nyc-openings-index.json static/data/nyc-closings-index.json static/data/nyc-tenants-index.json static/data/nyc-tenants-history.json; then
             echo "No new post-DOF commercial filings today. Skipping commit."
             exit 0
           fi
           COUNT=$(node -e "const o=JSON.parse(require('fs').readFileSync('static/data/nyc-openings-index.json','utf8')).count||0; const c=JSON.parse(require('fs').readFileSync('static/data/nyc-closings-index.json','utf8')).count||0; console.log(o+c);")
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add static/data/nyc-openings-index.json static/data/nyc-closings-index.json
+          git add static/data/nyc-openings-index.json static/data/nyc-closings-index.json static/data/nyc-tenants-index.json static/data/nyc-tenants-history.json
           git commit -m "Daily filings sync: ${COUNT} post-DOF commercial signals"
           git push origin main

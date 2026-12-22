@@ -6,8 +6,10 @@ import type {
 	BuildingAcrisItem,
 	BuildingDossier,
 	BuildingLivePlace,
+	BuildingTenantItem,
 	LiveReconciliation,
-	ResidentialProfile
+	ResidentialProfile,
+	TenantRelocationLink
 } from './types';
 
 export type TimelineEventKind = 'live' | 'tenant' | 'permit' | 'sale' | 'dof';
@@ -251,6 +253,177 @@ export function buildTenantEras(
 		.sort((a, b) => a.startYear - b.startYear || a.endYear - b.endYear);
 
 	return [...formerBars, ...currentBars];
+}
+
+export interface RoomLineageStep {
+	name: string;
+	years: string | null;
+	current: boolean;
+	bayNote?: string | null;
+	replacedBy?: string | null;
+	source?: BuildingTenantItem['source'];
+	relocatedTo?: TenantRelocationLink | null;
+}
+
+export interface RoomLineage {
+	scope: 'exact_space' | 'focused_tenant' | 'building_shared';
+	/** Newest-first chain (current first, then reverse-chronological predecessors) */
+	steps: RoomLineageStep[];
+	/** Chronological left-to-right chain (oldest predecessor -> current storefront) for timeline rails */
+	chronologicalSteps: RoomLineageStep[];
+	/** Earliest observed year across the chain (e.g. 2019), for quiet "4 concepts since 2019" captions */
+	earliestYear: number | null;
+}
+
+const LINEAGE_FORMER_SOURCES = new Set<BuildingTenantItem['source']>([
+	'WEB_ARCHIVE',
+	'DOHMH_ARCHIVE',
+	'SLA_ARCHIVE',
+	'SIDEWALK_CAFE',
+	'OPEN_RESTAURANTS'
+]);
+
+function formatCompactSpan(
+	firstDate: string | null | undefined,
+	lastDate: string | null | undefined,
+	isCurrent: boolean
+): string | null {
+	const y1 = parseYearFromDate(firstDate);
+	const y2 = parseYearFromDate(lastDate);
+	if (isCurrent) {
+		const start = y1 || y2;
+		return start ? `${start}–` : null;
+	}
+	const start = y1 && y2 ? Math.min(y1, y2) : y1 || y2;
+	const end = y1 && y2 ? Math.max(y1, y2) : y2 || y1;
+	if (!start) return null;
+	if (!end || start === end) return String(start);
+	const sameCentury = Math.floor(start / 100) === Math.floor(end / 100);
+	return sameCentury ? `${start}–${String(end).slice(2)}` : `${start}–${end}`;
+}
+
+/**
+ * Builds a concise, chronological newest-first "Room Lineage" chain
+ * (e.g., `Somssi (2026–) ← Acru (2024–26) ← Mermaid Mexicana (2022–24) ← Mermaid Oyster Bar (2019–21)`)
+ * strictly respecting doorway (?space=) and shared-address (?tenant=) scopes so neighboring bays
+ * (like Dante / Caffe Dante) never leak into another restaurant's lineage.
+ */
+export function buildRoomLineage(opts: {
+	activeTenants: BuildingTenantItem[];
+	formerTenants: BuildingTenantItem[];
+	focusedTenantName?: string | null;
+	coTenants?: BuildingTenantItem[];
+	isExactSpace?: boolean;
+	maxFormer?: number;
+}): RoomLineage | null {
+	const maxFormer = opts.maxFormer ?? 4;
+	const focusedName = (opts.focusedTenantName || '').trim();
+	const coTenants = opts.coTenants || [];
+	const currentTenants = focusedName
+		? opts.activeTenants.filter((t) => tenantNamesMatch(t.name, focusedName))
+		: opts.activeTenants.slice(0, 1);
+
+	// Deduplicate hospitality former tenants & merge overlapping year spans (e.g. SLA 2019-21 + Open Rest 2022)
+	const mergedFormer: BuildingTenantItem[] = [];
+	for (const t of opts.formerTenants) {
+		if (!LINEAGE_FORMER_SOURCES.has(t.source)) continue;
+		if (!t.name || t.name.length < 2) continue;
+		// Skip former entries that are just earlier records of a currently active tenant or co-tenant (e.g. Caffe Dante vs Dante)
+		if (opts.activeTenants.some((a) => tenantNamesMatch(a.name, t.name))) continue;
+		if (coTenants.some((c) => tenantNamesMatch(c.name, t.name))) continue;
+		// If focused on a specific restaurant on a shared-address lot, skip predecessors explicitly tagged for a co-tenant
+		if (
+			focusedName &&
+			t.replacedBy &&
+			!tenantNamesMatch(t.replacedBy, focusedName) &&
+			coTenants.some((c) => tenantNamesMatch(c.name, t.replacedBy!))
+		) {
+			continue;
+		}
+		const existing = mergedFormer.find((m) => tenantNamesMatch(m.name, t.name));
+		if (existing) {
+			const mergedFirst =
+				existing.firstDate && t.firstDate
+					? existing.firstDate < t.firstDate
+						? existing.firstDate
+						: t.firstDate
+					: t.firstDate || existing.firstDate;
+			const mergedLast =
+				existing.lastDate && t.lastDate
+					? existing.lastDate > t.lastDate
+						? existing.lastDate
+						: t.lastDate
+					: t.lastDate || existing.lastDate;
+			existing.firstDate = mergedFirst;
+			existing.lastDate = mergedLast;
+			if (!existing.bayNote && t.bayNote) existing.bayNote = t.bayNote;
+			if (!existing.replacedBy && t.replacedBy) existing.replacedBy = t.replacedBy;
+			if (!existing.relocatedTo && t.relocatedTo) existing.relocatedTo = t.relocatedTo;
+		} else {
+			mergedFormer.push({ ...t });
+		}
+	}
+
+	if (mergedFormer.length === 0) return null;
+	if (currentTenants.length === 0 && mergedFormer.length < 2) return null;
+
+	// Sort former tenants: direct verified predecessor of focusedTenant first, then newest-first by lastDate
+	mergedFormer.sort((a, b) => {
+		const aDirect = focusedName && a.replacedBy && tenantNamesMatch(a.replacedBy, focusedName) ? 1 : 0;
+		const bDirect = focusedName && b.replacedBy && tenantNamesMatch(b.replacedBy, focusedName) ? 1 : 0;
+		if (aDirect !== bDirect) return bDirect - aDirect;
+		const aEnd = parseYearFromDate(a.lastDate || a.firstDate) || 0;
+		const bEnd = parseYearFromDate(b.lastDate || b.firstDate) || 0;
+		if (bEnd !== aEnd) return bEnd - aEnd;
+		return (parseYearFromDate(b.firstDate) || 0) - (parseYearFromDate(a.firstDate) || 0);
+	});
+
+	const steps: RoomLineageStep[] = [];
+	if (currentTenants.length > 0) {
+		const cur = currentTenants[0];
+		steps.push({
+			name: cur.name,
+			years: formatCompactSpan(cur.firstDate, cur.lastDate, true) || (cur.awaitingInspection ? 'New' : null),
+			current: true,
+			bayNote: cur.bayNote ?? null,
+			source: cur.source
+		});
+	} else if (focusedName) {
+		steps.push({
+			name: focusedName,
+			years: null,
+			current: true
+		});
+	}
+
+	for (const f of mergedFormer.slice(0, maxFormer)) {
+		steps.push({
+			name: f.name,
+			years: formatCompactSpan(f.firstDate, f.lastDate, false),
+			current: false,
+			bayNote: f.bayNote ?? null,
+			replacedBy: f.replacedBy ?? null,
+			source: f.source,
+			relocatedTo: f.relocatedTo ?? null
+		});
+	}
+
+	if (steps.length < 2) return null;
+
+	const scope: RoomLineage['scope'] = focusedName
+		? 'focused_tenant'
+		: opts.isExactSpace
+			? 'exact_space'
+			: 'building_shared';
+
+	const allYears = [
+		...currentTenants.flatMap((t) => [parseYearFromDate(t.firstDate), parseYearFromDate(t.lastDate)]),
+		...mergedFormer.slice(0, maxFormer).flatMap((t) => [parseYearFromDate(t.firstDate), parseYearFromDate(t.lastDate)])
+	].filter((y): y is number => y !== null);
+	const earliestYear = allYears.length > 0 ? Math.min(...allYears) : null;
+	const chronologicalSteps = [...steps].reverse();
+
+	return { scope, steps, chronologicalSteps, earliestYear };
 }
 
 /**

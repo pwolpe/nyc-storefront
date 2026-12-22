@@ -22,6 +22,7 @@
 	import type { ParsedFormerTenant } from '$lib/historicalTenants';
 	import { VACANCY_ARCHETYPE_META } from '$lib/vacancyDiagnosis';
 	import {
+		buildRoomLineage,
 		buildTenantEras,
 		buildUnifiedTimeline,
 		buildYearEventsMap,
@@ -1689,6 +1690,10 @@
 		return cols;
 	});
 
+	let heroHistoricAvailable = $state(false);
+	let heroHistoricYearLabel = $state('1980s');
+	let focusHistoricNonce = $state(0);
+
 	const chartYearList = $derived(timelineYears.map((t) => t.year));
 
 	const webFormerTenants = $derived(
@@ -1710,10 +1715,23 @@
 		for (const wt of webFormerTenants) {
 			const k = fold(wt.name);
 			if (!k) continue;
-			const dup = seen.some(
-				(s) => s === k || (s.length >= 4 && k.length >= 4 && (s.includes(k) || k.includes(s)))
-			);
-			if (dup) continue;
+			const existingIdx = list.findIndex((t) => {
+				const s = fold(t.name);
+				return s === k || (s.length >= 4 && k.length >= 4 && (s.includes(k) || k.includes(s)));
+			});
+			const inferredAddr = wt.address || (focusedFrontage ? focusedFrontage.display : null);
+			const inferredReplacedBy = wt.replacedBy || (prePlacesTenantScope?.active ? prePlacesTenantScope.displayName : null);
+			if (existingIdx !== -1) {
+				const ex = list[existingIdx];
+				if ((inferredReplacedBy && !ex.replacedBy) || (inferredAddr && !ex.address)) {
+					list[existingIdx] = {
+						...ex,
+						...(inferredAddr && !ex.address ? { address: inferredAddr } : {}),
+						...(inferredReplacedBy && !ex.replacedBy ? { replacedBy: inferredReplacedBy } : {})
+					};
+				}
+				continue;
+			}
 			seen.push(k);
 			list.push({
 				name: wt.name,
@@ -1722,7 +1740,9 @@
 				status: 'former',
 				firstDate: wt.firstDate,
 				lastDate: wt.lastDate,
-				inspections: 0
+				inspections: 0,
+				...(inferredAddr ? { address: inferredAddr, addresses: [inferredAddr] } : {}),
+				...(inferredReplacedBy ? { replacedBy: inferredReplacedBy } : {})
 			});
 		}
 		return list;
@@ -1886,6 +1906,48 @@
 		isTenantScopedView && focusedTenantScope ? focusedTenantScope.coTenants.slice(0, 4) : []
 	);
 
+	// Live restaurant quick-facts for the focused restaurant lens (website, Google rating/open-now)
+	const focusedRestaurantPlace = $derived.by(() => {
+		if (!isTenantScopedView || !focusedTenantScope) return null;
+		return (
+			activeLivePlaces.find((p) => tenantNamesMatch(p.name, focusedTenantScope.displayName)) ?? null
+		);
+	});
+
+	const focusedRestaurantLink = $derived.by(() => {
+		if (!isTenantScopedView || !focusedTenantScope) return null;
+		return resolveBusinessLink(
+			focusedTenantScope.displayName,
+			activeLivePlaces,
+			aiFieldNote?.bbl === dossier?.bbl ? aiFieldNote?.citations ?? [] : []
+		);
+	});
+
+	// Latest recorded NYC DOF commercial lease expiration across the building's filings (e.g. "Lease thru Jun 2033")
+	const latestCommercialLease = $derived.by(() => {
+		if (!dossier || isResidentialOnly) return null;
+		const todayIso = new Date().toISOString().slice(0, 10);
+		const occupiedLeases: string[] = [];
+		const anyLeases: string[] = [];
+		for (const yr of dossier.dofHistory) {
+			for (const u of yr.units) {
+				if (!u.leaseExpiry) continue;
+				anyLeases.push(u.leaseExpiry);
+				if (!u.vacant) occupiedLeases.push(u.leaseExpiry);
+			}
+		}
+		const pool = occupiedLeases.length > 0 ? occupiedLeases : anyLeases;
+		if (pool.length === 0) return null;
+		pool.sort((a, b) => b.localeCompare(a));
+		const best = pool[0];
+		const isFuture = best >= todayIso;
+		return {
+			date: best,
+			isFuture,
+			label: `${isFuture ? 'Lease thru' : 'Last lease'} ${formatMonthYear(best)}`
+		};
+	});
+
 	const heroLotWideActive = $derived(
 		isSpaceScopedView && spaceLedger ? spaceLedger.lotWideActive.slice(0, 4) : []
 	);
@@ -1912,10 +1974,40 @@
 					t.source === 'SLA_ARCHIVE' ||
 					t.source === 'SIDEWALK_CAFE' ||
 					t.source === 'OPEN_RESTAURANTS' ||
+					t.source === 'DOHMH_ARCHIVE' ||
 					t.source === 'WEB_ARCHIVE'
 			)
 			.slice(0, 3);
 	});
+
+	const roomLineage = $derived.by(() => {
+		if (!dossier) return null;
+		const scopedActive =
+			isSpaceScopedView && focusedSpace ? focusedSpace.activeTenants : activeTenantsList;
+		const scopedFormer =
+			isSpaceScopedView && focusedSpace ? focusedSpace.formerTenants : formerTenantsList;
+		// On whole-building view of a multi-address lot, skip a single collapsed lineage (each doorway has its own!)
+		if (!isSpaceScopedView && !isTenantScopedView && spaceLedger?.isMultiSpace) return null;
+		// On whole-building view of a shared-address multi-bay lot (2+ active restaurants, no ?tenant= selected),
+		// don't collapse both bays into one ambiguous chain — show lineage once a restaurant is focused!
+		if (!isTenantScopedView && sharedAddressTenants.length >= 2) return null;
+		return buildRoomLineage({
+			activeTenants: scopedActive,
+			formerTenants: scopedFormer,
+			focusedTenantName: isTenantScopedView && focusedTenantScope ? focusedTenantScope.displayName : null,
+			coTenants: isTenantScopedView && focusedTenantScope ? focusedTenantScope.coTenants : [],
+			isExactSpace: Boolean(isSpaceScopedView || !spaceLedger?.isMultiSpace),
+			maxFormer: 4
+		});
+	});
+
+	const hideDuplicateHeroChips = $derived(
+		Boolean(
+			roomLineage &&
+				((isTenantScopedView && sharedAddressTenants.length >= 2) ||
+					(isSpaceScopedView && (buildingFrontages.length >= 2 || focusedFrontage)))
+		)
+	);
 
 	const tenantEras = $derived.by(() => {
 		if (!dossier) return [];
@@ -2921,9 +3013,20 @@
 					<div class="title-row">
 						<h1>{displayTitle}</h1>
 						{#if isTenantScopedView && focusedTenantScope}
-							<span class="status-pill tone-open">
-								{focusedTenantScope.bucket === 'former' ? 'Former storefront' : 'Active storefront'}
-							</span>
+							{#if focusedTenantScope.matchedTenant?.healthGrade}
+								<NycGradePlacard
+									kind="food"
+									grade={focusedTenantScope.matchedTenant.healthGrade}
+									date={focusedTenantScope.matchedTenant.healthGradeDate}
+									label={focusedTenantScope.displayName}
+								/>
+							{:else if focusedTenantScope.bucket === 'former'}
+								<span class="status-pill tone-vacant">Former storefront</span>
+							{:else if focusedTenantScope.matchedTenant?.awaitingInspection}
+								<span class="status-pill tone-open" title="Active NYC DOHMH food permit awaiting first sanitary inspection">
+									New permit
+								</span>
+							{/if}
 							<span class="status-pill tone-baseline">
 								{focusedFrontage?.display || dossier.address} · 1 of {focusedTenantScope.unitCount} storefronts
 							</span>
@@ -3074,6 +3177,46 @@
 						{/if}
 					</div>
 
+					{#if isTenantScopedView && focusedTenantScope && (focusedRestaurantPlace || focusedRestaurantLink)}
+						<div class="restaurant-facts-line" aria-label="Live restaurant details">
+							{#if focusedRestaurantPlace?.rating}
+								<span class="rf-item rf-rating">
+									<strong>{focusedRestaurantPlace.rating.toFixed(1)}★</strong>
+									{#if focusedRestaurantPlace.reviewCount}
+										<span>({numFmt(focusedRestaurantPlace.reviewCount)} reviews)</span>
+									{/if}
+								</span>
+							{/if}
+							{#if focusedRestaurantPlace?.openNow === true}
+								<span class="rf-item rf-open">Open now</span>
+							{:else if focusedRestaurantPlace?.openNow === false}
+								<span class="rf-item rf-closed">Closed now</span>
+							{/if}
+							{#if focusedRestaurantLink?.isOfficialSite}
+								<a
+									href={focusedRestaurantLink.href}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="rf-link"
+									title="Visit {focusedTenantScope.displayName} official website"
+								>
+									{focusedRestaurantLink.label} ↗
+								</a>
+							{/if}
+							{#if focusedRestaurantPlace?.mapsUrl}
+								<a
+									href={focusedRestaurantPlace.mapsUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="rf-link muted"
+									title="Open {focusedTenantScope.displayName} on Google Maps"
+								>
+									Google Maps ↗
+								</a>
+							{/if}
+						</div>
+					{/if}
+
 					{#if buildingFrontages.length >= 2 || focusedFrontage}
 						{@const primaryFrontage = buildingFrontages.find((f) => f.isPrimary) ?? null}
 						{@const altFrontages = buildingFrontages.filter((f) => !f.isPrimary)}
@@ -3196,7 +3339,7 @@
 							</button>
 						{/if}
 					</div>
-					{#if notableSignals.length > 0}
+					{#if notableSignals.length > 0 && !isTenantScopedView}
 						<div class="notable-strip" aria-label="Notable building signals">
 							{#each notableSignals as sig (sig.key)}
 								{#if sig.action === 'safety'}
@@ -3571,101 +3714,172 @@
 						</div>
 					{/if}
 
-					<!-- Active Storefronts, Food Grades & Former Hospitality Quick Strip (strictly scoped to active doorway or focused restaurant) -->
-					{#if heroActiveTenants.length > 0 || heroCoTenants.length > 0 || heroFormerHospitality.length > 0 || heroSiblingSpaces.length > 0 || heroLotWideActive.length > 0}
-						<div class="hero-tenants-bar" aria-label="Active storefronts, DOHMH grades, and former tenants">
-							{#if heroActiveTenants.length > 0}
-								<div class="htb-group">
-									<span class="htb-kicker">
-										{#if isTenantScopedView}
-											Focusing on
-										{:else if isSpaceScopedView && focusedFrontage}
-											At {focusedFrontage.display}
-										{:else if spaceLedger?.isMultiSpace}
-											On this lot
-										{:else}
-											On-site now
+					<!-- Active Storefronts, Food Grades & Storefront History Rail (de-duplicated when top switcher already handles active bays) -->
+					{#if roomLineage || (!hideDuplicateHeroChips && (heroActiveTenants.length > 0 || heroCoTenants.length > 0 || heroFormerHospitality.length > 0 || heroSiblingSpaces.length > 0 || heroLotWideActive.length > 0))}
+						<div
+							class="hero-tenants-bar"
+							class:rail-only={hideDuplicateHeroChips}
+							aria-label="Active storefronts, DOHMH grades, and room history"
+						>
+							{#if !hideDuplicateHeroChips}
+								{#if heroActiveTenants.length > 0}
+									<div class="htb-group">
+										<span class="htb-kicker">
+											{#if isTenantScopedView}
+												Focusing on
+											{:else if isSpaceScopedView && focusedFrontage}
+												At {focusedFrontage.display}
+											{:else if spaceLedger?.isMultiSpace}
+												On this lot
+											{:else}
+												On-site now
+											{/if}
+										</span>
+										{#each heroActiveTenants as rt (rt.name)}
+											{@const isMatched = Boolean(focusedTenant && tenantNamesMatch(rt.name, focusedTenant))}
+											{@const rtSlug = !isSpaceScopedView ? tenantSpaceSlug(rt) : null}
+											{@const canFocusShared = !isTenantScopedView && sharedAddressTenants.length >= 2}
+											<button
+												type="button"
+												class="htb-chip"
+												class:matched={isMatched}
+												class:no-placard={!rt.healthGrade}
+												onclick={() => (rtSlug ? selectSpaceFrontage(rtSlug) : canFocusShared ? selectFocusedTenant(rt.name) : jumpToTenants())}
+												title="{rt.name}{rt.address ? ` · ${rt.address}` : ''} ({rt.category}){rt.healthGrade ? ` — NYC DOHMH Grade ${rt.healthGrade}${rt.healthGradeDate ? ` (${rt.healthGradeDate.slice(0, 7)})` : ''}` : rt.awaitingInspection ? ' — Active NYC DOHMH permit, awaiting first sanitary grade' : ''}{rt.rating ? ` · ${rt.rating.toFixed(1)}★ (${rt.reviewCount ?? 0})` : ''} · {rtSlug ? `click to focus ${rt.address}` : canFocusShared ? `click to focus ${rt.name}` : 'click to inspect tenants'}"
+											>
+												{#if rt.healthGrade}
+													<NycGradePlacard
+														kind="food"
+														grade={rt.healthGrade}
+														date={rt.healthGradeDate}
+														label={rt.name}
+													/>
+												{/if}
+												<span class="htb-name">{rt.name}</span>
+												{#if !isSpaceScopedView && spaceLedger?.isMultiSpace && rt.address}
+													<span class="htb-addr">{rt.address}</span>
+												{/if}
+												{#if !rt.healthGrade && rt.awaitingInspection}
+													<span class="htb-badge new">New</span>
+												{:else if !rt.healthGrade && rt.rating}
+													<span class="htb-rating">{rt.rating.toFixed(1)}★</span>
+												{/if}
+											</button>
+										{/each}
+									</div>
+								{/if}
+								{#if heroCoTenants.length > 0}
+									<div class="htb-group">
+										<span class="htb-kicker">Also at {focusedFrontage?.display || dossier.address}</span>
+										{#each heroCoTenants as co (co.name)}
+											<button
+												type="button"
+												class="htb-chip sibling"
+												class:no-placard={!co.healthGrade}
+												onclick={() => selectFocusedTenant(co.name)}
+												title="Switch focus to {co.name} (shares this building's ground floor)"
+											>
+												{#if co.healthGrade}
+													<NycGradePlacard
+														kind="food"
+														grade={co.healthGrade}
+														date={co.healthGradeDate}
+														label={co.name}
+													/>
+												{/if}
+												<span class="htb-name">{co.name}</span>
+												{#if !co.healthGrade && co.awaitingInspection}
+													<span class="htb-badge new">New</span>
+												{:else if !co.healthGrade && co.rating}
+													<span class="htb-rating">{co.rating.toFixed(1)}★</span>
+												{/if}
+												<span class="htb-yr">→</span>
+											</button>
+										{/each}
+									</div>
+								{/if}
+								{#if heroLotWideActive.length > 0}
+									<div class="htb-group">
+										<span class="htb-kicker">Building-wide</span>
+										{#each heroLotWideActive as rt (rt.name)}
+											<button
+												type="button"
+												class="htb-chip no-placard"
+												onclick={jumpToTenants}
+												title="{rt.name} ({rt.category}) — registered to this tax lot without a specific street doorway"
+											>
+												<span class="htb-name">{rt.name}</span>
+											</button>
+										{/each}
+									</div>
+								{/if}
+							{/if}
+							{#if roomLineage}
+								<div class="htb-rail-wrap" class:solo={hideDuplicateHeroChips} role="region" aria-label="What used to be in this space">
+									<div class="htb-rail-head">
+										<span class="htb-kicker">What used to be here</span>
+										<div class="htb-rail-head-right">
+											{#if roomLineage.earliestYear && roomLineage.steps.length >= 2}
+												<span class="htb-rail-stat">
+													{roomLineage.steps.length} {roomLineage.steps.length === 1 ? 'concept' : 'concepts'} since {roomLineage.earliestYear}
+												</span>
+											{/if}
+											{#if hideDuplicateHeroChips}
+												<button type="button" class="htb-all inline" onclick={jumpToTenants}>
+													All tenants &amp; grades ↓
+												</button>
+											{/if}
+										</div>
+									</div>
+									<ol class="htb-rail">
+										{#if heroHistoricAvailable}
+											<li class="htb-stop is-historic">
+												<span class="htb-track" aria-hidden="true">
+													<i class="htb-dot historic"></i>
+												</span>
+												<button
+													type="button"
+													class="htb-stop-btn"
+													onclick={() => (focusHistoricNonce += 1)}
+													title="Compare 1980s NYC Municipal Archives tax photo with today's storefront"
+												>
+													<span class="htb-stop-name">{heroHistoricYearLabel}</span>
+													<span class="htb-stop-sub">Tax photo ◫</span>
+												</button>
+											</li>
 										{/if}
-									</span>
-									{#each heroActiveTenants as rt (rt.name)}
-										{@const isMatched = Boolean(focusedTenant && tenantNamesMatch(rt.name, focusedTenant))}
-										{@const rtSlug = !isSpaceScopedView ? tenantSpaceSlug(rt) : null}
-										{@const canFocusShared = !isTenantScopedView && sharedAddressTenants.length >= 2}
-										<button
-											type="button"
-											class="htb-chip"
-											class:matched={isMatched}
-											class:no-placard={!rt.healthGrade}
-											onclick={() => (rtSlug ? selectSpaceFrontage(rtSlug) : canFocusShared ? selectFocusedTenant(rt.name) : jumpToTenants())}
-											title="{rt.name}{rt.address ? ` · ${rt.address}` : ''} ({rt.category}){rt.healthGrade ? ` — NYC DOHMH Grade ${rt.healthGrade}${rt.healthGradeDate ? ` (${rt.healthGradeDate.slice(0, 7)})` : ''}` : rt.awaitingInspection ? ' — Active NYC DOHMH permit, awaiting first sanitary grade' : ''}{rt.rating ? ` · ${rt.rating.toFixed(1)}★ (${rt.reviewCount ?? 0})` : ''} · {rtSlug ? `click to focus ${rt.address}` : canFocusShared ? `click to focus ${rt.name}` : 'click to inspect tenants'}"
-										>
-											{#if rt.healthGrade}
-												<NycGradePlacard
-													kind="food"
-													grade={rt.healthGrade}
-													date={rt.healthGradeDate}
-													label={rt.name}
-												/>
-											{/if}
-											<span class="htb-name">{rt.name}</span>
-											{#if !isSpaceScopedView && spaceLedger?.isMultiSpace && rt.address}
-												<span class="htb-addr">{rt.address}</span>
-											{/if}
-											{#if !rt.healthGrade && rt.awaitingInspection}
-												<span class="htb-badge new">New</span>
-											{:else if !rt.healthGrade && rt.rating}
-												<span class="htb-rating">{rt.rating.toFixed(1)}★</span>
-											{/if}
-										</button>
-									{/each}
+										{#each roomLineage.chronologicalSteps as step, idx (`${step.name}:${idx}`)}
+											<li class="htb-stop" class:is-current={step.current}>
+												<span class="htb-track" aria-hidden="true">
+													<i class="htb-dot" class:current={step.current}></i>
+												</span>
+												<button
+													type="button"
+													class="htb-stop-btn"
+													onclick={jumpToTenants}
+													title="{step.name}{step.years ? ` (${step.years})` : ''}{step.bayNote ? ` · ${step.bayNote}` : ''}{step.replacedBy ? ` · before ${step.replacedBy}` : ''} · click to inspect tenant history"
+												>
+													<span class="htb-stop-name">{step.name}</span>
+													<span class="htb-stop-sub">
+														{step.years ? (step.current && step.years.endsWith('–') ? `${step.years}now` : step.years) : step.current ? 'Now' : 'Former'}{#if step.bayNote}{' · '}{step.bayNote}{/if}
+													</span>
+												</button>
+												{#if step.relocatedTo}
+													<a
+														href={step.relocatedTo.href}
+														class="htb-reloc"
+														title="{step.name} is currently active at {step.relocatedTo.address}"
+													>
+														{step.relocatedTo.kind === 'nearby_move'
+															? `↗ Moved to ${step.relocatedTo.address}`
+															: `↗ Still open · ${step.relocatedTo.address}`}
+													</a>
+												{/if}
+											</li>
+										{/each}
+									</ol>
 								</div>
-							{/if}
-							{#if heroCoTenants.length > 0}
-								<div class="htb-group">
-									<span class="htb-kicker">Also at {focusedFrontage?.display || dossier.address}</span>
-									{#each heroCoTenants as co (co.name)}
-										<button
-											type="button"
-											class="htb-chip sibling"
-											class:no-placard={!co.healthGrade}
-											onclick={() => selectFocusedTenant(co.name)}
-											title="Switch focus to {co.name} (shares this building's ground floor)"
-										>
-											{#if co.healthGrade}
-												<NycGradePlacard
-													kind="food"
-													grade={co.healthGrade}
-													date={co.healthGradeDate}
-													label={co.name}
-												/>
-											{/if}
-											<span class="htb-name">{co.name}</span>
-											{#if !co.healthGrade && co.awaitingInspection}
-												<span class="htb-badge new">New</span>
-											{:else if !co.healthGrade && co.rating}
-												<span class="htb-rating">{co.rating.toFixed(1)}★</span>
-											{/if}
-											<span class="htb-yr">→</span>
-										</button>
-									{/each}
-								</div>
-							{/if}
-							{#if heroLotWideActive.length > 0}
-								<div class="htb-group">
-									<span class="htb-kicker">Building-wide</span>
-									{#each heroLotWideActive as rt (rt.name)}
-										<button
-											type="button"
-											class="htb-chip no-placard"
-											onclick={jumpToTenants}
-											title="{rt.name} ({rt.category}) — registered to this tax lot without a specific street doorway"
-										>
-											<span class="htb-name">{rt.name}</span>
-										</button>
-									{/each}
-								</div>
-							{/if}
-							{#if heroFormerHospitality.length > 0}
+							{:else if heroFormerHospitality.length > 0}
 								<div class="htb-group">
 									<span class="htb-kicker">
 										{isTenantScopedView
@@ -3692,7 +3906,7 @@
 									{/each}
 								</div>
 							{/if}
-							{#if heroSiblingSpaces.length > 0}
+							{#if !hideDuplicateHeroChips && heroSiblingSpaces.length > 0}
 								<div class="htb-group">
 									<span class="htb-kicker">Next door on lot</span>
 									{#each heroSiblingSpaces as sib (sib.frontage.slug)}
@@ -3725,9 +3939,11 @@
 									{/each}
 								</div>
 							{/if}
-							<button type="button" class="htb-all" onclick={jumpToTenants}>
-								Tenants &amp; grades ↓
-							</button>
+							{#if !hideDuplicateHeroChips}
+								<button type="button" class="htb-all" onclick={jumpToTenants}>
+									Tenants &amp; grades ↓
+								</button>
+							{/if}
 						</div>
 					{/if}
 
@@ -3740,6 +3956,31 @@
 							buildContext={buildAskContext}
 							proseTargets={buildingProseTargets}
 						/>
+					{/if}
+
+					{#if isTenantScopedView && notableSignals.length > 0}
+						<div class="notable-strip in-details" aria-label="Notable building signals">
+							{#each notableSignals as sig (sig.key)}
+								{#if sig.action === 'safety'}
+									<a href="/trends#safety-corridors" class="ns-pill tone-{sig.tone}" title={sig.detail}>
+										{sig.label}
+									</a>
+								{:else if sig.action}
+									<button
+										type="button"
+										class="ns-pill tone-{sig.tone} clickable"
+										title={sig.detail}
+										onclick={() => handleSignalClick(sig)}
+									>
+										{sig.label}
+									</button>
+								{:else}
+									<span class="ns-pill tone-{sig.tone}" title={sig.detail}>
+										{sig.label}
+									</span>
+								{/if}
+							{/each}
+						</div>
 					{/if}
 
 					<!-- Compact 6-Metric Property Grid (Plain English + official code on hover/subtitle) -->
@@ -3770,6 +4011,14 @@
 									{dossier.retailAreaSqft ? `${numFmt(dossier.retailAreaSqft)} sq ft` : 'Not listed'}
 								{/if}
 							</b>
+							{#if !isResidentialOnly && latestCommercialLease}
+								<span
+									class="ms-sub"
+									title="Commercial lease expiration reported in NYC Dept. of Finance storefront filings"
+								>
+									{latestCommercialLease.label}
+								</span>
+							{/if}
 						</div>
 						<div class="ms-cell">
 							<span class="ms-k">Lot Width</span>
@@ -3831,6 +4080,11 @@
 						livePlaces={activeLivePlaces}
 						{visionAudit}
 						focusedTenant={focusedTenant || null}
+						{focusHistoricNonce}
+						onHistoricAvailability={(info) => {
+							heroHistoricAvailable = info.available;
+							heroHistoricYearLabel = info.yearLabel || '1980s';
+						}}
 					/>
 
 					<div class="ext-links under-media">
@@ -4818,6 +5072,23 @@
 													{#if !isSpaceScopedView && spaceLedger?.isMultiSpace && t.address}
 														<span class="er-door">{t.address}</span>
 													{/if}
+													{#if t.bayNote}
+														<span class="er-door">{t.bayNote}</span>
+													{/if}
+													{#if t.replacedBy}
+														<span class="er-door">before {t.replacedBy}</span>
+													{/if}
+													{#if t.relocatedTo}
+														<a
+															href={t.relocatedTo.href}
+															class="er-reloc"
+															title="{t.name} is currently active at {t.relocatedTo.address}"
+														>
+															{t.relocatedTo.kind === 'nearby_move'
+																? `Moved to ${t.relocatedTo.address} ↗`
+																: `Still open · ${t.relocatedTo.address} ↗`}
+														</a>
+													{/if}
 													<span class="er-cat">{t.category}</span>
 												</div>
 												<div class="er-meta">
@@ -4867,6 +5138,23 @@
 													{#if !isSpaceScopedView && spaceLedger?.isMultiSpace && t.address}
 														<span class="er-door">{t.address}</span>
 													{/if}
+													{#if t.bayNote}
+														<span class="er-door">{t.bayNote}</span>
+													{/if}
+													{#if t.replacedBy}
+														<span class="er-door">before {t.replacedBy}</span>
+													{/if}
+													{#if t.relocatedTo}
+														<a
+															href={t.relocatedTo.href}
+															class="er-reloc"
+															title="{t.name} is currently active at {t.relocatedTo.address}"
+														>
+															{t.relocatedTo.kind === 'nearby_move'
+																? `Moved to ${t.relocatedTo.address} ↗`
+																: `Still open · ${t.relocatedTo.address} ↗`}
+														</a>
+													{/if}
 													<span class="er-cat">{t.category}</span>
 												</div>
 												<div class="er-meta">
@@ -4907,6 +5195,23 @@
 													{/if}
 													{#if !isSpaceScopedView && spaceLedger?.isMultiSpace && t.address}
 														<span class="er-door">{t.address}</span>
+													{/if}
+													{#if t.bayNote}
+														<span class="er-door">{t.bayNote}</span>
+													{/if}
+													{#if t.replacedBy}
+														<span class="er-door">before {t.replacedBy}</span>
+													{/if}
+													{#if t.relocatedTo}
+														<a
+															href={t.relocatedTo.href}
+															class="er-reloc"
+															title="{t.name} is currently active at {t.relocatedTo.address}"
+														>
+															{t.relocatedTo.kind === 'nearby_move'
+																? `Moved to ${t.relocatedTo.address} ↗`
+																: `Still open · ${t.relocatedTo.address} ↗`}
+														</a>
 													{/if}
 													<span class="er-cat">{t.category}</span>
 												</div>
@@ -5258,6 +5563,246 @@
 		font-size: 10.5px;
 		font-weight: 600;
 		color: var(--ink-muted);
+	}
+
+	.htb-rail-wrap {
+		flex-basis: 100%;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding-top: 8px;
+		border-top: 1px dashed var(--rule);
+	}
+
+	.htb-rail-wrap.solo {
+		padding-top: 0;
+		border-top: none;
+	}
+
+	.htb-rail-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 6px 10px;
+	}
+
+	.htb-rail-head-right {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 10px;
+	}
+
+	.htb-all.inline {
+		margin-left: 0;
+	}
+
+	.restaurant-facts-line {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 4px 12px;
+		font-size: 12.5px;
+		color: var(--ink-soft);
+		margin-top: -2px;
+	}
+
+	.rf-item {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 4px;
+	}
+
+	.rf-open {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: #047857;
+	}
+
+	.rf-closed {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink-muted);
+	}
+
+	.rf-link {
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: none;
+		border-bottom: 1px solid var(--rule);
+	}
+
+	.rf-link:hover {
+		border-bottom-color: var(--ink);
+	}
+
+	.rf-link.muted {
+		color: var(--ink-muted);
+		font-weight: 500;
+	}
+
+	.notable-strip.in-details {
+		margin-top: 2px;
+	}
+
+	.htb-rail-stat {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--ink-muted);
+	}
+
+	.htb-rail {
+		list-style: none;
+		margin: 0;
+		padding: 0 2px 2px;
+		display: flex;
+		align-items: flex-start;
+		gap: 0;
+		overflow-x: auto;
+		scrollbar-width: thin;
+	}
+
+	.htb-stop {
+		position: relative;
+		flex: 1 0 112px;
+		min-width: 108px;
+		max-width: 185px;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		padding-right: 12px;
+	}
+
+	.htb-stop.is-historic {
+		flex: 0 0 82px;
+		min-width: 78px;
+	}
+
+	.htb-track {
+		position: relative;
+		width: 100%;
+		height: 14px;
+		display: flex;
+		align-items: center;
+		margin-bottom: 4px;
+	}
+
+	.htb-track::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		right: -12px;
+		top: 50%;
+		height: 1.5px;
+		background: var(--rule);
+		transform: translateY(-50%);
+	}
+
+	.htb-stop:first-child .htb-track::before {
+		left: 5px;
+	}
+
+	.htb-stop:last-child .htb-track::before {
+		right: calc(100% - 5px);
+	}
+
+	.htb-dot {
+		position: relative;
+		z-index: 1;
+		width: 8px;
+		height: 8px;
+		border-radius: 999px;
+		border: 1.75px solid var(--ink-muted);
+		background: var(--panel);
+		display: block;
+	}
+
+	.htb-dot.historic {
+		border-radius: 2px;
+		border-color: var(--ink-soft);
+		background: var(--quiet);
+	}
+
+	.htb-dot.current {
+		width: 9px;
+		height: 9px;
+		border-color: var(--green);
+		background: var(--green);
+		box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.16);
+	}
+
+	.htb-stop-btn {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 1px;
+		background: none;
+		border: none;
+		padding: 0;
+		text-align: left;
+		cursor: pointer;
+	}
+
+	.htb-stop-name {
+		font-size: 12px;
+		font-weight: 600;
+		line-height: 1.25;
+		color: var(--ink-soft);
+		transition: color 0.12s ease;
+	}
+
+	.htb-stop.is-current .htb-stop-name {
+		font-weight: 700;
+		color: var(--ink);
+	}
+
+	.htb-stop-btn:hover .htb-stop-name {
+		color: var(--ink);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	.htb-stop-sub {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		line-height: 1.25;
+		color: var(--ink-muted);
+	}
+
+	.htb-reloc {
+		margin-top: 3px;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 600;
+		line-height: 1.25;
+		color: #047857;
+		text-decoration: none;
+	}
+
+	.htb-reloc:hover {
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	.er-reloc {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		padding: 1.5px 6px;
+		border-radius: 4px;
+		border: 1px solid #a7f3d0;
+		background: #ecfdf5;
+		color: #047857;
+		text-decoration: none;
+		white-space: nowrap;
+	}
+
+	.er-reloc:hover {
+		background: #d1fae5;
 	}
 
 	.er-door,

@@ -46,9 +46,9 @@
 		{
 			label: 'Tenants & Street Activity',
 			items: [
-				'DOHMH Restaurant Inspections & Letter Grades',
+				'DOHMH Restaurant Inspections, Letter Grades & Daily History Archive',
 				'DCWP Operating Businesses',
-				'NYS SLA Inactive Licenses (1981–present)',
+				'NYS SLA Active & Inactive Licenses (1981–present)',
 				'NYC Historical Sidewalk Cafés',
 				'Dining Out NYC & Open Restaurants Archive',
 				'NYS Retail Food & OCM Cannabis Licenses',

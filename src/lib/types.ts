@@ -896,6 +896,14 @@ export interface BuildingPermitItem {
 	owner: string;
 }
 
+export interface TenantRelocationLink {
+	bbl: string;
+	address: string;
+	href: string;
+	distanceM: number | null;
+	kind: 'nearby_move' | 'other_location';
+}
+
 export interface BuildingTenantItem {
 	name: string;
 	category: string;
@@ -907,8 +915,10 @@ export interface BuildingTenantItem {
 		| 'DINING_OUT'
 		| 'NYS_AG'
 		| 'OCM'
+		| 'SLA_ACTIVE'
 		| 'SLA_ARCHIVE'
 		| 'SIDEWALK_CAFE'
+		| 'DOHMH_ARCHIVE'
 		| 'WEB_ARCHIVE'
 		| 'GOOGLE_PLACES';
 	status: 'active' | 'recent' | 'former';
@@ -924,6 +934,12 @@ export interface BuildingTenantItem {
 	address?: string | null;
 	/** Distinct street addresses observed across merged city records for this tenant */
 	addresses?: string[];
+	/** Sub-unit/bay hint when official records specify one (e.g. "South store", "North store") */
+	bayNote?: string | null;
+	/** Optional predecessor link when web/records confirm which active tenant replaced this one (e.g. "Somssi") */
+	replacedBy?: string | null;
+	/** If a former tenant is still actively operating at another NYC building (e.g. Mermaid Oyster Bar moved 79 -> 89 MacDougal) */
+	relocatedTo?: TenantRelocationLink | null;
 }
 
 export interface BuildingListingSignal {
