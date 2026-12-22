@@ -8,6 +8,8 @@
 		BorderCluster,
 		ClusterShard,
 		ClustersFile,
+		DiningHonorItem,
+		DiningRadarItem,
 		DiningSegmentSummary,
 		SegmentSummary,
 		ContextStreetLine
@@ -28,6 +30,9 @@
 		lens?: MapLens;
 		onLensChange?: (lens: MapLens) => void;
 		diningBySegId?: Record<string, DiningSegmentSummary>;
+		diningHonors?: DiningHonorItem[];
+		diningRadar?: DiningRadarItem[];
+		highlightedDiningKey?: string | null;
 		safetyCrashesBySegId?: Record<string, [number, number, number, number]>;
 		overlayMode?: MapOverlayMode;
 		onOverlayChange?: (mode: MapOverlayMode) => void;
@@ -51,6 +56,9 @@
 		lens = 'storefronts',
 		onLensChange = () => {},
 		diningBySegId = {},
+		diningHonors = [],
+		diningRadar = [],
+		highlightedDiningKey = null,
 		safetyCrashesBySegId = {},
 		overlayMode = 'none',
 		onOverlayChange = () => {},
@@ -78,6 +86,7 @@
 	let hoveredSeg = $state<SegmentSummary | null>(null);
 	let hoveredContext = $state<ContextStreetLine | null>(null);
 	let hoveredNeighborId = $state<string | null>(null);
+	let hoveredDiningKey = $state<string | null>(null);
 
 	const dofYear = $derived(
 		clustersData.meta.latestDofYear ??
@@ -100,15 +109,6 @@
 		lens === 'storefronts' && activitySegCount > 0 && overlayMode === 'activity'
 	);
 	const hasAnyOverlay = $derived(lens === 'storefronts' && activitySegCount > 0);
-
-	function diningSegColor(d: DiningSegmentSummary | undefined): string {
-		if (!d || d.total === 0) return '#d6d6d0';
-		if (d.michelinStars > 0) return '#ca8a04';
-		if (d.honors > 0) return '#be123c';
-		if (d.liquorPending > 0) return '#d97706';
-		if (d.justOpened > 0) return '#059669';
-		return '#0d9488';
-	}
 
 	function safetySegColor(c: [number, number, number, number] | undefined, hasVz: boolean): string {
 		if (!c) return hasVz ? '#ea580c' : '#d6d6d0';
@@ -741,8 +741,126 @@
 			horizLabels,
 			vertLabels,
 			allHorizMap: horizMap,
-			allVertMap: vertMap
+			allVertMap: vertMap,
+			toSvg
 		};
+	});
+
+	interface ProjectedDiningDot {
+		key: string;
+		name: string;
+		kind: 'michelin_star' | 'bib_or_beard' | 'liquor_pending' | 'just_opened';
+		badge: string;
+		sub: string;
+		href: string;
+		sid: string;
+		x: number;
+		y: number;
+		r: number;
+		color: string;
+	}
+
+	// Project actual restaurant dots directly onto the straightened cluster blueprint in Dining lens
+	// (matching the City Map visual language 1-for-1 instead of coloring entire 600ft street lines!)
+	const projectedDiningDots = $derived.by<ProjectedDiningDot[]>(() => {
+		if (lens !== 'dining') return [];
+		const raw: Array<Omit<ProjectedDiningDot, 'x' | 'y'> & { lng: number; lat: number }> = [];
+		const seen = new Set<string>();
+
+		// Openings & Pending first (lower z-order so Michelin gold stars sit crisply on top)
+		for (const it of diningRadar) {
+			if (it.stage === 'buildout') continue;
+			if (!Number.isFinite(it.lat) || !Number.isFinite(it.lng)) continue;
+			const key = `${it.bbl}:${it.name}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			const isPending = it.stage === 'liquor_pending';
+			raw.push({
+				key,
+				name: it.name,
+				kind: isPending ? 'liquor_pending' : 'just_opened',
+				badge: isPending ? 'Liquor Pending' : 'Just Opened',
+				sub: it.previousTenant ? `Prev: ${it.previousTenant}` : it.address,
+				href: `/cluster/${it.cid}/block/${it.sid}/building/${it.bbl}?tenant=${encodeURIComponent(it.name)}`,
+				sid: it.sid,
+				r: isPending ? 6.2 : 5.2,
+				color: isPending ? '#d97706' : '#059669',
+				lng: it.lng,
+				lat: it.lat
+			});
+		}
+
+		// Bib Gourmand & James Beard next
+		for (const h of diningHonors) {
+			const isStar = h.michelin === '3-star' || h.michelin === '2-star' || h.michelin === '1-star';
+			if (isStar) continue;
+			if (!Number.isFinite(h.lat) || !Number.isFinite(h.lng)) continue;
+			const key = `${h.bbl}:${h.name}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			raw.push({
+				key,
+				name: h.name,
+				kind: 'bib_or_beard',
+				badge: h.michelin === 'bib-gourmand' ? 'Bib Gourmand' : 'James Beard',
+				sub: `${h.cuisine} · ${h.address}`,
+				href: `/cluster/${h.cid}/block/${h.sid}/building/${h.bbl}?tenant=${encodeURIComponent(h.name)}`,
+				sid: h.sid,
+				r: 7.4,
+				color: '#be123c',
+				lng: h.lng,
+				lat: h.lat
+			});
+		}
+
+		// Michelin Stars on top!
+		for (const h of diningHonors) {
+			const isStar = h.michelin === '3-star' || h.michelin === '2-star' || h.michelin === '1-star';
+			if (!isStar) continue;
+			if (!Number.isFinite(h.lat) || !Number.isFinite(h.lng)) continue;
+			const key = `${h.bbl}:${h.name}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			const stars = h.michelin === '3-star' ? '★★★' : h.michelin === '2-star' ? '★★' : '★';
+			raw.push({
+				key,
+				name: h.name,
+				kind: 'michelin_star',
+				badge: `${stars} Michelin`,
+				sub: `${h.cuisine} · ${h.address}`,
+				href: `/cluster/${h.cid}/block/${h.sid}/building/${h.bbl}?tenant=${encodeURIComponent(h.name)}`,
+				sid: h.sid,
+				r: 8.2,
+				color: '#ca8a04',
+				lng: h.lng,
+				lat: h.lat
+			});
+		}
+
+		// Project & gently de-collide overlapping dots on the same building/corner
+		const placed: ProjectedDiningDot[] = [];
+		for (const item of raw) {
+			let [x, y] = blueprint.toSvg(item.lng, item.lat);
+			if (x < FRAME_L + 6 || x > FRAME_R - 6 || y < FRAME_T + 6 || y > FRAME_B - 6) continue;
+			let tries = 0;
+			while (
+				tries < 8 &&
+				placed.some((p) => Math.hypot(p.x - x, p.y - y) < 10.5)
+			) {
+				const angle = (tries * Math.PI) / 3 + 0.4;
+				x = Number((x + Math.cos(angle) * 9).toFixed(1));
+				y = Number((y + Math.sin(angle) * 9).toFixed(1));
+				tries++;
+			}
+			placed.push({ ...item, x, y });
+		}
+		return placed;
+	});
+
+	const activeDiningDot = $derived.by(() => {
+		const k = hoveredDiningKey ?? highlightedDiningKey;
+		if (!k) return null;
+		return projectedDiningDots.find((d) => d.key === k) ?? null;
 	});
 
 	const extraActiveHoriz = $derived.by(() => {
@@ -821,10 +939,10 @@
 		<div class="bp-bar-left">
 			{#if lens === 'dining'}
 				<div class="bp-legend" aria-label="Dining lens scale">
-					<span class="lg-item"><i style="background:#ca8a04"></i>Michelin ★</span>
-					<span class="lg-item"><i style="background:#be123c"></i>Bib/Beard</span>
-					<span class="lg-item"><i style="background:#d97706"></i>Liquor Pending</span>
-					<span class="lg-item"><i style="background:#059669"></i>Just Opened</span>
+					<span class="lg-item"><i class="is-dot" style="background:#ca8a04"></i>Michelin ★</span>
+					<span class="lg-item"><i class="is-dot" style="background:#be123c"></i>Bib / Beard</span>
+					<span class="lg-item"><i class="is-dot" style="background:#d97706"></i>Liquor Pending</span>
+					<span class="lg-item"><i class="is-dot" style="background:#059669"></i>Just Opened</span>
 				</div>
 			{:else if lens === 'safety'}
 				<div class="bp-legend" aria-label="Street safety lens scale">
@@ -1098,21 +1216,20 @@
 							: eff.adj?.topKind === 'redev'
 								? '#475569'
 								: '#0e7c4f'}
-					{@const segDining = diningBySegId[item.seg.id]}
 					{@const segSafety = safetyCrashesBySegId[item.seg.id]}
 					{@const segInjuries = segSafety ? segSafety[0] + segSafety[1] : 0}
-					{@const isDiningHot = Boolean(segDining && segDining.total > 0)}
 					{@const isSafetyHot = Boolean(isSafetySeg || segInjuries > 0 || (segSafety && segSafety[2] > 0))}
 					{@const isDimmed = Boolean(
 						(activeStreetSlug && !isActive && !isSameStreet) ||
-							(lens === 'dining' && !isDiningHot && !isActive) ||
 							(lens === 'safety' && !isSafetyHot && !isActive) ||
 							(lens === 'storefronts' && safetySpotlight && !isSafetySeg && !isActive) ||
 							(lens === 'storefronts' && activitySpotlight && !isActivitySeg && !isActive)
 					)}
 					{@const color =
 						lens === 'dining'
-							? diningSegColor(segDining)
+							? isActive
+								? '#44403c'
+								: '#d2d2cc'
 							: lens === 'safety'
 								? safetySegColor(segSafety, isSafetySeg)
 								: isActive && eff.rate === 0
@@ -1121,12 +1238,10 @@
 					{@const sw =
 						lens === 'dining'
 							? isActive
-								? 13
-								: isDiningHot
-									? segDining && segDining.honors > 0
-										? 4.4
-										: 3.6
-									: 2.0
+								? 11
+								: isSameStreet
+									? 3.2
+									: 2.2
 							: lens === 'safety'
 								? isActive
 									? 13
@@ -1264,11 +1379,11 @@
 								hoveredNeighborId = null;
 								onHoverNeighbor(null);
 							}}
-							onclick={() => goto(`/cluster/${item.nb.id}`)}
+							onclick={() => goto(withLens(`/cluster/${item.nb.id}`, lens))}
 							onkeydown={(e) => {
 								if (e.key === 'Enter' || e.key === ' ') {
 									e.preventDefault();
-									goto(`/cluster/${item.nb.id}`);
+									goto(withLens(`/cluster/${item.nb.id}`, lens));
 								}
 							}}
 						>
@@ -1298,8 +1413,78 @@
 				{/each}
 			</g>
 
-			<!-- Top-most Active Block Hover Pill (always sits above neighbor pills & streets) -->
+			<!-- Clickable Restaurant Dots on Straightened Blueprint (Dining Lens) -->
+			{#if lens === 'dining' && projectedDiningDots.length > 0}
+				<g class="dining-dots-layer" clip-path="url(#map-frame-clip)">
+					{#each projectedDiningDots as dot (dot.key)}
+						{@const isHotDot = activeDiningDot?.key === dot.key}
+						<g
+							class="dining-dot-group"
+							class:hot={isHotDot}
+							role="link"
+							tabindex="0"
+							aria-label="{dot.name} ({dot.badge}) · {dot.sub}"
+							onmouseenter={() => {
+								hoveredDiningKey = dot.key;
+								hoveredSeg = null;
+							}}
+							onmouseleave={() => {
+								if (hoveredDiningKey === dot.key) hoveredDiningKey = null;
+							}}
+							onfocus={() => {
+								hoveredDiningKey = dot.key;
+							}}
+							onblur={() => {
+								if (hoveredDiningKey === dot.key) hoveredDiningKey = null;
+							}}
+							onclick={() => goto(dot.href)}
+							onkeydown={(e) => {
+								if (e.key === 'Enter' || e.key === ' ') {
+									e.preventDefault();
+									goto(dot.href);
+								}
+							}}
+						>
+							{#if isHotDot}
+								<circle cx={dot.x} cy={dot.y} r={dot.r + 5} fill={dot.color} fill-opacity="0.22" />
+							{/if}
+							<circle
+								cx={dot.x}
+								cy={dot.y}
+								r={isHotDot ? dot.r + 1.8 : dot.r}
+								fill={dot.color}
+								stroke={isHotDot ? '#111111' : '#ffffff'}
+								stroke-width={isHotDot ? 2.2 : 1.8}
+							/>
+							<!-- Invisible hit cushion for easy hovering/clicking -->
+							<circle cx={dot.x} cy={dot.y} r={Math.max(12, dot.r + 4)} fill="transparent" />
+						</g>
+					{/each}
+				</g>
+			{/if}
+
+			<!-- Top-most Active Block or Restaurant Dot Hover Pill -->
 			<g class="active-tooltip-layer" pointer-events="none">
+				{#if lens === 'dining' && activeDiningDot}
+					{@const dotPillText = `${activeDiningDot.name} · ${activeDiningDot.badge}${activeDiningDot.sub ? ` · ${activeDiningDot.sub}` : ''} →`}
+					{@const dotPillW = Math.max(160, Math.min(SVG_W - MARGIN_LEFT - 24, dotPillText.length * 6.5 + 26))}
+					{@const dotPillX = Math.max(MARGIN_LEFT + dotPillW / 2, Math.min(SVG_W - 16 - dotPillW / 2, activeDiningDot.x))}
+					{@const dotPillY = activeDiningDot.y < MARGIN_TOP + 34 ? activeDiningDot.y + 24 : activeDiningDot.y - 22}
+					<g transform="translate({dotPillX}, {dotPillY})">
+						<rect x={-dotPillW / 2} y="-13" width={dotPillW} height="24" rx="5" fill="#111111" />
+						<text
+							x="0"
+							y="2.5"
+							text-anchor="middle"
+							fill="#ffffff"
+							font-size="10.5"
+							font-weight="500"
+							font-family="JetBrains Mono, ui-monospace, monospace"
+						>
+							{dotPillText}
+						</text>
+					</g>
+				{:else}
 				{#each orderedSegments as item (item.seg.id)}
 					{#if activeSeg?.id === item.seg.id}
 						{@const eff = effSeg(item.seg)}
@@ -1381,6 +1566,7 @@
 						</g>
 					{/if}
 				{/each}
+				{/if}
 			</g>
 
 			<!-- LEFT MARGIN: Horizontal Street Labels (quiet bold + hairline accent on hover, no heavy black boxes) -->
@@ -1589,6 +1775,17 @@
 		height: 4px;
 		border-radius: 2px;
 		display: inline-block;
+	}
+
+	.lg-item i.is-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+	}
+
+	.dining-dot-group {
+		cursor: pointer;
+		outline: none;
 	}
 
 	.bp-overlays {

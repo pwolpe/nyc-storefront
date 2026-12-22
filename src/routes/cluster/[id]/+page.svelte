@@ -34,6 +34,7 @@
 	let highlightedStreetSlug = $state<string | null>(null);
 	let highlightedSegId = $state<string | null>(null);
 	let highlightedNeighborId = $state<string | null>(null);
+	let highlightedDiningKey = $state<string | null>(null);
 	let activeLens = $state<MapLens>('storefronts');
 	let mapOverlay = $state<MapOverlayMode>('none');
 	let sidebarTab = $state<'blocks' | 'context' | 'trends'>('blocks');
@@ -787,6 +788,9 @@
 				lens={activeLens}
 				onLensChange={setLens}
 				diningBySegId={activeDiningBySegId}
+				diningHonors={activeClusterHonors}
+				diningRadar={activeClusterRadar}
+				{highlightedDiningKey}
 				safetyCrashesBySegId={activeSafetyCrashesBySegId}
 				overlayMode={mapOverlay}
 				onOverlayChange={(m) => (mapOverlay = m)}
@@ -845,8 +849,14 @@
 										<a
 											href="/cluster/{h.cid}/block/{h.sid}/building/{h.bbl}?tenant={encodeURIComponent(h.name)}"
 											class="lens-row"
-											onmouseenter={() => (highlightedSegId = h.sid)}
-											onmouseleave={() => (highlightedSegId = null)}
+											onmouseenter={() => {
+												highlightedSegId = h.sid;
+												highlightedDiningKey = `${h.bbl}:${h.name}`;
+											}}
+											onmouseleave={() => {
+												highlightedSegId = null;
+												highlightedDiningKey = null;
+											}}
 										>
 											<div class="lr-main">
 												<strong>{h.name}</strong>
@@ -867,8 +877,14 @@
 										<a
 											href="/cluster/{r.cid}/block/{r.sid}/building/{r.bbl}?tenant={encodeURIComponent(r.name)}"
 											class="lens-row"
-											onmouseenter={() => (highlightedSegId = r.sid)}
-											onmouseleave={() => (highlightedSegId = null)}
+											onmouseenter={() => {
+												highlightedSegId = r.sid;
+												highlightedDiningKey = `${r.bbl}:${r.name}`;
+											}}
+											onmouseleave={() => {
+												highlightedSegId = null;
+												highlightedDiningKey = null;
+											}}
 										>
 											<div class="lr-main">
 												<strong>{r.name}</strong>
@@ -889,8 +905,14 @@
 										<a
 											href="/cluster/{r.cid}/block/{r.sid}/building/{r.bbl}?tenant={encodeURIComponent(r.name)}"
 											class="lens-row"
-											onmouseenter={() => (highlightedSegId = r.sid)}
-											onmouseleave={() => (highlightedSegId = null)}
+											onmouseenter={() => {
+												highlightedSegId = r.sid;
+												highlightedDiningKey = `${r.bbl}:${r.name}`;
+											}}
+											onmouseleave={() => {
+												highlightedSegId = null;
+												highlightedDiningKey = null;
+											}}
 										>
 											<div class="lr-main">
 												<strong>{r.name}</strong>

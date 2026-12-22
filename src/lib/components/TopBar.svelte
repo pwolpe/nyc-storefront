@@ -941,7 +941,7 @@
 					onclick={() => onLensChange('dining')}
 					title="Michelin Stars, Bib Gourmand, James Beard winners, and new / pending NYC restaurants"
 				>
-					<span class="tb-star" aria-hidden="true">★</span>Dining
+					Dining
 				</button>
 				<button
 					type="button"
@@ -1946,15 +1946,6 @@
 	.tb-lens-switch button.active {
 		background: var(--ink);
 		color: #ffffff;
-	}
-
-	.tb-lens-switch .tb-star {
-		color: #ca8a04;
-		margin-right: 3px;
-	}
-
-	.tb-lens-switch button.active .tb-star {
-		color: #fde047;
 	}
 
 	@media (max-width: 920px) {
