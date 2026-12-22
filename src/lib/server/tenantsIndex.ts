@@ -64,7 +64,8 @@ export function lookupPrebakedTenants(bbls: Iterable<string>): Record<string, Bl
 				name,
 				category,
 				source: SOURCE_CODE_MAP[src] || 'DCWP',
-				status: statusMap[st] || 'active',
+				// Self-heal uninspected DOHMH rows (src === 'R' with blank date) as active
+				status: src === 'R' && !dt ? 'active' : statusMap[st] || 'active',
 				lastDate: dt || null
 			})),
 			vacantYears: 0,

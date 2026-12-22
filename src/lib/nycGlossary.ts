@@ -151,6 +151,7 @@ export function explainSourceTag(
 		| 'SLA_ARCHIVE'
 		| 'SIDEWALK_CAFE'
 		| 'WEB_ARCHIVE'
+		| 'GOOGLE_PLACES'
 ): string {
 	if (source === 'DOHMH') return 'Health Dept';
 	if (source === 'DCWP') return 'Biz License';
@@ -161,5 +162,6 @@ export function explainSourceTag(
 	if (source === 'SLA_ARCHIVE') return 'SLA Archive';
 	if (source === 'SIDEWALK_CAFE') return 'Sidewalk Café';
 	if (source === 'WEB_ARCHIVE') return 'Web Archive';
+	if (source === 'GOOGLE_PLACES') return 'Google Places';
 	return 'City Archive';
 }

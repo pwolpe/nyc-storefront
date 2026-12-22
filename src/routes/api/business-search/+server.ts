@@ -18,6 +18,7 @@ import {
 } from '$lib/server/pulseIndex';
 import { getAllPrebakedTenants } from '$lib/server/tenantsIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { normalizeFrontageAddress } from '$lib/buildingSpaces';
 
 export interface BusinessSearchHit {
 	name: string;
@@ -134,6 +135,27 @@ function scoreMatch(qNorm: string, qTokens: string[], item: IndexedBiz): number 
 	}
 
 	return Math.round((fuzzySum / qTokens.length) * 88);
+}
+
+function buildingHrefWithTenant(
+	cid: string,
+	sid: string,
+	bbl: string,
+	name: string,
+	spaceAddress?: string | null,
+	primaryLotAddress?: string | null
+): string {
+	const base = `/cluster/${cid}/block/${sid}/building/${bbl}`;
+	const params = new URLSearchParams();
+	const spaceNorm = normalizeFrontageAddress(spaceAddress);
+	const primaryNorm = normalizeFrontageAddress(primaryLotAddress);
+	if (spaceNorm && (!primaryNorm || spaceNorm.compactKey !== primaryNorm.compactKey)) {
+		params.set('space', spaceNorm.slug);
+	}
+	const clean = (name || '').trim();
+	if (clean) params.set('tenant', clean);
+	const qs = params.toString();
+	return qs ? `${base}?${qs}` : base;
 }
 
 function getStaticBizIndex(): IndexedBiz[] {
@@ -335,7 +357,14 @@ NEVER guess or invent a street address — only return found:true when you are c
 				cid: resolved?.loc.cid || '',
 				sid: resolved?.loc.sid || '',
 				href: resolved
-					? `/cluster/${resolved.loc.cid}/block/${resolved.loc.sid}/building/${resolved.bbl}`
+					? buildingHrefWithTenant(
+							resolved.loc.cid,
+							resolved.loc.sid,
+							resolved.bbl,
+							parsed.name.trim(),
+							parsed.address,
+							resolved.loc.address
+						)
 					: '',
 				lat: resolved?.loc.lat ?? geoLat,
 				lng: resolved?.loc.lng ?? geoLng,
@@ -421,7 +450,14 @@ async function queryExternalPlacesAndArchive(
 							cid: resolved?.loc.cid || '',
 							sid: resolved?.loc.sid || '',
 							href: resolved
-								? `/cluster/${resolved.loc.cid}/block/${resolved.loc.sid}/building/${resolved.bbl}`
+								? buildingHrefWithTenant(
+										resolved.loc.cid,
+										resolved.loc.sid,
+										resolved.bbl,
+										name,
+										shortAddr,
+										resolved.loc.address
+									)
 								: '',
 							lat: resolved?.loc.lat ?? lat ?? undefined,
 							lng: resolved?.loc.lng ?? lng ?? undefined,
@@ -492,7 +528,14 @@ async function queryExternalPlacesAndArchive(
 								bbl: resolved.bbl,
 								cid: resolved.loc.cid,
 								sid: resolved.loc.sid,
-								href: `/cluster/${resolved.loc.cid}/block/${resolved.loc.sid}/building/${resolved.bbl}`,
+								href: buildingHrefWithTenant(
+									resolved.loc.cid,
+									resolved.loc.sid,
+									resolved.bbl,
+									name,
+									r.business_address,
+									resolved.loc.address
+								),
 								lat: resolved.loc.lat,
 								lng: resolved.loc.lng,
 								score: Math.round(68 + sim * 22)
@@ -581,7 +624,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 				bbl: item.bbl,
 				cid: item.cid,
 				sid: item.sid,
-				href: `/cluster/${item.cid}/block/${item.sid}/building/${item.bbl}`,
+				href: buildingHrefWithTenant(item.cid, item.sid, item.bbl, item.name),
 				lat: item.lat,
 				lng: item.lng,
 				score: s + 12
@@ -603,7 +646,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 			bbl: item.bbl,
 			cid: item.cid,
 			sid: item.sid,
-			href: `/cluster/${item.cid}/block/${item.sid}/building/${item.bbl}`,
+			href: buildingHrefWithTenant(item.cid, item.sid, item.bbl, item.name),
 			lat: item.lat,
 			lng: item.lng,
 			score: s

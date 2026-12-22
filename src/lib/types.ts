@@ -909,13 +909,21 @@ export interface BuildingTenantItem {
 		| 'OCM'
 		| 'SLA_ARCHIVE'
 		| 'SIDEWALK_CAFE'
-		| 'WEB_ARCHIVE';
+		| 'WEB_ARCHIVE'
+		| 'GOOGLE_PLACES';
 	status: 'active' | 'recent' | 'former';
 	firstDate: string | null;
 	lastDate: string | null;
 	inspections: number;
 	healthGrade?: 'A' | 'B' | 'C' | 'Pending' | null;
 	healthGradeDate?: string | null;
+	awaitingInspection?: boolean;
+	rating?: number | null;
+	reviewCount?: number | null;
+	/** Primary street doorway address from city records (e.g. "89 MacDougal St") */
+	address?: string | null;
+	/** Distinct street addresses observed across merged city records for this tenant */
+	addresses?: string[];
 }
 
 export interface BuildingListingSignal {
@@ -942,6 +950,7 @@ export interface BuildingLivePlace {
 	websiteUrl?: string | null;
 	openNow?: boolean | null;
 	photoName?: string | null;
+	formattedAddress?: string | null;
 }
 
 export type VacancyArchetype =

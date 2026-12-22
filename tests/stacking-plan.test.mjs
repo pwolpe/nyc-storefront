@@ -127,6 +127,8 @@ test('isRealGroundFloorPlace filters Citi Bike, ATMs, restrooms, upper-floor off
 	assert.equal(isRealGroundFloorPlace(mk('Disinformation Co Ltd', 1, null)), false);
 	assert.equal(isRealGroundFloorPlace(mk('Proove Accountable Media', 0, 'Services')), false);
 	assert.equal(isRealGroundFloorPlace(mk('audiolab', 0, 'Services')), false);
+	// Dispatch / moving services pinned at residential/mixed buildings rejected
+	assert.equal(isRealGroundFloorPlace(mk('Man With A Van NYC', 123, 'Mover')), false);
 });
 
 test('static/data/nyc-rentstab.json ships 45k+ NYC buildings with 2018-2024 counts', async () => {

@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
+import { classifyDohmhTenant } from '$lib/tenantStatus';
 import { PersistentCache } from '$lib/server/cache';
 import { lookupPrebakedTenants } from '$lib/server/tenantsIndex';
 import { socrataHeaders } from '$lib/server/socrata';
@@ -43,7 +44,7 @@ const BLOCK_NON_STOREFRONT_RE =
 	/\b(ecoatm|eco\s*atm|bitcoin\s*atm|btc\s*atm|moneygram|western\s+union|coinstar|keyme|minute\s*key|amazon\s+locker|amazon\s+hub|redbox|citi\s*bike|citibike|construction|contracting|contractors|demolition|carting|hauling|excavation|plumbing|electrical|mechanical|scaffold|scaffolding|engineering|waterproofing|roofing|realty|properties|management|mgmt|holdings|equities|associates|development|developers|elevator)\b/i;
 
 const tenantCache = new PersistentCache<BlockTenantsResponse>(
-	'block-tenants-v3',
+	'block-tenants-v4',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2500,
 	1000 * 60 * 60 * 24 * 30 // SWR 30d
@@ -185,11 +186,7 @@ async function fetchBlockTenants(uniqueBbls: string[]): Promise<BlockTenantsResp
 			const bbl = (row.bbl || '').split('.')[0].trim();
 			if (!bbl || !row.dba) continue;
 			const name = cleanBusinessName(row.dba);
-			const rawDate = (row.last_date || '').slice(0, 10);
-			const isRealDate = Boolean(rawDate && !rawDate.startsWith('1900'));
-			const year = isRealDate ? parseInt(rawDate.slice(0, 4), 10) : 0;
-			const status: TenantRecord['status'] =
-				isRealDate && year >= 2024 ? 'active' : isRealDate ? 'recent' : 'recent';
+			const classified = classifyDohmhTenant({ lastDateRaw: row.last_date });
 			const cat =
 				row.cuisine_description && row.cuisine_description !== 'Other'
 					? row.cuisine_description
@@ -198,8 +195,8 @@ async function fetchBlockTenants(uniqueBbls: string[]): Promise<BlockTenantsResp
 				name,
 				category: cat,
 				source: 'DOHMH',
-				status,
-				lastDate: isRealDate ? rawDate : null
+				status: classified.status,
+				lastDate: classified.lastDate
 			});
 		}
 	}

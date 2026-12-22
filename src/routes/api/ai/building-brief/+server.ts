@@ -2,11 +2,19 @@ import { json } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
 import type {
+	BuildingDofYear,
 	BuildingListingSignal,
 	BuildingLivePlace,
 	BuildingStoryBeat,
+	BuildingTenantItem,
 	LiveReconciliation
 } from '$lib/types';
+import {
+	buildBriefCacheKey,
+	buildBuildingSpaceLedger,
+	normalizeFrontageAddress,
+	resolveFocusedTenantScope
+} from '$lib/buildingSpaces';
 import {
 	buildingBriefCache as briefCache,
 	FAST_BRIEF_TTL_MS as FAST_TTL_MS,
@@ -35,6 +43,13 @@ import {
 	type OpenRouterCitation
 } from '$lib/server/openrouter';
 import { isRealGroundFloorPlace } from '$lib/stackingPlan';
+import {
+	effectiveTenantStatus,
+	evaluateBriefWebSearchNeed,
+	isAwaitingInspectionDohmh,
+	selectPlacesCandidateNames,
+	tenantNamesMatch
+} from '$lib/tenantStatus';
 import { parseFormerTenantLines, type ParsedFormerTenant } from '$lib/historicalTenants';
 import { lookupBuildingPlaces, type LivePlaceSignal } from '$lib/server/places';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
@@ -83,7 +98,7 @@ function parseListingLine(
 function toClientPlaces(places: LivePlaceSignal[]): BuildingLivePlace[] {
 	return places
 		.filter((p) => p.businessStatus !== 'OPERATIONAL' || !p.isGroundFloorRetail || isRealGroundFloorPlace(p))
-		.slice(0, 4)
+		.slice(0, 6)
 		.map((p) => ({
 			name: p.name,
 			businessStatus: p.businessStatus,
@@ -94,7 +109,8 @@ function toClientPlaces(places: LivePlaceSignal[]): BuildingLivePlace[] {
 			mapsUrl: p.mapsUrl,
 			websiteUrl: p.websiteUrl,
 			openNow: p.openNow,
-			photoName: p.photoName
+			photoName: p.photoName,
+			formattedAddress: p.formattedAddress || null
 		}));
 }
 
@@ -268,13 +284,6 @@ function isCacheEntryFresh(entry: BuildingBriefResponse, hasPostDofSignal: boole
 		return ageMs < FAST_TTL_MS;
 	}
 	return ageMs < STABLE_TTL_MS;
-}
-
-function isNamedBusinessCandidate(label?: string | null): boolean {
-	if (!label) return false;
-	const clean = label.trim();
-	if (clean.length < 3) return false;
-	return !/^(?:new\s+|ground-floor\s+|commercial\s+|retail\s+|restaurant\b|storefront\b)/i.test(clean);
 }
 
 function deriveLiveReconciliation(opts: {
@@ -496,7 +505,9 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			activities: string[];
 			leaseExpiries: string[];
 			construction: boolean;
+			units?: Array<{ address: string; vacant: boolean; activity: string }>;
 		}>;
+		frontageAddresses?: string[];
 		tenants?: Array<{
 			name: string;
 			category: string;
@@ -504,6 +515,11 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			status: string;
 			firstDate: string | null;
 			lastDate: string | null;
+			address?: string | null;
+			addresses?: string[];
+			awaitingInspection?: boolean;
+			healthGrade?: 'A' | 'B' | 'C' | 'Pending' | null;
+			healthGradeDate?: string | null;
 		}>;
 		permits?: Array<{ date: string; jobType: string; workType: string; description: string }>;
 		oathTop?: Array<{ respondent: string; count: number; latestDate: string; sample: string }>;
@@ -526,6 +542,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		isResidentialOnly?: boolean;
 		focusAddress?: string | null;
 		focusSlug?: string | null;
+		focusedTenant?: string | null;
 	};
 
 	try {
@@ -552,18 +569,21 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	}
 
 	const focusAddress = (payload.focusAddress || '').trim();
-	const focusSlug = (payload.focusSlug || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '');
-	const shortFocusAddress = focusAddress
-		? focusAddress
-				.replace(/\bWest\b/gi, 'W')
-				.replace(/\bEast\b/gi, 'E')
-				.replace(/\bNorth\b/gi, 'N')
-				.replace(/\bSouth\b/gi, 'S')
-				.replace(/\bStreet\b/gi, 'St')
-				.replace(/\bAvenue\b/gi, 'Ave')
-		: '';
-	const cacheKey = focusSlug ? `${bbl}:space:${focusSlug}` : bbl;
-	const targetAddress = focusAddress || payload.address || '';
+	const focusNorm = normalizeFrontageAddress(focusAddress || (payload.focusSlug || '').replace(/-/g, ' '));
+	const focusSlug =
+		focusNorm?.slug || (payload.focusSlug || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '');
+	const shortFocusAddress =
+		focusNorm?.display ||
+		(focusAddress
+			? focusAddress
+					.replace(/\bWest\b/gi, 'W')
+					.replace(/\bEast\b/gi, 'E')
+					.replace(/\bNorth\b/gi, 'N')
+					.replace(/\bSouth\b/gi, 'S')
+					.replace(/\bStreet\b/gi, 'St')
+					.replace(/\bAvenue\b/gi, 'Ave')
+			: '');
+	const targetAddress = focusNorm?.fullDisplay || focusAddress || payload.address || '';
 
 	const aliasSet = new Set(
 		(payload.aliases || [])
@@ -592,9 +612,66 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		null;
 	const hasPostDofSignal = Boolean(postDofFiling || postDofClosing);
 
+	// Partition tenants & DOF units by street doorway BEFORE cache lookup so shared-address
+	// multi-bay tenant lenses (e.g. Somssi vs. Dante at 79 MacDougal St) get their own clean cache key.
+	const normalizedPayloadTenants: BuildingTenantItem[] = (payload.tenants || []).map((t) => {
+		const awaiting = isAwaitingInspectionDohmh(t);
+		const effStatus = effectiveTenantStatus(t as Parameters<typeof effectiveTenantStatus>[0]);
+		return {
+			name: t.name,
+			category: t.category,
+			source: t.source as BuildingTenantItem['source'],
+			status: effStatus,
+			firstDate: t.firstDate,
+			lastDate: t.lastDate,
+			inspections: 0,
+			...(t.address ? { address: t.address } : {}),
+			...(t.addresses ? { addresses: t.addresses } : {}),
+			...(t.healthGrade ? { healthGrade: t.healthGrade, healthGradeDate: t.healthGradeDate ?? null } : {}),
+			...(awaiting ? { awaitingInspection: true } : {})
+		};
+	});
+	const structuredDofForLedger: BuildingDofYear[] = (payload.dofYears || []).map((y) => ({
+		year: y.year,
+		total: y.total,
+		vacant: y.vacant,
+		occupied: Math.max(0, y.total - y.vacant),
+		units: (y.units || []).map((u) => ({
+			address: u.address,
+			vacant: u.vacant,
+			activity: u.activity,
+			construction: y.construction,
+			leaseExpiry: null
+		}))
+	}));
+	const prePlacesLedger = buildBuildingSpaceLedger({
+		primaryAddress: payload.address,
+		dofHistory: structuredDofForLedger,
+		activeTenants: normalizedPayloadTenants.filter((t) => t.status === 'active'),
+		recentTenants: normalizedPayloadTenants.filter((t) => t.status === 'recent'),
+		formerTenants: normalizedPayloadTenants.filter((t) => t.status === 'former'),
+		closingSignal: postDofClosing,
+		openingSignal: postDofFiling
+	});
+	const preFocusedSpace = focusSlug
+		? prePlacesLedger.spaces.find(
+				(s) =>
+					s.frontage.slug === focusSlug ||
+					(focusNorm && s.frontage.compactKey === focusNorm.compactKey)
+			) ?? null
+		: null;
+	const preTenantScope = resolveFocusedTenantScope({
+		focusedTenant: payload.focusedTenant,
+		ledger: prePlacesLedger,
+		focusedSpace: preFocusedSpace,
+		latestDofTotal: payload.dofYears?.[0]?.total ?? 0
+	});
+	const activeTenantKey = preTenantScope.active ? preTenantScope.key : '';
+	const cacheKey = buildBriefCacheKey(bbl, focusSlug, activeTenantKey);
+
 	const recordReconciliationWithAliases = (rec: LiveReconciliation | null | undefined) => {
-		// Never overwrite the whole building's citywide live ledger when viewing a single side-street space
-		if (focusSlug) return;
+		// Never overwrite the whole building's citywide live ledger when viewing a single space or tenant lens
+		if (focusSlug || activeTenantKey) return;
 		if (!rec) {
 			clearLiveReconciliation(bbl);
 			for (const alias of aliasBbls) clearLiveReconciliation(alias);
@@ -624,7 +701,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v20/${encodeURIComponent(cacheKey)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v23/${encodeURIComponent(cacheKey)}`
 	);
 	if (edgeCache) {
 		try {
@@ -710,15 +787,33 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const isResidentialOnly = Boolean(payload.isResidentialOnly);
 
 	const runGeneration = async (emit?: StreamEmit): Promise<BuildingBriefResponse> => {
-		// 3. Fetch live Google Places ground truth at this address (skip for pure residential buildings)
-		const activeTenantCandidates = (payload.tenants || [])
-			.filter((t) => t.status === 'active' && isNamedBusinessCandidate(t.name))
-			.slice(0, 2)
-			.map((t) => t.name);
-		const initialCandidateNames = [
-			...(isNamedBusinessCandidate(postDofFiling?.label) ? [postDofFiling!.label] : []),
-			...activeTenantCandidates
-		].slice(0, 2);
+		// 3. Fetch live Google Places ground truth scoped strictly to the active space (when ?space= is set)
+		// or across all doorways on the lot (when viewing the whole building).
+		const candidateSourceTenants =
+			focusSlug && preFocusedSpace
+				? [...preFocusedSpace.activeTenants, ...preFocusedSpace.recentTenants]
+				: focusSlug
+					? []
+					: normalizedPayloadTenants;
+		const initialCandidateNames = selectPlacesCandidateNames({
+			tenants: candidateSourceTenants,
+			openingLabel: focusSlug ? null : postDofFiling?.label,
+			focusedTenant:
+				focusSlug && preFocusedSpace
+					? preFocusedSpace.activeTenants.some(
+							(t) => payload.focusedTenant && t.name.toLowerCase() === payload.focusedTenant.toLowerCase()
+						)
+						? payload.focusedTenant
+						: null
+					: payload.focusedTenant,
+			maxCandidates: 4
+		});
+		const allFrontageAddrs = [
+			...new Set([
+				...(payload.frontageAddresses || []),
+				...prePlacesLedger.frontages.map((f) => f.display)
+			])
+		];
 		let livePlaces: LivePlaceSignal[] =
 			mapsKey && !isResidentialOnly
 				? await lookupBuildingPlaces({
@@ -729,7 +824,9 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						zipcode: payload.zipcode,
 						lat: payload.lat,
 						lng: payload.lng,
-						candidateNames: focusSlug ? [] : initialCandidateNames
+						candidateNames: initialCandidateNames,
+						alternateAddresses: focusSlug ? [] : allFrontageAddrs,
+						strictSingleAddress: Boolean(focusSlug)
 					})
 				: [];
 
@@ -769,7 +866,93 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 		const temporal = getTemporalContext();
 
+		// Build final post-Places Space Ledger so the LLM receives strictly partitioned facts per doorway
+		const clientPlaces = toClientPlaces(livePlaces);
+		const spaceLedger = buildBuildingSpaceLedger({
+			primaryAddress: payload.address,
+			dofHistory: structuredDofForLedger,
+			activeTenants: normalizedPayloadTenants.filter((t) => t.status === 'active'),
+			recentTenants: normalizedPayloadTenants.filter((t) => t.status === 'recent'),
+			formerTenants: normalizedPayloadTenants.filter((t) => t.status === 'former'),
+			livePlaces: clientPlaces,
+			closingSignal: postDofClosing,
+			openingSignal: postDofFiling
+		});
+		const focusedSpace = focusSlug
+			? spaceLedger.spaces.find(
+					(s) =>
+						s.frontage.slug === focusSlug ||
+						(focusNorm && s.frontage.compactKey === focusNorm.compactKey)
+				) ?? null
+			: null;
+		const siblingSpaces = focusSlug
+			? spaceLedger.spaces.filter(
+					(s) =>
+						(!focusedSpace || s.frontage.compactKey !== focusedSpace.frontage.compactKey) &&
+						(s.activeTenants.length > 0 || s.frontage.hasMarshalEviction || (s.hasStorefrontSignal && !s.frontage.isPrimary))
+				)
+			: [];
+		const isMultiSpaceScoped = Boolean(focusSlug && spaceLedger.isMultiSpace);
+		const tenantScope = resolveFocusedTenantScope({
+			focusedTenant: payload.focusedTenant,
+			ledger: spaceLedger,
+			focusedSpace,
+			latestDofTotal: payload.dofYears?.[0]?.total ?? 0
+		});
+		const isTenantScoped = tenantScope.active;
+		const focusedPlaceMatch = isTenantScoped
+			? livePlaces.find((p) => tenantNamesMatch(p.name, tenantScope.displayName)) ?? null
+			: null;
+
+		const formatCompactTenant = (t: BuildingTenantItem) => ({
+			name: t.name,
+			category: t.category,
+			source: t.source,
+			status: t.status,
+			...(t.address ? { doorway: t.address } : {}),
+			...(t.healthGrade ? { healthGrade: t.healthGrade } : {}),
+			firstDate: t.firstDate,
+			lastDate: t.lastDate,
+			...(t.awaitingInspection ? { awaitingFirstInspection: true } : {})
+		});
+
+		const formatFormerHospitality = (list: BuildingTenantItem[]) =>
+			list
+				.filter(
+					(t) =>
+						t.status === 'former' &&
+						(t.source === 'SLA_ARCHIVE' ||
+							t.source === 'SIDEWALK_CAFE' ||
+							t.source === 'OPEN_RESTAURANTS' ||
+							/restaurant|pizza|bakery|bar|cafe|café|food|diner|bistro|grill|pub|deli|coffee/i.test(
+								t.category || ''
+							))
+				)
+				.slice(0, 4)
+				.map((t) => ({
+					name: t.name,
+					category: t.category,
+					...(t.address ? { doorway: t.address } : {}),
+					years:
+						t.firstDate && t.lastDate && t.firstDate.slice(0, 4) !== t.lastDate.slice(0, 4)
+							? `${t.firstDate.slice(0, 4)}–${t.lastDate.slice(0, 4)}`
+							: (t.lastDate || t.firstDate || '').slice(0, 4) || null,
+					source: t.source
+				}));
+
+		const scopedFormerRestaurants =
+			isMultiSpaceScoped && focusedSpace
+				? formatFormerHospitality(focusedSpace.formerTenants)
+				: formatFormerHospitality(normalizedPayloadTenants);
+
 		const compactFacts = {
+			scope: isTenantScoped
+				? 'focused_tenant_on_shared_address'
+				: isMultiSpaceScoped
+					? 'single_storefront_space'
+					: spaceLedger.isMultiSpace
+						? 'whole_multi_storefront_building'
+						: 'single_building',
 			address: targetAddress || payload.address,
 			...(focusAddress ? { primaryCornerBuilding: payload.address } : {}),
 			borough: payload.borough,
@@ -779,11 +962,40 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			owner: payload.isCondo ? 'Condo association' : payload.ownerName,
 			consecutiveVacantYears: payload.consecutiveVacantYears,
 			blockContext: payload.blockContext,
+			...(isTenantScoped
+				? {
+						focusedBusiness: {
+							name: tenantScope.displayName,
+							statusInCityRecords: tenantScope.bucket,
+							...(tenantScope.matchedTenant
+								? formatCompactTenant(tenantScope.matchedTenant)
+								: {}),
+							liveGooglePlace: focusedPlaceMatch
+								? {
+										name: focusedPlaceMatch.name,
+										status: focusedPlaceMatch.businessStatus,
+										rating: focusedPlaceMatch.rating,
+										reviews: focusedPlaceMatch.reviewCount,
+										type: focusedPlaceMatch.primaryType,
+										address: focusedPlaceMatch.formattedAddress?.split(',')[0]?.trim() || null
+									}
+								: null
+						},
+						coTenantsSharingThisAddress: tenantScope.coTenants.map((t) => ({
+							name: t.name,
+							category: t.category,
+							status: t.status,
+							...(t.healthGrade ? { healthGrade: t.healthGrade } : {})
+						})),
+						sharedAddressUnitCount: tenantScope.unitCount
+					}
+				: {}),
 			liveGooglePlaces: livePlaces.length
 				? livePlaces
 						.filter((p) => p.businessStatus !== 'OPERATIONAL' || !p.isGroundFloorRetail || isRealGroundFloorPlace(p))
 						.map((p) => ({
 							name: p.name,
+							address: p.formattedAddress ? p.formattedAddress.split(',')[0].trim() : null,
 							status: p.businessStatus,
 							rating: p.rating,
 							reviews: p.reviewCount,
@@ -791,6 +1003,49 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 							floorHint: p.isGroundFloorRetail ? 'address-pin (verify street-level vs upper/basement floor)' : 'upper-floor/non-retail'
 						}))
 				: null,
+			...(isMultiSpaceScoped && focusedSpace
+				? {
+						focusedSpace: {
+							address: focusedSpace.frontage.fullDisplay,
+							latestDofYear: focusedSpace.latestDofYear,
+							latestDofVacant: focusedSpace.latestDofVacant,
+							hasMarshalEviction: focusedSpace.frontage.hasMarshalEviction,
+							activeTenants: focusedSpace.activeTenants.map(formatCompactTenant),
+							recentTenants: focusedSpace.recentTenants.map(formatCompactTenant),
+							formerTenants: focusedSpace.formerTenants.slice(0, 6).map(formatCompactTenant)
+						},
+						otherSpacesOnSameLot: siblingSpaces.map((s) => ({
+							address: s.frontage.display,
+							latestDofVacant: s.latestDofVacant,
+							hasMarshalEviction: s.frontage.hasMarshalEviction,
+							activeTenants: s.activeTenants.map((t) => t.name)
+						})),
+						unassignedLotRecords: [
+							...spaceLedger.lotWideActive,
+							...spaceLedger.lotWideRecent,
+							...spaceLedger.lotWideFormer.slice(0, 4)
+						].map((t) => ({ name: t.name, status: t.status, category: t.category, note: 'doorway unspecified in city filings' }))
+					}
+				: spaceLedger.isMultiSpace
+					? {
+							storefrontSpacesOnLot: spaceLedger.spaces
+								.filter((s) => s.hasStorefrontSignal || s.activeTenants.length > 0)
+								.map((s) => ({
+									address: s.frontage.display,
+									isPrimaryLotAddress: s.frontage.isPrimary,
+									latestDofYear: s.latestDofYear,
+									latestDofVacant: s.latestDofVacant,
+									hasMarshalEviction: s.frontage.hasMarshalEviction,
+									activeTenants: s.activeTenants.map((t) => ({
+										name: t.name,
+										category: t.category,
+										...(t.healthGrade ? { healthGrade: t.healthGrade } : {}),
+										...(t.awaitingInspection ? { awaitingFirstInspection: true } : {})
+									})),
+									formerTenants: s.formerTenants.slice(0, 3).map((t) => t.name)
+								}))
+						}
+					: {}),
 			postDofFiling: postDofFiling
 				? {
 						label: postDofFiling.label,
@@ -810,29 +1065,20 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						raw: postDofClosing.raw
 					}
 				: null,
-			dofYears: (payload.dofYears || []).slice(0, 7),
-			tenants: (payload.tenants || []).slice(0, 12),
-			formerRestaurants: (payload.tenants || [])
-				.filter(
-					(t) =>
-						t.status !== 'active' &&
-						(t.source === 'SLA_ARCHIVE' ||
-							t.source === 'SIDEWALK_CAFE' ||
-							t.source === 'OPEN_RESTAURANTS' ||
-							/restaurant|pizza|bakery|bar|cafe|café|food|diner|bistro|grill|pub|deli|coffee/i.test(
-								t.category || ''
-							))
-				)
-				.slice(0, 4)
-				.map((t) => ({
-					name: t.name,
-					category: t.category,
-					years:
-						t.firstDate && t.lastDate && t.firstDate.slice(0, 4) !== t.lastDate.slice(0, 4)
-							? `${t.firstDate.slice(0, 4)}–${t.lastDate.slice(0, 4)}`
-							: (t.lastDate || t.firstDate || '').slice(0, 4) || null,
-					source: t.source
-				})),
+			dofYears: (payload.dofYears || []).slice(0, 7).map((y) => ({
+				year: y.year,
+				vacant: y.vacant,
+				total: y.total,
+				activities: y.activities,
+				leaseExpiries: y.leaseExpiries,
+				construction: y.construction
+			})),
+			...(isMultiSpaceScoped
+				? {}
+				: {
+						tenants: normalizedPayloadTenants.slice(0, 12).map(formatCompactTenant)
+					}),
+			formerRestaurants: scopedFormerRestaurants,
 			permits: (payload.permits || []).slice(0, 4),
 			oathTop: (payload.oathTop || []).slice(0, 3),
 			c311Recent: (payload.c311Recent || []).slice(0, 3),
@@ -885,8 +1131,10 @@ CRITICAL TEMPORAL, TONE & GROUND-TRUTH RULES:
 - When NYC DOF filed the storefront vacant (especially across multiple consecutive years, e.g. consecutiveVacantYears >= 2) while liveGooglePlaces lists active businesses at the address, check via web search whether they actually occupy the street-level storefront or an upper/basement floor. NEVER call them "ground-floor businesses" unless live web evidence confirms street-level retail; instead reconcile clearly (e.g., "NYC DOF has reported the ground-floor storefront vacant since 2019, though X operates in the basement/upstairs" OR "Although DOF 2025 listed the storefront vacant, X has since opened at street level"). Never use the verdict "Mixed ground floor" on a 1-storefront building.
 - Do NOT mistake upper-floor offices (floorHint: "upper-floor/non-retail") for ground-floor storefronts! CLOSED_PERMANENTLY on a confirmed street-level business confirms a closing.
 - City Marshal commercial evictions (postDofClosing with MARSHAL source) NEVER name the evicted tenant — only the locked-out address or unit (e.g., "262 WEST 15TH STREET GROUND FLOOR" on a "100 8 Avenue" corner lot). On corner or multi-storefront buildings, NEVER assume a Marshal lockout evicted an active neighboring storefront (such as a corner deli, coffee shop, or pharmacy with an active license or OPERATIONAL Google Places listing); clearly distinguish the locked-out address/unit from businesses still operating on the lot.
-${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigated to "${focusAddress}"${shortFocusAddress && shortFocusAddress !== focusAddress ? ` (also written "${shortFocusAddress}")` : ''} — a distinct street-level space inside corner building "${payload.address || bbl}" (owned by ${payload.ownerName || 'the lot owner'}). Search the live web using BOTH "${focusAddress}" AND "${shortFocusAddress || focusAddress}" in NYC for businesses, shops, smoke shops, cafes, restaurants, or listings at that exact doorway so you capture who operated there (and include any verified former tenant in both the Field Note and a FORMER: line). Never attribute another property's landlord or management company; only mention "${payload.address || 'the corner frontage'}" briefly as the shared corner building.` : ''}
-- Former restaurants & NYC memory: whenever formerRestaurants lists a prior restaurant, bar, bakery, or café (from SLA Archive, Sidewalk Café, or Open Restaurants — e.g., Co. prior to Shukette), ALWAYS weave in one brief factual mention of what operated there before (e.g., "in the space formerly occupied by Co."). Keep it concise and factual — never a laundry list.
+${isTenantScoped ? `- FOCUSED RESTAURANT / BUSINESS ON SHARED ADDRESS: The reader specifically pulled up "${tenantScope.displayName}" at "${targetAddress}" — ONE of ${tenantScope.unitCount} ground-floor storefronts sharing this street address alongside ${tenantScope.coTenants.map((t) => t.name).join(', ')}. Lead directly with "${tenantScope.displayName}": its current status as of ${temporal.todayLabel}, concept/cuisine, when it opened (or closed), and use live web search for "${tenantScope.displayName}" "${targetAddress}" NYC to confirm WHICH prior restaurant occupied "${tenantScope.displayName}"'s specific bay (never conflate its bay with ${tenantScope.coTenants.map((t) => t.name).join(' / ')}'s bay!). Mention neutrally in one brief clause that it occupies one of the building's ${tenantScope.unitCount} ground-floor storefronts alongside ${tenantScope.coTenants.map((t) => t.name).join(' and ')}.` : ''}
+${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigated to "${targetAddress}"${shortFocusAddress && shortFocusAddress !== targetAddress ? ` (also written "${shortFocusAddress}")` : ''} — ONE street-level storefront space inside corner/multi-bay building "${payload.address || bbl}" (owned by ${payload.ownerName || 'the lot owner'}). Report strictly on "${targetAddress}" using focusedSpace + live web search for BOTH "${targetAddress}" AND "${shortFocusAddress || targetAddress}" in NYC. NEVER write "the building is fully occupied by X" when otherSpacesOnSameLot lists another doorway (e.g., if Dame occupies 87 MacDougal St while Mermaid Oyster Bar occupies 89 MacDougal St, say the 89 MacDougal St storefront is occupied by Mermaid Oyster Bar, optionally noting it shares the corner building with Dame at 87 MacDougal St). NEVER attribute a former tenant from another doorway or unassignedLotRecords to "${targetAddress}" unless live web search confirms it operated at that exact street number.` : ''}
+- Former restaurants & NYC memory: whenever formerRestaurants lists a prior restaurant, bar, bakery, or café (from SLA Archive, Sidewalk Café, or Open Restaurants — e.g., Co. prior to Shukette), weave in one brief factual mention of what operated there before — EXCEPT on multi-storefront buildings (2+ retail units or 2+ active restaurants sharing the same street address, e.g., Dante and Somssi at 79 MacDougal St): NEVER claim a long-standing active tenant occupies the space formerly held by a prior restaurant from the *other* bay! Only say "in the space formerly occupied by X" when live web search or exact doorway records confirm which specific bay X occupied; otherwise state neutrally that X previously operated at the building/address.
+- MULTI-STOREFRONT LOTS & NEWLY PERMITTED RESTAURANTS: When storefrontSpacesOnLot (or DOF/tenants/liveGooglePlaces) shows multiple distinct storefronts on the same tax lot (for example, 87 MacDougal St and 89 MacDougal St inside 188 Bleecker St, or two restaurants sharing the same address), name ALL confirmed active ground-floor businesses with their doorway addresses — never let one anchor tenant crowd out a second or newly opened neighbor. Any DOHMH tenant marked awaitingFirstInspection: true is a newly permitted, currently active food business awaiting its first health inspection — NEVER describe it as a former or closed restaurant.
 - For vacant storefronts, also check commercial brokerage listings (LoopNet, Crexi, StreetEasy Commercial, Compass, Ripco, Winick, CBRE, Cushman) for an active asking rent ($/mo or $/sf) vs. no active listing.
 - Always compare EVERY article date, season, or opening window (including earlier months and seasons of ${temporal.year}!) against today (${temporal.todayLabel}, ${temporal.seasonLabel}).
 - NEVER write about ANY past year, past month, or already-elapsed season in present or future tense (e.g., NEVER say "is slated to open in summer ${temporal.year}" when today is ${temporal.todayLabel}).
@@ -905,41 +1153,36 @@ TIMELINE: <earliest notable year> | <historical milestone or construction>
 FORMER: <optional — include up to 3 lines ONLY for verified notable former ground-floor businesses at this address not already active today, formatted "YYYY-YYYY | Business Name | Category", e.g. "2009-2019 | Co. | Pizza restaurant">`;
 
 		const user = `Today's date: ${temporal.todayLabel} (${temporal.seasonLabel}).
-NYC storefront: ${focusAddress ? `${focusAddress} (side-street retail space in corner building ${payload.address || bbl})` : payload.address || bbl}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
+NYC storefront: ${
+			isTenantScoped
+				? `${tenantScope.displayName} at ${targetAddress} (1 of ${tenantScope.unitCount} ground-floor storefronts sharing this address with ${tenantScope.coTenants.map((t) => t.name).join(', ')})`
+				: focusAddress
+					? `${targetAddress} (side-street retail space in corner building ${payload.address || bbl})`
+					: payload.address || bbl
+		}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
 Structured NYC public records & live ground truth:
 ${JSON.stringify(compactFacts)}`;
 
-		// Thrift & Speed: when a commercial storefront is consistently open in DOF, has no post-DOF filing/recent buildout,
-		// AND live Google Places already confirms an active reviewed ground-floor business (5+ reviews),
-		// synthesize directly with the fast model (~0.5s, 100x cheaper than :online web search) with zero quality loss!
+		// Thrift & Speed: skip :online web search ONLY when DOF + Places clearly account for all
+		// ground-floor bays with no newly permitted/uninspected DOHMH restaurants or post-DOF changes.
 		const latestDofRow = (payload.dofYears || [])[0];
 		const hasRecent2025Permit = (payload.permits || []).some((p) => (p.date || '') >= '2025-01-01');
-		const hasStrongLiveOpenPlace = livePlaces.some(
-			(p) =>
-				p.businessStatus === 'OPERATIONAL' &&
-				p.isGroundFloorRetail &&
-				isRealGroundFloorPlace(p) &&
-				(p.reviewCount ?? 0) >= 5
-		);
-		let useOnlineSearch = Boolean(focusAddress) || !(
-			!isResidentialOnly &&
-			latestDofRow &&
-			latestDofRow.vacant === 0 &&
-			!hasPostDofSignal &&
-			!hasRecent2025Permit &&
-			!payload.droppedFiling &&
-			hasStrongLiveOpenPlace
-		);
+		const webNeed = evaluateBriefWebSearchNeed({
+			isResidentialOnly,
+			focusAddress,
+			focusedTenant: payload.focusedTenant,
+			latestDofRow,
+			hasPostDofSignal,
+			hasRecentPermit: hasRecent2025Permit,
+			hasDroppedFiling: Boolean(payload.droppedFiling),
+			livePlaces,
+			isGroundFloorPlace: isRealGroundFloorPlace,
+			tenants: payload.tenants
+		});
+		let useOnlineSearch = webNeed.useOnlineSearch;
 
-		// Fast ~250ms Gemini Decision 2 gate: skip slow :online web search when DOF + Places already clearly settle a steady open storefront
-		if (
-			useOnlineSearch &&
-			!isResidentialOnly &&
-			latestDofRow &&
-			latestDofRow.vacant === 0 &&
-			livePlaces.length > 0 &&
-			!hasPostDofSignal
-		) {
+		// Fast ~250ms Gemini Decision 2 gate: skip slow :online web search only when webNeed allows it
+		if (useOnlineSearch && webNeed.allowDecisionSkip) {
 			try {
 				const gate = await callOpenRouterDecision({
 					apiKey,

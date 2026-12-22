@@ -2,6 +2,8 @@ import { json, error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { dev } from '$app/environment';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
+import { normalizeFrontageAddress } from '$lib/buildingSpaces';
+import { classifyDohmhTenant } from '$lib/tenantStatus';
 import { detectActiveSidewalkShed, normalizeDohmhGrade } from '$lib/buildingSignals';
 import {
 	addressMatchesBuildingFrontages,
@@ -191,7 +193,7 @@ async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | nu
 }
 
 const dossierCache = new PersistentCache<BuildingDossier>(
-	'building-dossier-v9',
+	'building-dossier-v11',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
@@ -222,7 +224,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v28:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v30:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -679,95 +681,138 @@ async function fetchFreshDossier(
 		else break;
 	}
 
-	// Merge & deduplicate DOHMH + DCWP tenant records
+	// Merge & deduplicate DOHMH + DCWP + Dining Out + historical archive tenant records while preserving per-doorway addresses
+	const plutoNorm = normalizeFrontageAddress(plutoAddr);
+	const normalizeTenantAddr = (raw: string | null | undefined): string | null => {
+		const cleaned = cleanAddr(raw || '');
+		if (!cleaned || cleaned.length < 4) return null;
+		const norm = normalizeFrontageAddress(cleaned);
+		return norm ? norm.display : cleaned;
+	};
+	const mergeTenantAddresses = (
+		aList: Array<string | null | undefined>,
+		bList: Array<string | null | undefined>
+	): { address: string | null; addresses?: string[] } => {
+		const byKey = new Map<string, { display: string; isPrimary: boolean }>();
+		for (const raw of [...aList, ...bList]) {
+			const clean = normalizeTenantAddr(raw);
+			if (!clean) continue;
+			const norm = normalizeFrontageAddress(clean);
+			const k = norm ? norm.compactKey : clean.toLowerCase();
+			if (!byKey.has(k)) {
+				byKey.set(k, {
+					display: clean,
+					isPrimary: Boolean(norm && plutoNorm && norm.compactKey === plutoNorm.compactKey)
+				});
+			}
+		}
+		if (byKey.size === 0) return { address: null };
+		const entries = [...byKey.values()];
+		// Prefer a specific non-primary doorway (e.g. "89 MacDougal St") over the generic lot address ("188 Bleecker St")
+		const preferred = entries.find((e) => !e.isPrimary) ?? entries[0];
+		return {
+			address: preferred.display,
+			addresses: entries.map((e) => e.display)
+		};
+	};
+
 	const tenantMap = new Map<string, BuildingTenantItem>();
 	const addTenant = (item: BuildingTenantItem) => {
-		const key = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+		const cleanNm = (item.name || '').trim();
+		if (!cleanNm || /^(?:null|none|n\/a|unknown|undefined)$/i.test(cleanNm)) return;
+		const key = cleanNm.toLowerCase().replace(/[^a-z0-9]/g, '');
 		if (!key) return;
+		const itemAddrInfo = mergeTenantAddresses([item.address, ...(item.addresses || [])], []);
+		const normalizedItem: BuildingTenantItem = {
+			...item,
+			...(itemAddrInfo.address ? { address: itemAddrInfo.address } : {}),
+			...(itemAddrInfo.addresses ? { addresses: itemAddrInfo.addresses } : {})
+		};
 		const existing = tenantMap.get(key);
 		if (!existing) {
-			tenantMap.set(key, item);
+			tenantMap.set(key, normalizedItem);
 			return;
 		}
 		const rank = { active: 3, recent: 2, former: 1 };
 		// Pick the most recent valid DOHMH health grade across merged inspection rows
 		let bestGrade = existing.healthGrade ?? null;
 		let bestGradeDate = existing.healthGradeDate ?? null;
-		if (item.healthGrade) {
-			if (!bestGrade || (item.healthGradeDate || '') > (bestGradeDate || '')) {
-				bestGrade = item.healthGrade;
-				bestGradeDate = item.healthGradeDate ?? null;
+		if (normalizedItem.healthGrade) {
+			if (!bestGrade || (normalizedItem.healthGradeDate || '') > (bestGradeDate || '')) {
+				bestGrade = normalizedItem.healthGrade;
+				bestGradeDate = normalizedItem.healthGradeDate ?? null;
 			}
 		}
 		const mergedFirst =
-			existing.firstDate && item.firstDate
-				? existing.firstDate < item.firstDate
+			existing.firstDate && normalizedItem.firstDate
+				? existing.firstDate < normalizedItem.firstDate
 					? existing.firstDate
-					: item.firstDate
-				: item.firstDate || existing.firstDate;
+					: normalizedItem.firstDate
+				: normalizedItem.firstDate || existing.firstDate;
 		const mergedLast =
-			existing.lastDate && item.lastDate
-				? existing.lastDate > item.lastDate
+			existing.lastDate && normalizedItem.lastDate
+				? existing.lastDate > normalizedItem.lastDate
 					? existing.lastDate
-					: item.lastDate
-				: item.lastDate || existing.lastDate;
+					: normalizedItem.lastDate
+				: normalizedItem.lastDate || existing.lastDate;
 		const mergedInspections =
-			existing.source === 'DOHMH' && item.source === 'DOHMH'
-				? existing.inspections + item.inspections
-				: Math.max(existing.inspections, item.inspections);
+			existing.source === 'DOHMH' && normalizedItem.source === 'DOHMH'
+				? existing.inspections + normalizedItem.inspections
+				: Math.max(existing.inspections, normalizedItem.inspections);
+		const mergedAwaitingInspection =
+			!mergedLast && !mergedFirst && Boolean(existing.awaitingInspection || normalizedItem.awaitingInspection);
+		const mergedAddrInfo = mergeTenantAddresses(
+			[existing.address, ...(existing.addresses || [])],
+			[normalizedItem.address, ...(normalizedItem.addresses || [])]
+		);
 
-		if (
-			rank[item.status] > rank[existing.status] ||
-			(rank[item.status] === rank[existing.status] && (item.lastDate || '') > (existing.lastDate || ''))
-		) {
-			tenantMap.set(key, {
-				...item,
-				firstDate: mergedFirst,
-				lastDate: mergedLast,
-				inspections: mergedInspections,
-				healthGrade: bestGrade,
-				healthGradeDate: bestGradeDate
-			});
-		} else {
-			tenantMap.set(key, {
-				...existing,
-				firstDate: mergedFirst,
-				lastDate: mergedLast,
-				inspections: mergedInspections,
-				healthGrade: bestGrade,
-				healthGradeDate: bestGradeDate
-			});
-		}
+		const base =
+			rank[normalizedItem.status] > rank[existing.status] ||
+			(rank[normalizedItem.status] === rank[existing.status] &&
+				(normalizedItem.lastDate || '') > (existing.lastDate || ''))
+				? normalizedItem
+				: existing;
+
+		tenantMap.set(key, {
+			...base,
+			firstDate: mergedFirst,
+			lastDate: mergedLast,
+			inspections: mergedInspections,
+			healthGrade: bestGrade,
+			healthGradeDate: bestGradeDate,
+			...(mergedAddrInfo.address ? { address: mergedAddrInfo.address } : {}),
+			...(mergedAddrInfo.addresses ? { addresses: mergedAddrInfo.addresses } : {}),
+			...(mergedAwaitingInspection ? { awaitingInspection: true } : { awaitingInspection: false })
+		});
 	};
 
 	for (const row of filteredDohmhRows) {
 		if (!row.dba) continue;
 		const name = cleanBusinessName(row.dba);
-		const rawFirst = (row.first_dt || '').slice(0, 10);
-		const rawLast = (row.last_dt || '').slice(0, 10);
-		const rawGradeDt = (row.last_grade_dt || '').slice(0, 10);
-		const firstDate = rawFirst && !rawFirst.startsWith('1900') ? rawFirst : null;
-		const lastDate = rawLast && !rawLast.startsWith('1900') ? rawLast : null;
+		const classified = classifyDohmhTenant({
+			firstDateRaw: row.first_dt,
+			lastDateRaw: row.last_dt,
+			gradeDateRaw: row.last_grade_dt
+		});
 		const healthGrade = normalizeDohmhGrade(row.grade);
-		const healthGradeDate =
-			healthGrade && rawGradeDt && !rawGradeDt.startsWith('1900') ? rawGradeDt : null;
-		const lastYear = lastDate ? parseInt(lastDate.slice(0, 4), 10) : 0;
-		const status: BuildingTenantItem['status'] =
-			lastYear >= 2024 ? 'active' : lastYear > 0 ? 'recent' : 'recent';
+		const healthGradeDate = healthGrade ? classified.gradeDate : null;
 		const cat =
 			row.cuisine_description && row.cuisine_description !== 'Other'
 				? row.cuisine_description
 				: 'Food & Drink';
+		const dohmhAddr = `${(row.building || '').trim()} ${(row.street || '').trim()}`.trim();
 		addTenant({
 			name,
 			category: cat,
 			source: 'DOHMH',
-			status,
-			firstDate,
-			lastDate,
-			inspections: parseInt(row.cnt || '0', 10) || 0,
+			status: classified.status,
+			firstDate: classified.firstDate,
+			lastDate: classified.lastDate,
+			inspections: classified.awaitingInspection ? 0 : parseInt(row.cnt || '0', 10) || 0,
 			healthGrade,
-			healthGradeDate
+			healthGradeDate,
+			address: dohmhAddr || null,
+			...(classified.awaitingInspection ? { awaitingInspection: true } : {})
 		});
 	}
 
@@ -776,6 +821,7 @@ async function fetchFreshDossier(
 		const name = cleanBusinessName(row.business_name);
 		const st = (row.license_status || '').toLowerCase();
 		const status: BuildingTenantItem['status'] = st === 'active' ? 'active' : 'former';
+		const dcwpAddr = `${(row.address_building || '').trim()} ${(row.address_street_name || '').trim()}`.trim();
 		addTenant({
 			name,
 			category: (row.business_category || 'Licensed Business').split(' - ')[0],
@@ -783,7 +829,8 @@ async function fetchFreshDossier(
 			status,
 			firstDate: (row.license_creation_date || '').slice(0, 10) || null,
 			lastDate: (row.lic_expir_dd || '').slice(0, 10) || null,
-			inspections: 0
+			inspections: 0,
+			address: dcwpAddr || null
 		});
 	}
 
@@ -830,7 +877,8 @@ async function fetchFreshDossier(
 			status: 'former',
 			firstDate: subDt,
 			lastDate: subDt,
-			inspections: 0
+			inspections: 0,
+			address: (row.business_address || '').trim() || null
 		});
 	}
 
@@ -912,7 +960,8 @@ async function fetchFreshDossier(
 				status: 'former',
 				firstDate,
 				lastDate,
-				inspections: 0
+				inspections: 0,
+				address: premAddr || null
 			});
 		}
 
@@ -930,7 +979,8 @@ async function fetchFreshDossier(
 				status: 'former',
 				firstDate,
 				lastDate,
-				inspections: 0
+				inspections: 0,
+				address: cafeAddr || null
 			});
 		}
 	}
@@ -1090,10 +1140,21 @@ async function fetchFreshDossier(
 		}
 	}
 
+	// Build respondent -> doorway address lookup from recent OATH rows so historical OATH tenants keep their doorway when available
+	const oathAddrByKey = new Map<string, string>();
+	for (const r of oathRows) {
+		const resp = cleanBusinessName(r.respondent_last_name || '');
+		const addr = `${(r.violation_location_house || '').trim()} ${(r.violation_location_street_name || '').trim()}`.trim();
+		if (!resp || !addr) continue;
+		const rk = resp.toLowerCase().replace(/[^a-z0-9]/g, '');
+		if (rk && !oathAddrByKey.has(rk)) oathAddrByKey.set(rk, addr);
+	}
+
 	for (const biz of oathBizMap.values()) {
 		// Keep high-precision commercial tenants: explicit storefront keyword OR repeat corporate entity (>=2 combined citations)
 		if (!biz.hasStorefrontKw && !(biz.cnt >= 2 && biz.hasCorpSuffix)) continue;
 		const lastYr = parseInt((biz.lastDate || '').slice(0, 4), 10) || 0;
+		const bk = biz.name.toLowerCase().replace(/[^a-z0-9]/g, '');
 		addTenant({
 			name: biz.name,
 			category: biz.category,
@@ -1101,7 +1162,8 @@ async function fetchFreshDossier(
 			status: lastYr >= 2025 ? 'recent' : 'former',
 			firstDate: biz.firstDate || null,
 			lastDate: biz.lastDate || null,
-			inspections: 0
+			inspections: 0,
+			address: oathAddrByKey.get(bk) || null
 		});
 	}
 

@@ -15,6 +15,7 @@
 		streetViewAlternatesClientCache
 	} from '$lib/clientCache';
 	import { isRealGroundFloorPlace } from '$lib/stackingPlan';
+	import { tenantNamesMatch } from '$lib/tenantStatus';
 	import { formatStreetViewAddress } from '$lib/streetView';
 	import { streetViewUrl } from '$lib/format';
 	import { BASEMAP_STYLE } from '$lib/mapStyle';
@@ -25,6 +26,7 @@
 		liveReconciliation?: LiveReconciliation | null;
 		livePlaces?: BuildingLivePlace[];
 		visionAudit?: StreetViewAuditResult | null;
+		focusedTenant?: string | null;
 	}
 
 	let {
@@ -32,7 +34,8 @@
 		aliases = [],
 		liveReconciliation = null,
 		livePlaces = [],
-		visionAudit = null
+		visionAudit = null,
+		focusedTenant = null
 	}: Props = $props();
 
 	type ViewMode = 'street' | 'live' | 'compare' | 'parcel' | 'aerial';
@@ -221,6 +224,10 @@
 						p.primaryType || ''
 					))
 		);
+		if (focusedTenant) {
+			const focusedMatch = retail.find((p) => tenantNamesMatch(p.name, focusedTenant));
+			if (focusedMatch) return focusedMatch;
+		}
 		if (liveReconciliation?.businessName) {
 			const target = liveReconciliation.businessName.toLowerCase();
 			const exact = retail.find((p) => p.name.toLowerCase() === target);

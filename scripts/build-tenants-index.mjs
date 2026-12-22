@@ -11,6 +11,7 @@
  * compact while giving 0ms instant business names across all 5 boroughs.
  */
 import fs from 'node:fs';
+import { classifyDohmhTenant, compactDohmhStatusCode } from '../src/lib/tenantStatus.js';
 
 function loadSocrataToken() {
 	if (process.env.SOCRATA_APP_TOKEN) return process.env.SOCRATA_APP_TOKEN.trim();
@@ -265,15 +266,17 @@ try {
 		'bbl,dba,cuisine_description,max(inspection_date) as last_date',
 		{ $where: 'bbl IS NOT NULL AND dba IS NOT NULL', $group: 'bbl,dba,cuisine_description' }
 	);
+	let awaitingCount = 0;
 	for (const r of dohmh) {
 		const bbl = String(r.bbl || '').split('.')[0].trim();
 		const name = cleanBusinessName(r.dba);
-		const dt = String(r.last_date || '').slice(0, 10);
-		const realDt = dt && !dt.startsWith('1900') ? dt : '';
-		const yr = realDt ? parseInt(realDt.slice(0, 4), 10) : 0;
+		const classified = classifyDohmhTenant({ lastDateRaw: r.last_date });
+		if (classified.awaitingInspection) awaitingCount++;
+		const stCode = compactDohmhStatusCode(r.last_date);
 		const cat = r.cuisine_description && r.cuisine_description !== 'Other' ? r.cuisine_description : 'Food & Drink';
-		addTenant(bbl, name, cat, 'R', yr >= 2024 ? 'a' : 'r', realDt);
+		addTenant(bbl, name, cat, 'R', stCode, classified.lastDate || '');
 	}
+	console.log(`  processed ${dohmh.length} DOHMH rows (${awaitingCount} newly permitted / awaiting first inspection).`);
 } catch (err) {
 	const n = restorePrevSource('R');
 	console.warn(`  DOHMH fetch failed (${err.message}); preserved ${n} prior DOHMH rows.`);
@@ -399,7 +402,7 @@ const rank = { a: 3, r: 2, f: 1 };
 for (const [bbl, m] of byBbl.entries()) {
 	out[bbl] = [...m.values()]
 		.sort((a, b) => rank[b[3]] - rank[a[3]] || (b[4] || '').localeCompare(a[4] || ''))
-		.slice(0, 4);
+		.slice(0, 6);
 }
 
 const outPath = 'static/data/nyc-tenants-index.json';

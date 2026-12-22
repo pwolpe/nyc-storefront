@@ -1,16 +1,33 @@
-import type { BuildingDofYear, ClosingSignal, OpeningSignal } from './types';
+import type {
+	BuildingDofYear,
+	BuildingLivePlace,
+	BuildingTenantItem,
+	ClosingSignal,
+	OpeningSignal
+} from './types';
+import { foldTenantName, tenantNamesMatch } from './tenantStatus.js';
+
+export type AddressFloorHint = 'ground' | 'basement' | 'upper' | 'unknown';
 
 export interface NormalizedFrontage {
-	/** Compact display form, e.g. "262 W 15th St" */
+	/** Compact display form, e.g. "262 W 15th St" or "89 MacDougal St" */
 	display: string;
-	/** Full editorial display form, e.g. "262 West 15th Street" */
+	/** Full editorial display form, e.g. "262 West 15th Street" or "89 MacDougal Street" */
 	fullDisplay: string;
-	/** Clean URL query slug, e.g. "262-w-15th-st" */
+	/** Clean URL query slug, e.g. "262-w-15th-st" or "89-macdougal-st" */
 	slug: string;
 	/** Canonical comparison key, e.g. "262 w 15 st" */
 	key: string;
 	/** Canonical street-only key, e.g. "w 15 st" */
 	streetKey: string;
+	/** Space-collapsed street comparison key (handles "Mac Dougal" vs "MacDougal"), e.g. "macdougalst" */
+	compactStreetKey: string;
+	/** Space-collapsed full comparison key, e.g. "89:macdougalst" */
+	compactKey: string;
+	/** Raw normalized house number token, e.g. "89", "89a", or "87-89" */
+	houseNum: string;
+	/** Numeric house number range bounds if parseable (e.g. "87-89" -> [87, 89]) */
+	houseRange: [number, number] | null;
 }
 
 export interface BuildingFrontage extends NormalizedFrontage {
@@ -20,6 +37,32 @@ export interface BuildingFrontage extends NormalizedFrontage {
 	hasMarshalEviction: boolean;
 	marshalDate: string | null;
 	marshalDetail: string | null;
+}
+
+export interface BuildingSpaceSummary {
+	frontage: BuildingFrontage;
+	dofHistory: BuildingDofYear[];
+	latestDofYear: number | null;
+	latestDofVacant: boolean | null;
+	activeTenants: BuildingTenantItem[];
+	recentTenants: BuildingTenantItem[];
+	formerTenants: BuildingTenantItem[];
+	livePlaces: BuildingLivePlace[];
+	hasStorefrontSignal: boolean;
+}
+
+export interface BuildingSpaceLedger {
+	/** True when this tax lot has 2+ distinct storefront bays / doorways with retail/DOF/Marshal activity */
+	isMultiSpace: boolean;
+	primaryFrontage: BuildingFrontage | null;
+	frontages: BuildingFrontage[];
+	/** Distinct storefront spaces on this lot (primary first if present, then alternates) */
+	spaces: BuildingSpaceSummary[];
+	/** Active/recent/former tenants whose doorway could not be uniquely tied to one bay (or spans multiple bays) */
+	lotWideActive: BuildingTenantItem[];
+	lotWideRecent: BuildingTenantItem[];
+	lotWideFormer: BuildingTenantItem[];
+	lotWidePlaces: BuildingLivePlace[];
 }
 
 const WORD_TO_NUM: Record<string, string> = {
@@ -36,6 +79,25 @@ const WORD_TO_NUM: Record<string, string> = {
 	ELEVENTH: '11',
 	TWELFTH: '12'
 };
+
+/** Pretty capitalization for canonicalized NYC compound street names. */
+const SPECIAL_STREET_DISPLAY: Record<string, string> = {
+	MACDOUGAL: 'MacDougal',
+	LAGUARDIA: 'LaGuardia',
+	DEKALB: 'DeKalb',
+	DELANCEY: 'Delancey',
+	BLEECKER: 'Bleecker',
+	BROADWAY: 'Broadway'
+};
+
+const AUTHORITATIVE_TENANT_SOURCES = new Set<BuildingTenantItem['source']>([
+	'DOHMH',
+	'DCWP',
+	'DINING_OUT',
+	'OPEN_RESTAURANTS',
+	'NYS_AG',
+	'OCM'
+]);
 
 function ordinal(nStr: string): string {
 	const n = parseInt(nStr, 10);
@@ -56,13 +118,53 @@ function ordinal(nStr: string): string {
 
 function titleCaseWord(w: string): string {
 	if (!w) return '';
+	const upper = w.toUpperCase();
+	if (SPECIAL_STREET_DISPLAY[upper]) return SPECIAL_STREET_DISPLAY[upper];
 	if (/^\d+(?:st|nd|rd|th)$/i.test(w)) return w.toLowerCase();
 	return w[0].toUpperCase() + w.slice(1).toLowerCase();
 }
 
+function parseHouseRange(houseNum: string): [number, number] | null {
+	const m = houseNum.match(/^(\d+)(?:[a-z])?(?:-(\d+)(?:[a-z])?)?$/i);
+	if (!m) return null;
+	const a = parseInt(m[1], 10);
+	const b = m[2] ? parseInt(m[2], 10) : a;
+	if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+	// Ignore Queens hyphenated block-lot house numbers like "37-76" (difference > 20 or b < a)
+	if (m[2] && (b < a || b - a > 20)) return null;
+	return [a, b];
+}
+
 /**
- * Normalizes a raw NYC street address (from PLUTO, DOF, City Marshal, or NYC GeoSearch)
+ * Extracts a floor hint from a raw NYC address string before floor/suite suffixes are stripped.
+ */
+export function extractAddressFloorHint(raw: string | null | undefined): AddressFloorHint {
+	const s = String(raw || '').trim();
+	if (!s) return 'unknown';
+	if (
+		/\b(?:suite|ste|floor|fl|room|rm|apt|unit)\s*\.?\s*[2-9]\d*[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*[2-9]\d{0,3}[a-z]?\b|\bmezzanine\b/i.test(
+			s
+		)
+	) {
+		return 'upper';
+	}
+	if (/\b(?:basement|bsmt|cellar|lower\s+level|sub-?cellar)\b/i.test(s)) {
+		return 'basement';
+	}
+	if (
+		/\b(?:ground|grd|street\s*level|1st\s*fl|first\s*fl|store\b|storefront|retail)\b/i.test(s)
+	) {
+		return 'ground';
+	}
+	return 'unknown';
+}
+
+/**
+ * Normalizes a raw NYC street address (from PLUTO, DOF, DOHMH, DCWP, City Marshal, Google Places, or GeoSearch)
  * into canonical keys, clean display labels, and a stable URL slug.
+ *
+ * Resilient to NYC street spelling drift: "89 Mac Dougal St" === "89 Macdougal Street",
+ * "Saint Marks Pl" === "St Marks Place", "100 8 Avenue" === "100 8th Ave", "W15th" === "West 15th".
  */
 export function normalizeFrontageAddress(raw: string | null | undefined): NormalizedFrontage | null {
 	let s = String(raw || '')
@@ -70,37 +172,54 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 		.trim();
 	if (!s) return null;
 
-	// Strip trailing borough/city/state/zip if present (e.g. from GeoSearch label)
+	// Strip trailing borough/city/state/zip if present (e.g. from GeoSearch or Google Places)
 	s = s.split(',')[0].trim();
 
 	// Keep first clause before A/K/A if a Marshal string lists multiple addresses
 	const akaFirst = s.split(/\s+\b(?:A\/K\/A|AKA)\b\s+/i)[0]?.trim();
 	if (akaFirst) s = akaFirst;
 
-	// Fix typos & missing spaces ("W15th" -> "W 15th", "ST REET" -> "STREET")
+	// Fix typos, compound NYC street spacing & missing spaces ("W15th" -> "W 15th", "ST REET" -> "STREET")
 	s = s
 		.replace(/\([^)]*\)/g, ' ')
 		.replace(/\bST\s+REET\b/gi, 'STREET')
 		.replace(/\bAVE\s+NUE\b/gi, 'AVENUE')
 		.replace(/\b([WENS])(\d+)/gi, '$1 $2')
 		.replace(
-			/\b(?:GROUND|GRD|STREET\s*LEVEL|1ST\s*FL|FIRST\s*FL|STORE|UNIT|SPACE|SUITE|STE|APT|PORTION|BASEMENT|CELLAR|COMMERCIAL|RETAIL|FLOOR|FL|ROOM|RM)\b.*$/i,
+			/\b(?:GROUND|GRD|STREET\s*LEVEL|1ST\s*FL|FIRST\s*FL|STORE|UNIT|SPACE|SUITE|STE|APT|PORTION|BASEMENT|BSMT|CELLAR|COMMERCIAL|RETAIL|FLOOR|FL|ROOM|RM)\b.*$/i,
 			''
 		)
+		.replace(/#\s*[A-Za-z0-9-]+.*$/, '')
 		.replace(/[^A-Za-z0-9 \-']/g, ' ')
 		.replace(/\s+/g, ' ')
 		.trim();
 
-	// Must begin with a house number (e.g. "262" or "127-129") followed by a street name
-	const m = s.match(/^(\d+(?:-\d+)?)\s+(.+)$/);
+	// Must begin with a house number (e.g. "262", "89A", or "127-129") followed by a street name
+	const m = s.match(/^(\d+[A-Za-z]?(?:-\d+[A-Za-z]?)?)\s+(.+)$/);
 	if (!m) return null;
-	const houseNum = m[1];
+	const houseNumRaw = m[1];
+	const houseNum = houseNumRaw.toLowerCase();
 	let streetRaw = m[2].trim().toUpperCase();
 	if (!streetRaw || streetRaw.length < 2) return null;
 
+	// Canonicalize common NYC street aliases & compound spacing variants
 	streetRaw = streetRaw
-		.replace(/\bAVENUE OF THE AMERICAS\b/g, '6 AVE')
-		.replace(/\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH)\b/g, (w) => WORD_TO_NUM[w] || w);
+		.replace(/\bAVENUE\s+OF\s+THE\s+AMERICAS\b/g, '6 AVE')
+		.replace(/\bFASHION\s+AVE(?:NUE)?\b/g, '7 AVE')
+		.replace(/\b(?:MAC|MC)\s+DOUGAL\b/g, 'MACDOUGAL')
+		.replace(/\bMCDOUGAL\b/g, 'MACDOUGAL')
+		.replace(/\bLA\s+GUARDIA\b/g, 'LAGUARDIA')
+		.replace(/\bDE\s+KALB\b/g, 'DEKALB')
+		.replace(/\bDE\s+LANCEY\b/g, 'DELANCEY')
+		.replace(/\bBLEEKER\b/g, 'BLEECKER')
+		.replace(/^THE\s+BOWERY\b/g, 'BOWERY')
+		.replace(/\bSAINT\b/g, 'ST')
+		.replace(/\bMOUNT\b/g, 'MT')
+		.replace(/\bFORT\b/g, 'FT')
+		.replace(
+			/\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH)\b/g,
+			(w) => WORD_TO_NUM[w] || w
+		);
 
 	const rawTokens = streetRaw.split(/\s+/).filter(Boolean);
 	if (rawTokens.length === 0) return null;
@@ -175,6 +294,18 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 			fullTokens.push('Parkway');
 			continue;
 		}
+		if (isLast && /^(LN|LANE)$/.test(tok)) {
+			canonTokens.push('ln');
+			shortTokens.push('Ln');
+			fullTokens.push('Lane');
+			continue;
+		}
+		if (isLast && /^(SQ|SQUARE)$/.test(tok)) {
+			canonTokens.push('sq');
+			shortTokens.push('Sq');
+			fullTokens.push('Square');
+			continue;
+		}
 		if (tok === 'BDWY' || tok === 'BWAY' || tok === 'BROADWAY') {
 			canonTokens.push('broadway');
 			shortTokens.push('Broadway');
@@ -199,15 +330,28 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 	}
 
 	const streetKey = canonTokens.join(' ');
+	const compactStreetKey = canonTokens.join('').replace(/[^a-z0-9]/g, '');
 	const key = `${houseNum} ${streetKey}`;
-	const display = `${houseNum} ${shortTokens.join(' ')}`;
-	const fullDisplay = `${houseNum} ${fullTokens.join(' ')}`;
+	const compactKey = `${houseNum}:${compactStreetKey}`;
+	const displayHouse = houseNumRaw.toUpperCase();
+	const display = `${displayHouse} ${shortTokens.join(' ')}`;
+	const fullDisplay = `${displayHouse} ${fullTokens.join(' ')}`;
 	const slug = display
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-+|-+$/g, '');
 
-	return { display, fullDisplay, slug, key, streetKey };
+	return {
+		display,
+		fullDisplay,
+		slug,
+		key,
+		streetKey,
+		compactStreetKey,
+		compactKey,
+		houseNum,
+		houseRange: parseHouseRange(houseNum)
+	};
 }
 
 /**
@@ -218,19 +362,90 @@ export function frontageSlugFromAddress(raw: string | null | undefined): string 
 }
 
 /**
+ * Matches a raw NYC street address to a unique BuildingFrontage on a lot.
+ * Handles spelling/spacing drift ("Mac Dougal" == "MacDougal"), letter suffixes ("89A" -> "89"),
+ * and house-number ranges ("87-89"):
+ * - If a range address spans 2+ distinct bays on the lot, returns `null` (lot-wide / ambiguous)
+ *   so we never falsely assign a shared/multi-bay record to only one doorway.
+ */
+export function matchAddressToFrontage(
+	raw: string | null | undefined,
+	frontages: BuildingFrontage[]
+): BuildingFrontage | null {
+	if (!raw || frontages.length === 0) return null;
+	const parts = String(raw).split(/\s+\b(?:A\/K\/A|AKA)\b\s+/i);
+	const matched = new Map<string, BuildingFrontage>();
+
+	for (const part of parts) {
+		const norm = normalizeFrontageAddress(part);
+		if (!norm) continue;
+
+		// 1. Exact canonical match (handles Mac Dougal vs MacDougal, St vs Street, etc.)
+		const exact = frontages.find((f) => f.compactKey === norm.compactKey);
+		if (exact) {
+			matched.set(exact.compactKey, exact);
+			continue;
+		}
+
+		// 2. Letter-suffix fallback on the same street (e.g. "89A MacDougal St" -> "89 MacDougal St")
+		const baseDigits = norm.houseNum.match(/^(\d+)[a-z]$/i)?.[1];
+		if (baseDigits) {
+			const baseHit = frontages.find(
+				(f) => f.compactStreetKey === norm.compactStreetKey && f.houseNum === baseDigits
+			);
+			if (baseHit) {
+				matched.set(baseHit.compactKey, baseHit);
+				continue;
+			}
+		}
+
+		// 3. House-number range inclusion on the same street
+		if (norm.houseRange) {
+			const [lo, hi] = norm.houseRange;
+			const sameStreet = frontages.filter(
+				(f) => f.compactStreetKey === norm.compactStreetKey && f.houseRange
+			);
+			if (hi > lo) {
+				// Input is a range (e.g. "87-89 MacDougal St"): if it covers multiple bays, treat as ambiguous (lot-wide)
+				const covered = sameStreet.filter(
+					(f) => f.houseRange![0] >= lo && f.houseRange![1] <= hi
+				);
+				if (covered.length === 1) {
+					matched.set(covered[0].compactKey, covered[0]);
+				} else if (covered.length > 1) {
+					return null;
+				}
+			} else {
+				// Input is a single number (e.g. "87 MacDougal St"): check if a single range bay covers it
+				const covering = sameStreet.filter(
+					(f) => f.houseRange![1] > f.houseRange![0] && lo >= f.houseRange![0] && lo <= f.houseRange![1]
+				);
+				if (covering.length === 1) {
+					matched.set(covering[0].compactKey, covering[0]);
+				}
+			}
+		}
+	}
+
+	return matched.size === 1 ? [...matched.values()][0] : null;
+}
+
+/**
  * Extracts distinct ground-floor street frontages on a corner or multi-frontage building
- * from PLUTO primary address, multi-year DOF storefront filings, and City Marshal / Opening records.
+ * from PLUTO primary address, multi-year DOF storefront filings, City Marshal records,
+ * and authoritative city-registered tenant addresses (DOHMH, DCWP, Dining Out, Open Restaurants, NYS Ag, OCM).
  */
 export function extractBuildingFrontages(opts: {
 	primaryAddress: string | null | undefined;
 	dofHistory?: BuildingDofYear[];
 	closingSignal?: ClosingSignal | null;
 	openingSignal?: OpeningSignal | null;
+	tenants?: BuildingTenantItem[];
 }): BuildingFrontage[] {
 	const map = new Map<string, BuildingFrontage>();
 
 	const ensure = (norm: NormalizedFrontage, isPrimary = false): BuildingFrontage => {
-		let item = map.get(norm.key);
+		let item = map.get(norm.compactKey);
 		if (!item) {
 			item = {
 				...norm,
@@ -241,7 +456,7 @@ export function extractBuildingFrontages(opts: {
 				marshalDate: null,
 				marshalDetail: null
 			};
-			map.set(norm.key, item);
+			map.set(norm.compactKey, item);
 		} else if (isPrimary) {
 			item.isPrimary = true;
 		}
@@ -285,7 +500,46 @@ export function extractBuildingFrontages(opts: {
 		}
 	}
 
-	// Keep primary first, then sort alternates by most-recent DOF year / Marshal relevance
+	// Discover additional doorway frontages from authoritative city-registered tenants (e.g. DOHMH/DCWP)
+	// when DOF filed under the main building address only. Skip upper-floor suites and ranges spanning existing bays.
+	for (const t of opts.tenants || []) {
+		if (!AUTHORITATIVE_TENANT_SOURCES.has(t.source)) continue;
+		const candidateAddrs = [
+			...(t.address ? [t.address] : []),
+			...(t.addresses || [])
+		];
+		for (const rawAddr of candidateAddrs) {
+			if (extractAddressFloorHint(rawAddr) === 'upper') continue;
+			const norm = normalizeFrontageAddress(rawAddr);
+			if (!norm) continue;
+			if (map.has(norm.compactKey)) continue;
+			// Do not create a synthetic range frontage if individual bays inside that range already exist
+			if (norm.houseRange && norm.houseRange[1] > norm.houseRange[0]) {
+				const [lo, hi] = norm.houseRange;
+				const overlapsExisting = [...map.values()].some(
+					(f) =>
+						f.compactStreetKey === norm.compactStreetKey &&
+						f.houseRange &&
+						f.houseRange[0] >= lo &&
+						f.houseRange[1] <= hi
+				);
+				if (overlapsExisting) continue;
+			}
+			// Do not create a letter-suffix frontage ("89A") if base bay ("89") already exists
+			const baseDigits = norm.houseNum.match(/^(\d+)[a-z]$/i)?.[1];
+			if (
+				baseDigits &&
+				[...map.values()].some(
+					(f) => f.compactStreetKey === norm.compactStreetKey && f.houseNum === baseDigits
+				)
+			) {
+				continue;
+			}
+			ensure(norm, false);
+		}
+	}
+
+	// Keep primary first, then sort alternates by Marshal relevance / most-recent DOF year / address order
 	const all = [...map.values()];
 	all.sort((a, b) => {
 		if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
@@ -313,8 +567,339 @@ export function resolveFocusedFrontage(
 	const normParam = normalizeFrontageAddress(raw.replace(/-/g, ' '));
 
 	const matched = frontages.find(
-		(f) => f.slug === cleanSlug || (normParam && f.key === normParam.key)
+		(f) =>
+			f.slug === cleanSlug ||
+			(normParam && (f.key === normParam.key || f.compactKey === normParam.compactKey))
 	);
 	if (!matched || matched.isPrimary) return null;
 	return matched;
+}
+
+/**
+ * Builds the canonical `Building -> Spaces[] -> Tenants[]` ledger for a tax lot.
+ * Every UI surface (hero strip, directory cards, Tenants tab) and the AI Field Note prompt
+ * should consume this single source of truth so lot scope and space scope never contradict.
+ */
+export function buildBuildingSpaceLedger(opts: {
+	primaryAddress: string | null | undefined;
+	dofHistory?: BuildingDofYear[];
+	activeTenants?: BuildingTenantItem[];
+	recentTenants?: BuildingTenantItem[];
+	formerTenants?: BuildingTenantItem[];
+	livePlaces?: BuildingLivePlace[];
+	closingSignal?: ClosingSignal | null;
+	openingSignal?: OpeningSignal | null;
+}): BuildingSpaceLedger {
+	const allTenants = [
+		...(opts.activeTenants || []),
+		...(opts.recentTenants || []),
+		...(opts.formerTenants || [])
+	];
+	const frontages = extractBuildingFrontages({
+		primaryAddress: opts.primaryAddress,
+		dofHistory: opts.dofHistory,
+		closingSignal: opts.closingSignal,
+		openingSignal: opts.openingSignal,
+		tenants: allTenants
+	});
+	const primaryFrontage = frontages.find((f) => f.isPrimary) ?? null;
+
+	const spaceMap = new Map<string, BuildingSpaceSummary>();
+	for (const f of frontages) {
+		// Filter DOF history specifically to units matching this doorway
+		const spaceDof: BuildingDofYear[] = [];
+		for (const yr of opts.dofHistory || []) {
+			const matchingUnits = (yr.units || []).filter((u) => {
+				const m = matchAddressToFrontage(u.address, frontages);
+				return m?.compactKey === f.compactKey;
+			});
+			if (matchingUnits.length === 0) continue;
+			const vacant = matchingUnits.filter((u) => u.vacant).length;
+			const occupied = matchingUnits.length - vacant;
+			spaceDof.push({
+				year: yr.year,
+				total: matchingUnits.length,
+				vacant,
+				occupied,
+				units: matchingUnits
+			});
+		}
+		spaceDof.sort((a, b) => b.year - a.year);
+		const latestSpaceDof = spaceDof[0] ?? null;
+
+		spaceMap.set(f.compactKey, {
+			frontage: f,
+			dofHistory: spaceDof,
+			latestDofYear: latestSpaceDof?.year ?? null,
+			latestDofVacant: latestSpaceDof ? latestSpaceDof.vacant > 0 : f.latestDofVacant,
+			activeTenants: [],
+			recentTenants: [],
+			formerTenants: [],
+			livePlaces: [],
+			hasStorefrontSignal: false
+		});
+	}
+
+	const livePlaces = opts.livePlaces || [];
+	const lotWidePlaces: BuildingLivePlace[] = [];
+	const placeSpaceByName = new Map<string, BuildingFrontage>();
+
+	for (const p of livePlaces) {
+		const matched = p.formattedAddress ? matchAddressToFrontage(p.formattedAddress, frontages) : null;
+		if (matched) {
+			spaceMap.get(matched.compactKey)?.livePlaces.push(p);
+			placeSpaceByName.set(p.name.toLowerCase(), matched);
+		} else {
+			lotWidePlaces.push(p);
+		}
+	}
+
+	const resolveTenantFrontage = (t: BuildingTenantItem): BuildingFrontage | null => {
+		const addrs = [...(t.address ? [t.address] : []), ...(t.addresses || [])];
+		const hits = new Map<string, BuildingFrontage>();
+		for (const a of addrs) {
+			const m = matchAddressToFrontage(a, frontages);
+			if (m) hits.set(m.compactKey, m);
+		}
+		if (hits.size === 1) return [...hits.values()][0];
+		if (hits.size > 1) {
+			// If one hit is a specific side-street doorway and the other is the generic primary lot address,
+			// prefer the specific doorway (e.g. a tenant filed once under 188 Bleecker and once under 89 MacDougal).
+			const nonPrimary = [...hits.values()].filter((h) => !h.isPrimary);
+			if (nonPrimary.length === 1) return nonPrimary[0];
+			return null;
+		}
+		// Fallback: if a live Google Place matches this tenant's name and has an exact doorway address, inherit it
+		for (const p of livePlaces) {
+			if (!p.formattedAddress) continue;
+			if (tenantNamesMatch(t.name, p.name)) {
+				const m = placeSpaceByName.get(p.name.toLowerCase()) ?? matchAddressToFrontage(p.formattedAddress, frontages);
+				if (m) return m;
+			}
+		}
+		return null;
+	};
+
+	const lotWideActive: BuildingTenantItem[] = [];
+	const lotWideRecent: BuildingTenantItem[] = [];
+	const lotWideFormer: BuildingTenantItem[] = [];
+
+	for (const t of opts.activeTenants || []) {
+		const m = resolveTenantFrontage(t);
+		if (m) spaceMap.get(m.compactKey)?.activeTenants.push(t);
+		else lotWideActive.push(t);
+	}
+	for (const t of opts.recentTenants || []) {
+		const m = resolveTenantFrontage(t);
+		if (m) spaceMap.get(m.compactKey)?.recentTenants.push(t);
+		else lotWideRecent.push(t);
+	}
+	for (const t of opts.formerTenants || []) {
+		const m = resolveTenantFrontage(t);
+		if (m) spaceMap.get(m.compactKey)?.formerTenants.push(t);
+		else lotWideFormer.push(t);
+	}
+
+	const latestLotDofYear = (opts.dofHistory || [])[0]?.year ?? null;
+	const spaces = [...spaceMap.values()].map((sp) => {
+		const inLatestDof =
+			latestLotDofYear != null && sp.latestDofYear === latestLotDofYear;
+		const hasCurrentSignal =
+			inLatestDof ||
+			sp.activeTenants.length > 0 ||
+			sp.livePlaces.some((p) => p.businessStatus === 'OPERATIONAL' && p.isGroundFloorRetail) ||
+			sp.frontage.hasMarshalEviction;
+		const hasAnySignal =
+			hasCurrentSignal ||
+			sp.dofHistory.length > 0 ||
+			sp.recentTenants.length > 0 ||
+			sp.formerTenants.length > 0;
+		return {
+			...sp,
+			hasStorefrontSignal: hasCurrentSignal || (!sp.frontage.isPrimary && hasAnySignal)
+		};
+	});
+
+	const distinctActiveBays = spaces.filter((s) => s.hasStorefrontSignal);
+	const isMultiSpace = distinctActiveBays.length >= 2;
+
+	return {
+		isMultiSpace,
+		primaryFrontage,
+		frontages,
+		spaces,
+		lotWideActive,
+		lotWideRecent,
+		lotWideFormer,
+		lotWidePlaces
+	};
+}
+
+/**
+ * Given a searched business name (e.g. `?tenant=Dame`), returns the unique non-primary
+ * storefront space on a multi-space lot that owns that tenant, or `null` if it belongs
+ * to the primary frontage / is ambiguous / single-space lot.
+ */
+export function findSpaceForTenant(
+	ledger: BuildingSpaceLedger,
+	tenantName: string | null | undefined
+): BuildingSpaceSummary | null {
+	const target = String(tenantName || '').trim();
+	if (!target || !ledger.isMultiSpace) return null;
+
+	const findInTier = (
+		getList: (s: BuildingSpaceSummary) => BuildingTenantItem[]
+	): BuildingSpaceSummary | null => {
+		const hits = ledger.spaces.filter((s) =>
+			getList(s).some((t) => tenantNamesMatch(t.name, target))
+		);
+		if (hits.length !== 1) return null;
+		return hits[0].frontage.isPrimary ? null : hits[0];
+	};
+
+	return (
+		findInTier((s) => s.activeTenants) ||
+		findInTier((s) => s.recentTenants) ||
+		findInTier((s) => s.formerTenants)
+	);
+}
+
+export interface FocusedTenantScope {
+	/** True when `?tenant=` focuses one business on a shared-address multi-bay storefront */
+	active: boolean;
+	/** Folded stable cache key for the focused tenant (e.g. "somssi") */
+	key: string;
+	/** Display name (preferring the matched official tenant record's casing) */
+	displayName: string;
+	matchedTenant: BuildingTenantItem | null;
+	bucket: 'active' | 'recent' | 'former' | 'unknown';
+	/** Other active ground-floor tenants sharing this same doorway / building address */
+	coTenants: BuildingTenantItem[];
+	/** Estimated ground-floor storefront bay count at this doorway / building */
+	unitCount: number;
+}
+
+/**
+ * Resolves the `?tenant=` Restaurant/Storefront Lens for same-address multi-bay lots
+ * (e.g. Dante + Somssi both at 79 MacDougal St, where NYC DOF/DOHMH assign no unit IDs).
+ *
+ * Returns `active: false` on single-storefront lots and on multi-address lots already
+ * cleanly isolated by a distinct `?space=` doorway (zero redundant briefs or extra chrome).
+ */
+export function resolveFocusedTenantScope(opts: {
+	focusedTenant: string | null | undefined;
+	ledger: BuildingSpaceLedger | null | undefined;
+	focusedSpace?: BuildingSpaceSummary | null;
+	latestDofTotal?: number;
+}): FocusedTenantScope {
+	const raw = String(opts.focusedTenant || '').trim();
+	const key = foldTenantName(raw);
+	const empty: FocusedTenantScope = {
+		active: false,
+		key: '',
+		displayName: raw,
+		matchedTenant: null,
+		bucket: 'unknown',
+		coTenants: [],
+		unitCount: Math.max(0, opts.latestDofTotal ?? 0)
+	};
+	if (!raw || key.length < 2 || !opts.ledger) return empty;
+
+	// If we are inside a distinct ?space= doorway, inspect only the tenants at THAT doorway;
+	// otherwise inspect the whole lot's tenants (when not split across distinct street addresses).
+	const scopeActive = opts.focusedSpace
+		? opts.focusedSpace.activeTenants
+		: [
+				...opts.ledger.spaces.flatMap((s) => s.activeTenants),
+				...opts.ledger.lotWideActive
+			];
+	const scopeRecent = opts.focusedSpace
+		? opts.focusedSpace.recentTenants
+		: [
+				...opts.ledger.spaces.flatMap((s) => s.recentTenants),
+				...opts.ledger.lotWideRecent
+			];
+	const scopeFormer = opts.focusedSpace
+		? opts.focusedSpace.formerTenants
+		: [
+				...opts.ledger.spaces.flatMap((s) => s.formerTenants),
+				...opts.ledger.lotWideFormer
+			];
+
+	// Deduplicate scopeActive by folded name
+	const uniqueActive: BuildingTenantItem[] = [];
+	for (const t of scopeActive) {
+		if (!uniqueActive.some((u) => tenantNamesMatch(u.name, t.name))) {
+			uniqueActive.push(t);
+		}
+	}
+
+	let matchedTenant: BuildingTenantItem | null = null;
+	let bucket: FocusedTenantScope['bucket'] = 'unknown';
+	const actHit = uniqueActive.find((t) => tenantNamesMatch(t.name, raw));
+	if (actHit) {
+		matchedTenant = actHit;
+		bucket = 'active';
+	} else {
+		const recHit = scopeRecent.find((t) => tenantNamesMatch(t.name, raw));
+		if (recHit) {
+			matchedTenant = recHit;
+			bucket = 'recent';
+		} else {
+			const frmHit = scopeFormer.find((t) => tenantNamesMatch(t.name, raw));
+			if (frmHit) {
+				matchedTenant = frmHit;
+				bucket = 'former';
+			}
+		}
+	}
+
+	const coTenants = uniqueActive.filter((t) => !tenantNamesMatch(t.name, raw));
+	const doorwayDofTotal = opts.focusedSpace
+		? (opts.focusedSpace.dofHistory[0]?.total ?? 0)
+		: (opts.latestDofTotal ?? 0);
+	const unitCount = Math.max(doorwayDofTotal, uniqueActive.length);
+
+	// Activate the Tenant Lens ONLY when this doorway actually shares space with another active business
+	// (e.g. Dante + Somssi both at 79 MacDougal St, or a former tenant on a multi-tenant shared address).
+	const isSharedAddressMultiBay = coTenants.length >= 1 && (uniqueActive.length >= 2 || unitCount >= 2);
+	if (!isSharedAddressMultiBay) {
+		return {
+			...empty,
+			key,
+			displayName: matchedTenant?.name || raw,
+			matchedTenant,
+			bucket,
+			coTenants,
+			unitCount
+		};
+	}
+
+	return {
+		active: true,
+		key: foldTenantName(matchedTenant?.name || raw) || key,
+		displayName: matchedTenant?.name || raw,
+		matchedTenant,
+		bucket,
+		coTenants,
+		unitCount
+	};
+}
+
+/**
+ * Canonical client+server cache key for the AI Field Note across Building, Doorway (?space=),
+ * and Shared-Address Restaurant (?tenant=) lenses.
+ */
+export function buildBriefCacheKey(
+	bbl: string,
+	focusSlug?: string | null,
+	focusedTenantKey?: string | null
+): string {
+	const cleanBbl = (bbl || '').trim();
+	const cleanSpace = (focusSlug || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '');
+	const cleanTenant = (focusedTenantKey || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+	if (cleanSpace && cleanTenant) return `${cleanBbl}:space:${cleanSpace}:tenant:${cleanTenant}`;
+	if (cleanSpace) return `${cleanBbl}:space:${cleanSpace}`;
+	if (cleanTenant) return `${cleanBbl}:tenant:${cleanTenant}`;
+	return cleanBbl;
 }

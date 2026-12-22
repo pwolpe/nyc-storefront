@@ -1,5 +1,6 @@
-import { explainPermitType, formatMonthYear } from './nycGlossary';
-import { isRealGroundFloorPlace } from './stackingPlan';
+import { explainPermitType, formatMonthYear } from './nycGlossary.ts';
+import { isRealGroundFloorPlace } from './stackingPlan.ts';
+import { effectiveTenantStatus, isAwaitingInspectionDohmh, tenantNamesMatch } from './tenantStatus.js';
 export { isRealGroundFloorPlace };
 import type {
 	BuildingAcrisItem,
@@ -170,7 +171,7 @@ export function buildTenantEras(
 			match?.healthGradeDate ?? null
 		);
 	}
-	for (const p of liveOpPlaces.slice(0, 4)) {
+	for (const p of liveOpPlaces.slice(0, 5)) {
 		// Check if this place also exists in dossier.tenants so we get its full start year & DOHMH grade!
 		const match = findDossierTenantMatch(p.name);
 		const startYr = match ? parseYearFromDate(match.firstDate || match.lastDate) || maxYr : maxYr;
@@ -186,9 +187,10 @@ export function buildTenantEras(
 		);
 	}
 
-	// 2. City-registered tenants: prioritize active storefronts, then hospitality archives (SLA/Sidewalk Café/Open Restaurants), then OATH
+	// 2. City-registered tenants: prioritize active storefronts (including newly permitted / awaiting-inspection DOHMH),
+	//    then hospitality archives (SLA/Sidewalk Café/Open Restaurants), then OATH
 	const tenantPriority = (t: BuildingDossier['tenants'][number]) => {
-		if (t.status === 'active') return 0;
+		if (effectiveTenantStatus(t) === 'active') return 0;
 		if (t.source === 'SLA_ARCHIVE' || t.source === 'SIDEWALK_CAFE' || t.source === 'OPEN_RESTAURANTS') return 1;
 		if (t.source === 'DOHMH' || t.source === 'DCWP') return 2;
 		return 3;
@@ -196,21 +198,33 @@ export function buildTenantEras(
 	const orderedTenants = [...dossier.tenants].sort((a, b) => tenantPriority(a) - tenantPriority(b));
 
 	for (const t of orderedTenants) {
-		const y1 = parseYearFromDate(t.firstDate) || parseYearFromDate(t.lastDate);
+		const effStatus = effectiveTenantStatus(t);
+		const awaiting = isAwaitingInspectionDohmh(t);
+		const y1 = parseYearFromDate(t.firstDate) || parseYearFromDate(t.lastDate) || (awaiting ? maxYr : null);
 		const y2 = parseYearFromDate(t.lastDate) || y1;
 		if (!y1 || !y2) continue;
 		const start = Math.min(y1, y2);
-		const end = t.status === 'active' ? Math.max(y2, maxYr) : Math.max(y1, y2);
-		const rangeLabel =
-			t.status === 'active'
+		const end = effStatus === 'active' ? Math.max(y2, maxYr) : Math.max(y1, y2);
+		const rangeLabel = awaiting
+			? 'New · awaiting grade'
+			: effStatus === 'active'
 				? start < maxYr
 					? `${start}–present`
 					: `Active ${maxYr}`
 				: start === end
 					? `${start}`
 					: `${start}–${end}`;
-		addBar(t.name, t.category, t.status, start, end, rangeLabel, t.healthGrade ?? null, t.healthGradeDate ?? null);
-		if (bars.length >= 12) break;
+		addBar(
+			t.name,
+			t.category,
+			effStatus,
+			start,
+			end,
+			rangeLabel,
+			t.healthGrade ?? null,
+			t.healthGradeDate ?? null
+		);
+		if (bars.length >= 14) break;
 	}
 
 	// 3. Verified web-grounded former tenants (fills pre-2012 or non-liquor gaps)
@@ -225,15 +239,15 @@ export function buildTenantEras(
 		if (bars.length >= 14) break;
 	}
 
-	// Always preserve ALL current/active storefronts (up to 5) plus the most notable former tenants (up to 4)
+	// Always preserve ALL current/active storefronts (up to 6) plus the most notable former tenants (up to 4)
 	const isCurrent = (s: TenantEraBar['status']) => s === 'live' || s === 'active';
 	const currentBars = bars
 		.filter((b) => isCurrent(b.status))
 		.sort((a, b) => a.startYear - b.startYear || a.name.localeCompare(b.name))
-		.slice(0, 5);
+		.slice(0, 6);
 	const formerBars = bars
-		.filter((b) => !isCurrent(b.status))
-		.slice(0, Math.max(2, 8 - currentBars.length))
+		.filter((b) => b.status === 'former')
+		.slice(0, Math.max(2, 9 - currentBars.length))
 		.sort((a, b) => a.startYear - b.startYear || a.endYear - b.endYear);
 
 	return [...formerBars, ...currentBars];
@@ -440,26 +454,31 @@ export function buildUnifiedTimeline(params: {
 		});
 	}
 
-	// 5. Named Tenant Licensing & Inspection Spans
-	for (const t of dossier.tenants.slice(0, 10)) {
+	// 5. Named Tenant Licensing & Inspection Spans (including newly permitted / awaiting-inspection DOHMH restaurants)
+	const currentYear = new Date().getFullYear();
+	for (const t of dossier.tenants.slice(0, 12)) {
+		const awaiting = isAwaitingInspectionDohmh(t);
+		const effStatus = effectiveTenantStatus(t);
 		const rawDate = t.lastDate || t.firstDate;
-		if (!rawDate) continue;
-		const iso = normalizeIsoDate(rawDate, 2020);
-		const yr = parseYearFromDate(iso) || 2020;
+		if (!rawDate && !awaiting) continue;
+		const iso = rawDate ? normalizeIsoDate(rawDate, 2020) : `${currentYear}-06-15`;
+		const yr = parseYearFromDate(iso) || currentYear;
 		const span =
 			t.firstDate && t.lastDate && t.firstDate !== t.lastDate
 				? `${t.firstDate} → ${t.lastDate}`
-				: rawDate;
+				: rawDate || 'awaiting first DOHMH inspection';
 		events.push({
 			id: `tenant-${t.name}-${iso}`,
 			date: iso,
-			dateLabel: formatEventDate(iso, rawDate.length === 4),
+			dateLabel: awaiting ? 'Active · New' : formatEventDate(iso, (rawDate || '').length === 4),
 			year: yr,
 			kind: 'tenant',
-			tone: t.status === 'active' ? 'positive' : 'neutral',
+			tone: effStatus === 'active' ? 'positive' : 'neutral',
 			title: `${t.name} (${t.category})`,
-			detail: `${t.status === 'former' ? 'Former tenant' : 'Registered business'} · ${t.source} records ${span}${t.inspections > 0 ? ` · ${t.inspections} inspections` : ''}`,
-			badge: t.status === 'former' ? 'Former Tenant' : 'Business'
+			detail: awaiting
+				? `Active restaurant · NYC DOHMH permit registered (awaiting first health grade)`
+				: `${effStatus === 'former' ? 'Former tenant' : 'Registered business'} · ${t.source} records ${span}${t.inspections > 0 ? ` · ${t.inspections} inspections` : ''}`,
+			badge: effStatus === 'former' ? 'Former Tenant' : awaiting ? 'New Permit' : 'Business'
 		});
 	}
 
@@ -609,15 +628,21 @@ export function buildUnifiedTimeline(params: {
 		});
 	}
 
-	// Live operational places not already covered by liveReconciliation
-	if (!liveReconciliation && livePlaces.length > 0) {
-		const op = livePlaces.find(isRealGroundFloorPlace);
-		if (op) {
+	// Live operational ground-floor places not already covered by liveReconciliation (all active bays, up to 4)
+	if (livePlaces.length > 0) {
+		const opPlaces = livePlaces.filter(isRealGroundFloorPlace).slice(0, 4);
+		for (const op of opPlaces) {
+			if (
+				liveReconciliation?.businessName &&
+				tenantNamesMatch(liveReconciliation.businessName, op.name)
+			) {
+				continue;
+			}
 			events.push({
-				id: `live-place-${op.name}`,
-				date: '2026-11-01',
-				dateLabel: 'Live 2026',
-				year: 2026,
+				id: `live-place-${normTenantKey(op.name)}`,
+				date: `${currentYear}-11-01`,
+				dateLabel: `Live ${currentYear}`,
+				year: currentYear,
 				kind: 'live',
 				tone: 'positive',
 				title: `${op.name} operating at ground floor`,

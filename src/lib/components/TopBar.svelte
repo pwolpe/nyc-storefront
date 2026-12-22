@@ -389,7 +389,8 @@
 		lat: number,
 		streetHint = '',
 		preferredBbl = '',
-		searchedAddress = ''
+		searchedAddress = '',
+		tenantHint = ''
 	): Promise<boolean> {
 		const hitCluster = findClusterForCoord(lng, lat);
 		if (!hitCluster) return false;
@@ -419,8 +420,11 @@
 
 			if (bestSeg && bestScore < 0.0025) {
 				if (/^[1-5]\d{9}$/.test(preferredBbl)) {
+					const qs = new URLSearchParams();
 					const spaceSlug = searchedAddress ? frontageSlugFromAddress(searchedAddress) : '';
-					const suffix = spaceSlug ? `?space=${encodeURIComponent(spaceSlug)}` : '';
+					if (spaceSlug) qs.set('space', spaceSlug);
+					if (tenantHint) qs.set('tenant', tenantHint);
+					const suffix = qs.toString() ? `?${qs.toString()}` : '';
 					await goto(`/cluster/${cid}/block/${bestSeg.id}/building/${preferredBbl}${suffix}`);
 				} else {
 					await goto(`/cluster/${cid}/block/${bestSeg.id}`);
@@ -626,7 +630,7 @@
 			jumpingLabel = hit.name;
 			error = '';
 			try {
-				const ok = await jumpToCoord(hit.lng, hit.lat, hit.address, hit.bbl);
+				const ok = await jumpToCoord(hit.lng, hit.lat, hit.address, hit.bbl, '', hit.name);
 				if (!ok) error = 'Location is outside mapped NYC commercial blocks';
 			} catch {
 				error = 'Could not open that storefront';
