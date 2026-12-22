@@ -20,9 +20,11 @@
 
 	const foodTitle = $derived.by(() => {
 		const who = label ? `${label} — ` : '';
-		const gText = grade === 'Pending' ? 'Grade Pending' : `Grade ${grade}`;
-		const dt = date ? ` (graded ${date.slice(0, 7)})` : '';
-		return `${who}NYC DOHMH Sanitary Inspection ${gText}${dt}`;
+		const dt = date ? ` (${date.slice(0, 7)})` : '';
+		if (grade === 'Pending') {
+			return `${who}NYC DOHMH Health Inspection: Grade Pending${dt} — awaiting re-inspection or hearing before a final A, B, or C grade is posted`;
+		}
+		return `${who}NYC DOHMH Sanitary Inspection Grade ${grade}${dt}`;
 	});
 
 	const energyTitle = $derived.by(() => {
@@ -34,31 +36,75 @@
 
 {#if kind === 'food'}
 	<span
-		class="nyc-food-sign g-{grade.toLowerCase()}"
-		title={foodTitle}
+		class="nyc-placard-wrap"
 		aria-label={foodTitle}
 	>
-		{#if grade === 'Pending'}
-			<span class="fs-pending">GP</span>
-		{:else}
-			<span class="fs-letter">{grade}</span>
-		{/if}
+		<span class="nyc-food-sign g-{grade.toLowerCase()}">
+			{#if grade === 'Pending'}
+				<span class="fs-pending">Grade Pending</span>
+			{:else}
+				<span class="fs-letter">{grade}</span>
+			{/if}
+		</span>
+		<span class="nyc-tooltip" role="tooltip">{foodTitle}</span>
 	</span>
 {:else}
 	<span
-		class="nyc-energy-sign g-{grade.toLowerCase()}"
-		title={energyTitle}
+		class="nyc-placard-wrap"
 		aria-label={energyTitle}
 	>
-		<span class="es-head">ENERGY</span>
-		<span class="es-letter">{grade}</span>
-		{#if score !== null && Number.isFinite(score)}
-			<span class="es-score">{score}</span>
-		{/if}
+		<span class="nyc-energy-sign g-{grade.toLowerCase()}">
+			<span class="es-head">ENERGY</span>
+			<span class="es-letter">{grade}</span>
+			{#if score !== null && Number.isFinite(score)}
+				<span class="es-score">{score}</span>
+			{/if}
+		</span>
+		<span class="nyc-tooltip" role="tooltip">{energyTitle}</span>
 	</span>
 {/if}
 
 <style>
+	.nyc-placard-wrap {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		vertical-align: middle;
+		cursor: default;
+		outline: none;
+	}
+
+	.nyc-tooltip {
+		position: absolute;
+		left: 50%;
+		top: calc(100% + 7px);
+		transform: translateX(-50%) translateY(-2px);
+		z-index: 40;
+		width: max-content;
+		max-width: 260px;
+		padding: 6px 9px;
+		border-radius: 6px;
+		background: #171717;
+		color: #ffffff;
+		font-family: var(--font-sans);
+		font-size: 11px;
+		font-weight: 500;
+		line-height: 1.4;
+		letter-spacing: 0;
+		text-align: left;
+		white-space: normal;
+		box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+		opacity: 0;
+		visibility: hidden;
+		pointer-events: none;
+		transition: opacity 110ms ease, transform 110ms ease, visibility 110ms ease;
+	}
+
+	.nyc-placard-wrap:hover .nyc-tooltip {
+		opacity: 1;
+		visibility: visible;
+		transform: translateX(-50%) translateY(0);
+	}
 	/* Iconic NYC DOHMH restaurant window placard — kept tiny (19x20px) so it informs without shouting */
 	.nyc-food-sign {
 		display: inline-flex;
@@ -95,6 +141,11 @@
 	}
 
 	.nyc-food-sign.g-pending {
+		width: auto;
+		height: 22px;
+		padding: 0 7px;
+		border-radius: 5px;
+		border-width: 1px;
 		background: #f3f4f6;
 		border-color: #9ca3af;
 		color: #374151;
@@ -107,9 +158,10 @@
 
 	.fs-pending {
 		font-family: var(--font-mono);
-		font-size: 8.5px;
+		font-size: 10px;
 		font-weight: 700;
-		letter-spacing: -0.02em;
+		letter-spacing: 0.01em;
+		white-space: nowrap;
 	}
 
 	/* Iconic NYC DOB Local Law 33 Building Energy Efficiency plaque — compact 22px inline stamp */

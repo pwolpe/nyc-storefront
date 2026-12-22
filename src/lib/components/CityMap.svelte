@@ -1,7 +1,23 @@
 <script lang="ts" module>
 	import type { PulsePointProps } from '$lib/server/pulseIndex';
+	import type { DiningMapPointProps, SafetyHotspotPointProps } from '$lib/types';
 
 	const EMPTY_PULSE_POINTS: GeoJSON.FeatureCollection<GeoJSON.Point, PulsePointProps> = {
+		type: 'FeatureCollection',
+		features: []
+	};
+
+	const EMPTY_DINING_POINTS: GeoJSON.FeatureCollection<GeoJSON.Point, DiningMapPointProps> = {
+		type: 'FeatureCollection',
+		features: []
+	};
+
+	const EMPTY_SAFETY_POINTS: GeoJSON.FeatureCollection<GeoJSON.Point, SafetyHotspotPointProps> = {
+		type: 'FeatureCollection',
+		features: []
+	};
+
+	const EMPTY_GEO: GeoJSON.FeatureCollection = {
 		type: 'FeatureCollection',
 		features: []
 	};
@@ -12,7 +28,14 @@
 	import { goto } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import 'maplibre-gl/dist/maplibre-gl.css';
-	import type { ClusterProps, ClustersFile, ComptrollerSummary } from '$lib/types';
+	import type {
+		ClusterProps,
+		ClustersFile,
+		ComptrollerSummary,
+		DiningClusterSummary,
+		SafetyApiResponse
+	} from '$lib/types';
+	import { parseMapLens, withLens, type MapLens } from '$lib/lens';
 	import { pct, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import {
 		computeCurrentCityState,
@@ -37,9 +60,16 @@
 	interface Props {
 		clustersData: ClustersFile;
 		comptroller?: ComptrollerSummary | null;
+		lens?: MapLens;
+		onLensChange?: ((next: MapLens) => void) | null;
 	}
 
-	let { clustersData, comptroller = null }: Props = $props();
+	let {
+		clustersData,
+		comptroller = null,
+		lens: propLens = 'storefronts',
+		onLensChange = null
+	}: Props = $props();
 	const livePulse = $derived(liveSignals.livePulse);
 	const cityState = $derived(computeCurrentCityState(clustersData, livePulse));
 	const dofYear = $derived(cityState.dofYear);
@@ -50,9 +80,29 @@
 	let mapLoaded = $state(false);
 	let hovered = $state<ClusterProps | null>(null);
 	let hoveredPin = $state<PulsePointProps | null>(null);
+	let hoveredDiningPin = $state<DiningMapPointProps | null>(null);
+	let hoveredSafetyPin = $state<SafetyHotspotPointProps | null>(null);
 	type TrendFilter = 'all' | 'improving' | 'worsening' | 'stuck';
 
+	let activeLens = $state<MapLens>('storefronts');
+	let safetyScope = $state<'severe' | 'all'>('severe');
+	let diningByCluster = $state<Record<string, DiningClusterSummary>>({});
+	let diningTotals = $state<{
+		michelin: number;
+		beard: number;
+		totalHonors: number;
+		justOpened: number;
+		liquorPending: number;
+		withHistory: number;
+	} | null>(null);
+	let safetyData = $state<SafetyApiResponse | null>(null);
+	let safetyLoading = $state<boolean>(false);
+
 	const hoveredPulse = $derived(hovered && livePulse ? livePulse.byCluster[hovered.id] ?? null : null);
+	const hoveredDiningCluster = $derived(hovered ? diningByCluster[hovered.id] ?? null : null);
+	const hoveredSafetyCluster = $derived(
+		hovered && safetyData ? safetyData.byCluster[hovered.id] ?? null : null
+	);
 	const hoveredState = $derived(hovered ? cityState.byCluster[hovered.id] ?? null : null);
 	const hoveredCurrent = $derived(
 		hoveredState
@@ -65,20 +115,34 @@
 			: null
 	);
 
-	function buildEnrichedClustersGeo(state: CurrentCityState) {
+	function buildEnrichedClustersGeo(
+		state: CurrentCityState,
+		diningMap: Record<string, DiningClusterSummary> = diningByCluster,
+		safetyMap: Record<string, { pedInjured: number; cycInjured: number; killed: number }> = safetyData?.byCluster ?? {}
+	) {
 		return {
 			...clustersData.clusters,
 			features: clustersData.clusters.features.map((f) => {
-				const st = state.byCluster[f.properties.id];
-				if (!st) return f;
+				const cid = f.properties.id;
+				const st = state.byCluster[cid];
+				const din = diningMap[cid];
+				const saf = safetyMap[cid];
+				const diningScore = din ? din.michelinStars * 5 + din.honors * 3 + din.liquorPending * 2 + din.justOpened : 0;
+				const safetyScore = saf ? saf.pedInjured + saf.cycInjured + saf.killed * 8 : 0;
 				return {
 					...f,
 					properties: {
 						...f.properties,
-						vacant_storefronts: st.currentVacant,
-						vacancy_rate: st.currentRate,
-						yoy_change: st.effectiveYoy,
-						pulse_count: st.totalActivity
+						...(st
+							? {
+									vacant_storefronts: st.currentVacant,
+									vacancy_rate: st.currentRate,
+									yoy_change: st.effectiveYoy,
+									pulse_count: st.totalActivity
+								}
+							: {}),
+						dining_score: diningScore,
+						safety_score: safetyScore
 					}
 				};
 			})
@@ -87,6 +151,9 @@
 
 	let colorMode = $state<'trend' | 'vacancy'>('trend');
 	let showLivePins = $state<boolean>(false);
+	let diningLoading = $state<boolean>(false);
+	let diningPoints = $state<GeoJSON.FeatureCollection<GeoJSON.Point, DiningMapPointProps> | null>(null);
+	let diningTotalCount = $state<number>(0);
 	let trendFilter = $state<TrendFilter>('all');
 	let activeBorough = $state<string>('NYC');
 	let walkingLocate = $state(false);
@@ -372,6 +439,10 @@
 
 	function applyTrendLens(filter: TrendFilter) {
 		if (!map || !map.getLayer('clusters-fill')) return;
+		if (activeLens !== 'storefronts') {
+			applyActiveLensPaint(activeLens);
+			return;
+		}
 		if (colorMode !== 'trend' || filter === 'all') {
 			map.setPaintProperty(
 				'clusters-fill',
@@ -515,25 +586,205 @@
 		showLivePins = !showLivePins;
 		if (!showLivePins) hoveredPin = null;
 		if (map && map.getLayer('pulse-points')) {
-			map.setLayoutProperty('pulse-points', 'visibility', showLivePins ? 'visible' : 'none');
+			map.setLayoutProperty(
+				'pulse-points',
+				'visibility',
+				activeLens === 'storefronts' && showLivePins ? 'visible' : 'none'
+			);
 		}
 	}
+
+	async function ensureDiningData() {
+		if (diningPoints || diningLoading) return;
+		diningLoading = true;
+		try {
+			const res = await fetch('/api/dining-radar?mode=map');
+			if (res.ok) {
+				const payload = (await res.json()) as {
+					honors?: { michelinCount: number; jamesBeardCount: number; total: number };
+					radar?: { totals: { justOpened: number; liquorPending: number; withHistory: number } };
+					byCluster?: Record<string, DiningClusterSummary>;
+					mapPoints?: GeoJSON.FeatureCollection<GeoJSON.Point, DiningMapPointProps>;
+				};
+				if (payload.mapPoints) {
+					diningPoints = payload.mapPoints;
+					diningTotalCount = payload.mapPoints.features.length;
+				}
+				if (payload.byCluster) diningByCluster = payload.byCluster;
+				if (payload.honors && payload.radar) {
+					diningTotals = {
+						michelin: payload.honors.michelinCount,
+						beard: payload.honors.jamesBeardCount,
+						totalHonors: payload.honors.total,
+						justOpened: payload.radar.totals.justOpened,
+						liquorPending: payload.radar.totals.liquorPending,
+						withHistory: payload.radar.totals.withHistory
+					};
+				}
+			}
+		} catch {
+			// non-fatal
+		} finally {
+			diningLoading = false;
+		}
+	}
+
+	async function ensureSafetyData() {
+		if (safetyData || safetyLoading) return;
+		safetyLoading = true;
+		try {
+			const res = await fetch('/api/safety');
+			if (res.ok) {
+				safetyData = (await res.json()) as SafetyApiResponse;
+			}
+		} catch {
+			// non-fatal
+		} finally {
+			safetyLoading = false;
+		}
+	}
+
+	function applyActiveLensPaint(lens: MapLens) {
+		if (!map || !map.getLayer('clusters-fill')) return;
+		const setVis = (id: string, visible: boolean) => {
+			if (map?.getLayer(id)) {
+				map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+			}
+		};
+
+		if (lens === 'storefronts') {
+			setVis('dining-points', false);
+			setVis('vz-corridors', false);
+			setVis('safety-hotspots', false);
+			setVis('pulse-points', showLivePins);
+			setVis('clusters-chronic-hatch', colorMode === 'trend');
+			map.setPaintProperty(
+				'clusters-fill',
+				'fill-color',
+				colorMode === 'trend' ? TREND_COLOR_EXPR : VACANCY_COLOR_EXPR
+			);
+			map.setPaintProperty(
+				'clusters-fill',
+				'fill-opacity',
+				colorMode === 'trend' ? TREND_OPACITY_EXPR : VACANCY_OPACITY_EXPR
+			);
+			map.setPaintProperty('clusters-outline', 'line-color', 'rgba(17, 17, 17, 0.24)');
+			map.setPaintProperty('clusters-outline', 'line-width', 0.85);
+			if (map.getLayer('clusters-hover-outline')) {
+				map.setPaintProperty('clusters-hover-outline', 'line-color', hoverBorderColorExpr(colorMode));
+			}
+			return;
+		}
+
+		setVis('pulse-points', false);
+		setVis('clusters-chronic-hatch', false);
+
+		if (lens === 'dining') {
+			setVis('vz-corridors', false);
+			setVis('safety-hotspots', false);
+			setVis('dining-points', true);
+			map.setPaintProperty('clusters-fill', 'fill-color', [
+				'step',
+				['coalesce', ['get', 'dining_score'], 0],
+				'#94a3b8',
+				12,
+				'#f59e0b',
+				35,
+				'#d97706',
+				70,
+				'#b45309'
+			]);
+			map.setPaintProperty('clusters-fill', 'fill-opacity', [
+				'step',
+				['coalesce', ['get', 'dining_score'], 0],
+				0.04,
+				12,
+				0.10,
+				35,
+				0.16,
+				70,
+				0.22
+			]);
+			map.setPaintProperty('clusters-outline', 'line-color', 'rgba(17, 17, 17, 0.14)');
+			map.setPaintProperty('clusters-outline', 'line-width', 0.7);
+			if (map.getLayer('clusters-hover-outline')) {
+				map.setPaintProperty('clusters-hover-outline', 'line-color', '#a16207');
+			}
+			return;
+		}
+
+		// lens === 'safety': Keep background polygons whisper-quiet neutral stone so Vision Zero
+		// corridors and Fatal/Severe NYPD crash corners read with crisp signal-over-noise!
+		setVis('dining-points', false);
+		setVis('vz-corridors', true);
+		setVis('safety-hotspots', true);
+		map.setPaintProperty('clusters-fill', 'fill-color', '#64748b');
+		map.setPaintProperty('clusters-fill', 'fill-opacity', 0.04);
+		map.setPaintProperty('clusters-outline', 'line-color', 'rgba(15, 23, 42, 0.14)');
+		map.setPaintProperty('clusters-outline', 'line-width', 0.7);
+		if (map.getLayer('clusters-hover-outline')) {
+			map.setPaintProperty('clusters-hover-outline', 'line-color', '#be123c');
+		}
+		applySafetyScopeFilter(safetyScope);
+	}
+
+	function applySafetyScopeFilter(scope: 'severe' | 'all') {
+		if (!map || !map.getLayer('safety-hotspots')) return;
+		if (scope === 'severe') {
+			map.setFilter('safety-hotspots', ['in', ['get', 'severity'], ['literal', ['fatal', 'severe']]]);
+		} else {
+			map.setFilter('safety-hotspots', null);
+		}
+	}
+
+	function setSafetyScope(next: 'severe' | 'all') {
+		safetyScope = next;
+		applySafetyScopeFilter(next);
+	}
+
+	async function setLens(next: MapLens, syncUrl = true) {
+		activeLens = next;
+		hoveredPin = null;
+		hoveredDiningPin = null;
+		hoveredSafetyPin = null;
+		if (onLensChange && syncUrl) {
+			onLensChange(next);
+		} else if (syncUrl && typeof window !== 'undefined') {
+			const u = new URL(window.location.href);
+			if (next === 'storefronts') u.searchParams.delete('lens');
+			else u.searchParams.set('lens', next);
+			window.history.replaceState({}, '', u.toString());
+		}
+		if (next === 'dining') await ensureDiningData();
+		if (next === 'safety') await ensureSafetyData();
+		applyActiveLensPaint(next);
+	}
+
+	// Sync external TopBar lens prop cleanly into the MapLibre layers
+	$effect(() => {
+		const target = propLens;
+		if (target !== activeLens) {
+			void setLens(target, false);
+		}
+	});
 
 	function setSpotlight(activeId: string | null) {
 		if (!map || !map.getLayer('clusters-fill')) return;
 		if (activeId) {
-			map.setPaintProperty(
-				'clusters-fill',
-				'fill-opacity',
-				spotlightOpacityExpr(activeId, colorMode)
-			);
-			if (map.getLayer('clusters-chronic-hatch') && colorMode === 'trend') {
-				map.setPaintProperty('clusters-chronic-hatch', 'fill-opacity', [
-					'case',
-					['==', ['get', 'id'], activeId],
-					1.0,
-					0.35
-				]);
+			if (activeLens === 'storefronts') {
+				map.setPaintProperty(
+					'clusters-fill',
+					'fill-opacity',
+					spotlightOpacityExpr(activeId, colorMode)
+				);
+				if (map.getLayer('clusters-chronic-hatch') && colorMode === 'trend') {
+					map.setPaintProperty('clusters-chronic-hatch', 'fill-opacity', [
+						'case',
+						['==', ['get', 'id'], activeId],
+						1.0,
+						0.35
+					]);
+				}
 			}
 			map.setPaintProperty('clusters-outline', 'line-color', 'rgba(17, 17, 17, 0.14)');
 			map.setPaintProperty('clusters-outline', 'line-width', 0.75);
@@ -546,23 +797,45 @@
 			if (map.getLayer('clusters-hover-outline')) {
 				map.setFilter('clusters-hover-outline', ['==', ['get', 'id'], '__none__']);
 			}
-			applyTrendLens(trendFilter);
+			if (activeLens === 'storefronts') {
+				applyTrendLens(trendFilter);
+			} else {
+				applyActiveLensPaint(activeLens);
+			}
 		}
 	}
 
-	// Reactively push live cityState + pulse pins into MapLibre whenever liveSignals refreshes
+	// Reactively push live cityState + pulse pins + opt-in dining & safety layers into MapLibre
 	$effect(() => {
 		if (!mapLoaded || !map) return;
 		const st = cityState;
 		const pulse = livePulse;
+		const dining = diningPoints;
+		const dinMap = diningByCluster;
+		const saf = safetyData;
 		const clusterSrc = map.getSource('clusters') as maplibregl.GeoJSONSource | undefined;
-		if (clusterSrc) clusterSrc.setData(buildEnrichedClustersGeo(st));
+		if (clusterSrc) clusterSrc.setData(buildEnrichedClustersGeo(st, dinMap, saf?.byCluster ?? {}));
 		const ptsSrc = map.getSource('pulse-points') as maplibregl.GeoJSONSource | undefined;
 		if (ptsSrc) ptsSrc.setData(pulse?.points ?? EMPTY_PULSE_POINTS);
+		const diningSrc = map.getSource('dining-points') as maplibregl.GeoJSONSource | undefined;
+		if (diningSrc) diningSrc.setData(dining ?? EMPTY_DINING_POINTS);
+		const vzSrc = map.getSource('vz-corridors') as maplibregl.GeoJSONSource | undefined;
+		if (vzSrc) vzSrc.setData(saf?.vzCorridors ?? EMPTY_GEO);
+		const safPtsSrc = map.getSource('safety-hotspots') as maplibregl.GeoJSONSource | undefined;
+		if (safPtsSrc) safPtsSrc.setData(saf?.hotspotPoints ?? EMPTY_SAFETY_POINTS);
 	});
 
 	onMount(() => {
 		void liveSignals.ensurePulse();
+		const initialLens =
+			typeof window !== 'undefined'
+				? parseMapLens(new URLSearchParams(window.location.search).get('lens'))
+				: 'storefronts';
+		if (initialLens !== 'storefronts') {
+			activeLens = initialLens;
+			if (initialLens === 'dining') void ensureDiningData();
+			if (initialLens === 'safety') void ensureSafetyData();
+		}
 
 		map = new maplibregl.Map({
 			container: mapContainer,
@@ -597,6 +870,21 @@
 			map.addSource('pulse-points', {
 				type: 'geojson',
 				data: livePulse?.points ?? EMPTY_PULSE_POINTS
+			});
+
+			map.addSource('dining-points', {
+				type: 'geojson',
+				data: diningPoints ?? EMPTY_DINING_POINTS
+			});
+
+			map.addSource('vz-corridors', {
+				type: 'geojson',
+				data: safetyData?.vzCorridors ?? EMPTY_GEO
+			});
+
+			map.addSource('safety-hotspots', {
+				type: 'geojson',
+				data: safetyData?.hotspotPoints ?? EMPTY_SAFETY_POINTS
 			});
 			mapLoaded = true;
 
@@ -749,6 +1037,196 @@
 				}
 			});
 
+			// Opt-in NYC Dining lens pins
+			map.addLayer({
+				id: 'dining-points',
+				type: 'circle',
+				source: 'dining-points',
+				layout: {
+					visibility: activeLens === 'dining' ? 'visible' : 'none'
+				},
+				paint: {
+					'circle-radius': [
+						'interpolate',
+						['linear'],
+						['zoom'],
+						10,
+						['match', ['get', 'kind'], 'michelin_star', 5.2, 'bib_or_beard', 4.4, 'liquor_pending', 3.4, 2.8],
+						13,
+						['match', ['get', 'kind'], 'michelin_star', 7.2, 'bib_or_beard', 6.0, 'liquor_pending', 4.8, 4.0],
+						16,
+						['match', ['get', 'kind'], 'michelin_star', 9.2, 'bib_or_beard', 7.8, 'liquor_pending', 6.4, 5.4]
+					],
+					'circle-color': [
+						'match',
+						['get', 'kind'],
+						'michelin_star',
+						'#ca8a04',
+						'bib_or_beard',
+						'#be123c',
+						'liquor_pending',
+						'#d97706',
+						'#059669'
+					],
+					'circle-stroke-color': '#ffffff',
+					'circle-stroke-width': [
+						'match',
+						['get', 'kind'],
+						'michelin_star',
+						2.0,
+						'bib_or_beard',
+						1.6,
+						1.2
+					],
+					'circle-opacity': 0.95
+				}
+			});
+
+			map.on('mouseenter', 'dining-points', (e) => {
+				if (!map || !e.features?.length) return;
+				map.getCanvas().style.cursor = 'pointer';
+				const raw = e.features[0].properties as Record<string, unknown> | undefined;
+				if (raw?.bbl) {
+					const prev = raw.previousTenant && raw.previousTenant !== 'null' ? String(raw.previousTenant) : null;
+					const dt = raw.date && raw.date !== 'null' ? String(raw.date) : null;
+					hoveredDiningPin = {
+						kind: String(raw.kind || 'just_opened') as DiningMapPointProps['kind'],
+						name: String(raw.name || ''),
+						bbl: String(raw.bbl || ''),
+						cid: String(raw.cid || ''),
+						sid: String(raw.sid || ''),
+						address: String(raw.address || ''),
+						borough: String(raw.borough || ''),
+						clusterName: String(raw.clusterName || ''),
+						badge: String(raw.badge || ''),
+						cuisine: String(raw.cuisine || ''),
+						previousTenant: prev,
+						date: dt
+					};
+					if (hoveredDiningPin.cid) warmClusterShard(hoveredDiningPin.cid);
+					warmBuilding(hoveredDiningPin.bbl);
+				}
+			});
+
+			map.on('mouseleave', 'dining-points', () => {
+				if (!map) return;
+				hoveredDiningPin = null;
+				if (!hovered && !hoveredPin) map.getCanvas().style.cursor = '';
+			});
+
+			map.on('click', 'dining-points', (e) => {
+				const raw = e.features?.[0]?.properties as Record<string, unknown> | undefined;
+				const cid = String(raw?.cid || '');
+				const sid = String(raw?.sid || '');
+				const bbl = String(raw?.bbl || '');
+				const name = String(raw?.name || '');
+				if (cid && sid && bbl) {
+					goto(`/cluster/${cid}/block/${sid}/building/${bbl}?tenant=${encodeURIComponent(name)}`);
+				}
+			});
+
+			// Opt-in Street Safety lens: Vision Zero 2029 Priority Corridors + NYPD Crash Hotspots
+			map.addLayer(
+				{
+					id: 'vz-corridors',
+					type: 'line',
+					source: 'vz-corridors',
+					layout: {
+						visibility: activeLens === 'safety' ? 'visible' : 'none',
+						'line-cap': 'round',
+						'line-join': 'round'
+					},
+					paint: {
+						'line-color': '#d97706',
+						'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.5, 13, 2.5, 16, 4.2],
+						'line-opacity': 0.58
+					}
+				},
+				underLabelsId
+			);
+
+			map.addLayer({
+				id: 'safety-hotspots',
+				type: 'circle',
+				source: 'safety-hotspots',
+				filter: ['in', ['get', 'severity'], ['literal', ['fatal', 'severe']]],
+				layout: {
+					visibility: activeLens === 'safety' ? 'visible' : 'none'
+				},
+				paint: {
+					'circle-radius': [
+						'interpolate',
+						['linear'],
+						['zoom'],
+						10,
+						['match', ['get', 'severity'], 'fatal', 4.8, 'severe', 3.6, 2.5],
+						13,
+						['match', ['get', 'severity'], 'fatal', 7.0, 'severe', 5.4, 3.8],
+						16,
+						['match', ['get', 'severity'], 'fatal', 9.0, 'severe', 7.2, 5.2]
+					],
+					'circle-color': [
+						'match',
+						['get', 'severity'],
+						'fatal',
+						'#111111',
+						'severe',
+						'#dc2626',
+						'#f43f5e'
+					],
+					'circle-stroke-color': [
+						'match',
+						['get', 'severity'],
+						'fatal',
+						'#ef4444',
+						'#ffffff'
+					],
+					'circle-stroke-width': ['match', ['get', 'severity'], 'fatal', 2.0, 1.4],
+					'circle-opacity': 0.9
+				}
+			});
+
+			map.on('mouseenter', 'safety-hotspots', (e) => {
+				if (!map || !e.features?.length) return;
+				map.getCanvas().style.cursor = 'pointer';
+				const raw = e.features[0].properties as Record<string, unknown> | undefined;
+				if (raw?.sid) {
+					hoveredSafetyPin = {
+						cid: String(raw.cid || ''),
+						sid: String(raw.sid || ''),
+						borough: String(raw.borough || ''),
+						clusterName: String(raw.clusterName || ''),
+						label: String(raw.label || 'Crash hotspot'),
+						pedInjured: Number(raw.pedInjured || 0),
+						cycInjured: Number(raw.cycInjured || 0),
+						killed: Number(raw.killed || 0),
+						crashes: Number(raw.crashes || 0),
+						latestDate: String(raw.latestDate || ''),
+						severity: String(raw.severity || 'high') as SafetyHotspotPointProps['severity']
+					};
+					if (hoveredSafetyPin.cid) warmClusterShard(hoveredSafetyPin.cid);
+				}
+			});
+
+			map.on('mouseleave', 'safety-hotspots', () => {
+				if (!map) return;
+				hoveredSafetyPin = null;
+				if (!hovered && !hoveredPin && !hoveredDiningPin) map.getCanvas().style.cursor = '';
+			});
+
+			map.on('click', 'safety-hotspots', (e) => {
+				const raw = e.features?.[0]?.properties as Record<string, unknown> | undefined;
+				const cid = String(raw?.cid || '');
+				const sid = String(raw?.sid || '');
+				if (cid && sid) {
+					goto(`/cluster/${cid}/block/${sid}?lens=safety`);
+				}
+			});
+
+			if (activeLens !== 'storefronts') {
+				applyActiveLensPaint(activeLens);
+			}
+
 			let hoveredId: string | null = null;
 			map.on('mousemove', 'clusters-fill', (e) => {
 				if (!map || !e.features?.length) return;
@@ -787,12 +1265,20 @@
 			});
 
 			map.on('click', 'clusters-fill', (e) => {
-				if (showLivePins && map) {
+				if (activeLens === 'dining' && map) {
+					const diningHits = map.queryRenderedFeatures(e.point, { layers: ['dining-points'] });
+					if (diningHits.length > 0) return;
+				}
+				if (activeLens === 'safety' && map) {
+					const safetyHits = map.queryRenderedFeatures(e.point, { layers: ['safety-hotspots'] });
+					if (safetyHits.length > 0) return;
+				}
+				if (activeLens === 'storefronts' && showLivePins && map) {
 					const pinHits = map.queryRenderedFeatures(e.point, { layers: ['pulse-points'] });
 					if (pinHits.length > 0) return;
 				}
 				const id = String(e.features?.[0]?.properties?.id || '');
-				if (id) goto(`/cluster/${id}`);
+				if (id) goto(withLens(`/cluster/${id}`, activeLens));
 			});
 		});
 	});
@@ -808,7 +1294,53 @@
 <div class="map-wrap">
 	<div bind:this={mapContainer} class="map-canvas"></div>
 
-	{#if hoveredPin}
+	{#if hoveredSafetyPin}
+		<div class="readout surface-float pin-readout safety-readout kind-{hoveredSafetyPin.severity}">
+			<div class="ro-top">
+				<div class="ro-title">
+					<span class="ro-borough pin-kicker safety-kicker">
+						{hoveredSafetyPin.killed > 0
+							? `FATAL CRASH CORNER · ${hoveredSafetyPin.killed} KILLED`
+							: 'NYPD PEDESTRIAN / CYCLIST HOTSPOT'}
+					</span>
+					<strong>{hoveredSafetyPin.label}</strong>
+				</div>
+			</div>
+			<div class="ro-meta">
+				<span><b>{hoveredSafetyPin.pedInjured}</b> ped injured</span>
+				<span class="ro-sep">·</span>
+				<span><b>{hoveredSafetyPin.cycInjured}</b> cyclist injured</span>
+				<span class="ro-sep">·</span>
+				<span>{hoveredSafetyPin.borough}</span>
+			</div>
+			<div class="ro-pin-cta safety-cta">Click corner to inspect block safety →</div>
+		</div>
+	{:else if hoveredDiningPin}
+		<div class="readout surface-float pin-readout dining-readout kind-{hoveredDiningPin.kind}">
+			<div class="ro-top">
+				<div class="ro-title">
+					<span class="ro-borough pin-kicker dining-kind-{hoveredDiningPin.kind}">
+						{hoveredDiningPin.badge.toUpperCase()}
+						{#if hoveredDiningPin.date}
+							· {hoveredDiningPin.date}
+						{/if}
+					</span>
+					<strong>{hoveredDiningPin.name}</strong>
+				</div>
+			</div>
+			<div class="ro-meta">
+				<span>{hoveredDiningPin.cuisine}</span>
+				<span class="ro-sep">·</span>
+				<span>{hoveredDiningPin.address || hoveredDiningPin.borough}</span>
+			</div>
+			{#if hoveredDiningPin.previousTenant}
+				<div class="ro-prev-tenant">
+					Previously here: <b>{hoveredDiningPin.previousTenant}</b>
+				</div>
+			{/if}
+			<div class="ro-pin-cta dining-cta">Click pin for building &amp; room history →</div>
+		</div>
+	{:else if hoveredPin}
 		<div class="readout surface-float pin-readout">
 			<div class="ro-top">
 				<div class="ro-title">
@@ -836,6 +1368,76 @@
 				{/if}
 			</div>
 			<div class="ro-pin-cta">Click pin to open building dossier →</div>
+		</div>
+	{:else if hovered && activeLens === 'dining'}
+		<div class="readout surface-float">
+			<div class="ro-top">
+				<div class="ro-title">
+					<span class="ro-borough">{hovered.borough} · DINING LENS</span>
+					<strong>{hovered.name}</strong>
+				</div>
+				{#if hoveredDiningCluster}
+					<div class="ro-rate-col">
+						<div class="ro-rate lens-dining-num">{hoveredDiningCluster.total}</div>
+						<span class="ro-delta">dining signals</span>
+					</div>
+				{/if}
+			</div>
+			<div class="ro-meta">
+				{#if hoveredDiningCluster && hoveredDiningCluster.total > 0}
+					{#if hoveredDiningCluster.honors > 0}
+						<span><b>{hoveredDiningCluster.honors}</b> Michelin/Beard</span>
+						<span class="ro-sep">·</span>
+					{/if}
+					<span><b>{hoveredDiningCluster.justOpened}</b> just opened</span>
+					<span class="ro-sep">·</span>
+					<span><b>{hoveredDiningCluster.liquorPending}</b> liquor pending</span>
+				{:else}
+					<span>Click to explore dining &amp; room history in this area</span>
+				{/if}
+			</div>
+			{#if hoveredDiningCluster?.topNames?.length}
+				<div class="ro-prev-tenant">
+					Notable: <b>{hoveredDiningCluster.topNames.join(', ')}</b>
+				</div>
+			{/if}
+			<div class="ro-pin-cta dining-cta">Click neighborhood to view Dining lens →</div>
+		</div>
+	{:else if hovered && activeLens === 'safety'}
+		<div class="readout surface-float">
+			<div class="ro-top">
+				<div class="ro-title">
+					<span class="ro-borough">{hovered.borough} · STREET SAFETY (24 MO)</span>
+					<strong>{hovered.name}</strong>
+				</div>
+				{#if hoveredSafetyCluster}
+					<div class="ro-rate-col">
+						<div class="ro-rate lens-safety-num">
+							{hoveredSafetyCluster.pedInjured + hoveredSafetyCluster.cycInjured}
+						</div>
+						<span class="ro-delta">
+							{hoveredSafetyCluster.killed > 0 ? `${hoveredSafetyCluster.killed} killed` : 'ped/cyc injured'}
+						</span>
+					</div>
+				{/if}
+			</div>
+			{#if hoveredSafetyCluster}
+				<div class="ro-meta">
+					<span><b>{hoveredSafetyCluster.pedInjured}</b> ped</span>
+					<span class="ro-sep">·</span>
+					<span><b>{hoveredSafetyCluster.cycInjured}</b> cyclist injured</span>
+					{#if hoveredSafetyCluster.vzCorridorPct > 0}
+						<span class="ro-sep">·</span>
+						<span>{hoveredSafetyCluster.vzCorridorPct}% Vision Zero</span>
+					{/if}
+				</div>
+				{#if hoveredSafetyCluster.topCorner}
+					<div class="ro-prev-tenant">
+						Worst corner: <b>{hoveredSafetyCluster.topCorner}</b> ({hoveredSafetyCluster.topCornerCrashes} crashes)
+					</div>
+				{/if}
+			{/if}
+			<div class="ro-pin-cta safety-cta">Click neighborhood for street-by-street safety →</div>
 		</div>
 	{:else if hovered && hoveredCurrent}
 		<div class="readout surface-float">
@@ -933,6 +1535,74 @@
 					</div>
 				</div>
 			{/if}
+		</div>
+	{:else if activeLens === 'dining'}
+		<div class="readout idle surface-float">
+			<div class="pulse-top">
+				<div>
+					<span class="ro-borough">NYC DINING LENS · PERMITS, LIQUOR FILINGS &amp; HONORS</span>
+					<div class="pulse-headline">
+						<strong class="pulse-rate lens-dining-num">
+							{diningTotals ? numFmt(diningTotals.totalHonors) : '…'}
+						</strong>
+						<span class="pulse-sub-stat">
+							{diningTotals
+								? `${diningTotals.michelin} Michelin · ${diningTotals.beard} James Beard`
+								: 'Loading NYC dining data…'}
+						</span>
+					</div>
+				</div>
+			</div>
+			{#if diningTotals}
+				<div class="pulse-flow">
+					<span class="pf-counts">
+						<b class="pf-open">{numFmt(diningTotals.justOpened)}</b> just opened
+						<span class="ro-sep">·</span>
+						<b style="color:#b45309">{numFmt(diningTotals.liquorPending)}</b> liquor pending
+					</span>
+					<a href="/pulse?view=dining" class="pulse-link">Dining Radar →</a>
+				</div>
+			{/if}
+			<div class="pulse-foot">
+				<span class="pulse-hint">Click any gold/emerald pin or neighborhood to inspect room history</span>
+			</div>
+		</div>
+	{:else if activeLens === 'safety'}
+		<div class="readout idle surface-float">
+			<div class="pulse-top">
+				<div>
+					<span class="ro-borough">
+						NYC STREET SAFETY · NYPD COLLISIONS (24 MO) &amp; VISION ZERO
+					</span>
+					<div class="pulse-headline">
+						<strong class="pulse-rate lens-safety-num">
+							{safetyData
+								? numFmt(safetyData.totals.corridorPedInjured + safetyData.totals.corridorCycInjured)
+								: '…'}
+						</strong>
+						<span class="pulse-sub-stat">
+							{safetyData
+								? `ped & cyclist injuries · ${safetyData.totals.corridorKilled} killed`
+								: 'Loading NYPD crash & Vision Zero data…'}
+						</span>
+					</div>
+				</div>
+			</div>
+			{#if safetyData}
+				<div class="pulse-flow">
+					<span class="pf-counts">
+						<b>{numFmt(safetyData.totals.corridorPedInjured)}</b> ped
+						<span class="ro-sep">·</span>
+						<b>{numFmt(safetyData.totals.corridorCycInjured)}</b> cyclists
+						<span class="ro-sep">·</span>
+						<b>{safetyData.totals.hotspotCount}</b> hotspot corners
+					</span>
+					<a href="/trends#safety-corridors" class="pulse-link">Corridors →</a>
+				</div>
+			{/if}
+			<div class="pulse-foot">
+				<span class="pulse-hint">Orange lines = Vision Zero 2029 · Black-ringed dots = fatal corners</span>
+			</div>
 		</div>
 	{:else}
 		<div class="readout idle surface-float">
@@ -1091,42 +1761,76 @@
 		{/if}
 	</div>
 
-	<!-- Bottom-left lens + 2026 live pins overlay + legend -->
+	<!-- Bottom-left contextual sub-controls & legend (main 3-lens switcher lives consistently in TopBar) -->
 	<div class="map-controls-bar">
-		<div class="mode-toggle surface-float" role="group" aria-label="Map coloring">
-			<button
-				type="button"
-				class:active={colorMode === 'trend'}
-				onclick={() => setColorMode('trend')}
-			>
-				1-Yr Trend
-			</button>
-			<button
-				type="button"
-				class:active={colorMode === 'vacancy'}
-				onclick={() => setColorMode('vacancy')}
-			>
-				Vacancy
-			</button>
-		</div>
+		{#if activeLens === 'storefronts'}
+			<div class="mode-toggle surface-float" role="group" aria-label="Map coloring">
+				<button
+					type="button"
+					class:active={colorMode === 'trend'}
+					onclick={() => setColorMode('trend')}
+				>
+					1-Yr Trend
+				</button>
+				<button
+					type="button"
+					class:active={colorMode === 'vacancy'}
+					onclick={() => setColorMode('vacancy')}
+				>
+					Vacancy
+				</button>
+			</div>
 
-		<button
-			type="button"
-			class="pins-toggle surface-float"
-			class:active={showLivePins}
-			aria-pressed={showLivePins}
-			onclick={toggleLivePins}
-			title="Overlay post-DOF {dofYear} confirmed reopenings, active buildouts, and demolitions on the map"
-		>
-			<span class="pm-dot" aria-hidden="true"></span>
-			<span>{liveLabels.fullRange} Activity</span>
-			{#if livePulse}
-				<em class="pt-cnt">{numFmt(livePulse.totals.totalBuildings)}</em>
-			{/if}
-		</button>
+			<button
+				type="button"
+				class="pins-toggle surface-float"
+				class:active={showLivePins}
+				aria-pressed={showLivePins}
+				onclick={toggleLivePins}
+				title="Overlay post-DOF {dofYear} confirmed reopenings, active buildouts, and demolitions on the map"
+			>
+				<span class="pm-dot" aria-hidden="true"></span>
+				<span>{liveLabels.fullRange} Activity</span>
+				{#if livePulse}
+					<em class="pt-cnt">{numFmt(livePulse.totals.totalBuildings)}</em>
+				{/if}
+			</button>
+		{:else if activeLens === 'safety'}
+			<div class="mode-toggle surface-float" role="group" aria-label="Safety hotspot threshold">
+				<button
+					type="button"
+					class:active={safetyScope === 'severe'}
+					onclick={() => setSafetyScope('severe')}
+					title="Show fatal corners and severe 8+ injury intersections"
+				>
+					Fatal &amp; Severe
+				</button>
+				<button
+					type="button"
+					class:active={safetyScope === 'all'}
+					onclick={() => setSafetyScope('all')}
+					title="Show all 450 intersections with 4+ pedestrian/cyclist injuries"
+				>
+					All Hotspots
+				</button>
+			</div>
+		{/if}
 
 		<div class="legend surface-float" aria-label="Map color scale">
-			{#if colorMode === 'vacancy'}
+			{#if activeLens === 'dining'}
+				<span class="lg-label">DINING</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#ca8a04"></i>Michelin ★</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#be123c"></i>Bib / Beard</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#d97706"></i>Liquor Pending</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#059669"></i>Just Opened</span>
+				<a href="/pulse?view=dining" class="lg-radar-link">Radar →</a>
+			{:else if activeLens === 'safety'}
+				<span class="lg-label">SAFETY (24 MO)</span>
+				<span class="lg-step"><i class="lg-line" style="background:#d97706"></i>Vision Zero</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#111111;border:1.5px solid #ef4444"></i>Fatal corner</span>
+				<span class="lg-step"><i class="lg-dot" style="background:#dc2626"></i>{safetyScope === 'severe' ? '8+ injuries' : '4+ injuries'}</span>
+				<a href="/trends#safety-corridors" class="lg-radar-link">Corridors →</a>
+			{:else if colorMode === 'vacancy'}
 				<span class="lg-label">VACANCY</span>
 				<span class="lg-step"><i class="clear"></i>&lt;10%</span>
 				<span class="lg-step"><i style="background:rgba(235,107,73,0.45)"></i>10–15%</span>
@@ -1142,7 +1846,7 @@
 				<span class="lg-step"><i style="background:rgba(224,72,38,0.48)"></i>Worsening</span>
 				<span class="lg-step"><i style="background:rgba(155,28,36,0.78)"></i>+4+ pts</span>
 			{/if}
-			{#if showLivePins}
+			{#if activeLens === 'storefronts' && showLivePins}
 				<span class="lg-sep" aria-hidden="true">·</span>
 				<span class="lg-step"><i class="lg-dot" style="background:#0e7c4f"></i>Reopened</span>
 				<span class="lg-step"><i class="lg-dot" style="background:#c4281c"></i>Closed</span>
@@ -1953,5 +2657,106 @@
 		border-radius: 6px;
 		color: #b42318;
 		border: 1px solid rgba(180, 35, 24, 0.22);
+	}
+
+	.dining-toggle .dining-star {
+		color: #ca8a04;
+		font-size: 11px;
+		line-height: 1;
+	}
+
+	.dining-toggle.active .dining-star {
+		color: #fde047;
+	}
+
+	.dining-readout.kind-michelin_star {
+		border-left-color: #ca8a04;
+	}
+
+	.dining-readout.kind-bib_or_beard {
+		border-left-color: #be123c;
+	}
+
+	.dining-readout.kind-liquor_pending {
+		border-left-color: #d97706;
+	}
+
+	.dining-readout.kind-just_opened {
+		border-left-color: #059669;
+	}
+
+	.pin-kicker.dining-kind-michelin_star {
+		color: #a16207;
+	}
+
+	.pin-kicker.dining-kind-bib_or_beard {
+		color: #be123c;
+	}
+
+	.pin-kicker.dining-kind-liquor_pending {
+		color: #b45309;
+	}
+
+	.pin-kicker.dining-kind-just_opened {
+		color: #059669;
+	}
+
+	.ro-prev-tenant {
+		font-size: 11.5px;
+		color: var(--ink-soft);
+	}
+
+	.ro-prev-tenant b {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.ro-pin-cta.dining-cta {
+		color: #854d0e;
+	}
+
+	.lg-radar-link {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		color: var(--ink);
+		text-decoration: none;
+		padding-left: 4px;
+	}
+
+	.lg-radar-link:hover {
+		color: var(--accent);
+	}
+
+	.lens-dining-num {
+		color: #a16207;
+	}
+
+	.lens-safety-num {
+		color: #be123c;
+	}
+
+	.safety-readout {
+		border-left-color: #be123c;
+	}
+
+	.safety-readout.kind-fatal {
+		border-left-color: #111111;
+	}
+
+	.safety-kicker {
+		color: #be123c;
+	}
+
+	.ro-pin-cta.safety-cta {
+		color: #be123c;
+	}
+
+	.lg-line {
+		display: inline-block;
+		width: 12px;
+		height: 3px;
+		border-radius: 2px;
+		vertical-align: middle;
 	}
 </style>

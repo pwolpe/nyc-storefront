@@ -386,14 +386,7 @@
 		return () => controller.abort();
 	});
 
-	const hasInterestingXray = $derived(
-		Boolean(
-			xray &&
-				(xray.totalBuildings >= 2 ||
-					(xray.matchedVia !== 'NYC Owner Name' &&
-						xray.entityName.toLowerCase() !== (dossier?.ownerName || '').toLowerCase()))
-		)
-	);
+	const hasInterestingXray = $derived(Boolean(xray && xray.totalBuildings >= 2));
 
 	function summarizeRecords(rows: Array<{ label: string; open: boolean; amount?: number }>, cap: number) {
 		const byLabel = new Map<string, number>();
@@ -1023,6 +1016,15 @@
 			url.searchParams.delete('space');
 			url.searchParams.delete('tenant');
 		}
+		goto(`${url.pathname}${url.search}`, { replaceState: true, noScroll: true, keepFocus: true });
+	}
+
+	function selectStorefrontTarget(spaceSlug: string | null, tenantName: string | null) {
+		const url = new URL(page.url);
+		if (spaceSlug) url.searchParams.set('space', spaceSlug);
+		else url.searchParams.delete('space');
+		if (tenantName) url.searchParams.set('tenant', tenantName);
+		else url.searchParams.delete('tenant');
 		goto(`${url.pathname}${url.search}`, { replaceState: true, noScroll: true, keepFocus: true });
 	}
 
@@ -1865,6 +1867,9 @@
 	});
 
 	const isTenantScopedView = $derived(Boolean(focusedTenantScope?.active));
+	const heroTitle = $derived(
+		focusedTenantScope?.active ? focusedTenantScope.displayName : displayTitle
+	);
 
 	// Active ground-floor tenants sharing the current address when 2+ businesses occupy the same street number
 	// (e.g. Dante & Somssi both at 79 MacDougal St), enabling a clean 1-click storefront switcher bar.
@@ -1881,6 +1886,180 @@
 			if (!unique.some((u) => tenantNamesMatch(u.name, t.name))) unique.push(t);
 		}
 		return unique.length >= 2 ? unique.slice(0, 6) : [];
+	});
+
+	// Unified single-bar Storefront Switcher: collapses both multi-doorway lots (e.g. 375 Park Ave + 99 E 52nd St)
+	// AND shared-address co-tenants (e.g. The Grill / The Pool + The Lobster Club, or Dante + Somssi) into ONE
+	// crisp switcher so a user never sees two stacked location choosers on the same building.
+	interface UnifiedStorefrontTab {
+		key: string;
+		label: string;
+		sub: string;
+		spaceSlug: string | null;
+		tenantName: string | null;
+		isActive: boolean;
+		hasEviction?: boolean;
+	}
+
+	const unifiedStorefrontSwitcher = $derived.by<{
+		headingCount: number;
+		headingContext: string;
+		tabs: UnifiedStorefrontTab[];
+		isWholeBuildingActive: boolean;
+	} | null>(() => {
+		if (!ssrDossier || !spaceLedger) return null;
+		const isMultiDoor = buildingFrontages.length >= 2 || Boolean(focusedFrontage);
+		const tabs: UnifiedStorefrontTab[] = [];
+		const seenTenant = new Set<string>();
+
+		const gradeOrCat = (t: BuildingTenantItem): string => {
+			if (t.healthGrade) return t.healthGrade === 'Pending' ? 'Grade Pending' : `Grade ${t.healthGrade}`;
+			if (t.awaitingInspection) return 'New permit';
+			return t.category || 'Active storefront';
+		};
+
+		if (isMultiDoor) {
+			const showAddr = true;
+			const emptyDoorTabs: UnifiedStorefrontTab[] = [];
+
+			// 1. Include active lot-wide tenants (e.g. Pastis spanning 52–54 Gansevoort St) first so they
+			//    never disappear from the switcher when their records span two door numbers on the lot!
+			for (const t of spaceLedger.lotWideActive) {
+				const k = t.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+				if (seenTenant.has(k)) continue;
+				seenTenant.add(k);
+				const isActive = Boolean(
+					isTenantScopedView &&
+						focusedTenantScope &&
+						tenantNamesMatch(t.name, focusedTenantScope.displayName)
+				);
+				const gradeBit = t.healthGrade
+					? t.healthGrade === 'Pending'
+						? 'Grade Pending'
+						: `Grade ${t.healthGrade}`
+					: t.awaitingInspection
+						? 'New permit'
+						: '';
+				const doorLabel = t.address || ssrDossier.address;
+				tabs.push({
+					key: `lotwide:${t.name}`,
+					label: t.name,
+					sub: gradeBit ? `${doorLabel} · ${gradeBit}` : doorLabel,
+					spaceSlug: null,
+					tenantName: t.name,
+					isActive
+				});
+			}
+
+			for (const sp of spaceLedger.spaces) {
+				const slug = sp.frontage.isPrimary ? null : sp.frontage.slug;
+				const activeHere = sp.activeTenants.filter((t) => {
+					const k = t.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+					if (seenTenant.has(k)) return false;
+					seenTenant.add(k);
+					return true;
+				});
+				if (activeHere.length > 0) {
+					for (const t of activeHere.slice(0, 4)) {
+						const tenantMatches = Boolean(
+							isTenantScopedView &&
+								focusedTenantScope &&
+								tenantNamesMatch(t.name, focusedTenantScope.displayName)
+						);
+						const spaceOnlyMatches = Boolean(
+							!isTenantScopedView &&
+								focusedFrontage &&
+								focusedFrontage.slug === sp.frontage.slug &&
+								activeHere.length === 1
+						);
+						const gradeBit = t.healthGrade
+							? t.healthGrade === 'Pending'
+								? 'Grade Pending'
+								: `Grade ${t.healthGrade}`
+							: t.awaitingInspection
+								? 'New permit'
+								: '';
+						tabs.push({
+							key: `${sp.frontage.slug}:${t.name}`,
+							label: t.name,
+							sub: showAddr ? (gradeBit ? `${sp.frontage.display} · ${gradeBit}` : sp.frontage.display) : gradeOrCat(t),
+							spaceSlug: slug,
+							tenantName: t.name,
+							isActive: tenantMatches || spaceOnlyMatches
+						});
+					}
+				} else if (sp.frontage.hasMarshalEviction || sp.latestDofVacant) {
+					const isDoorActive = Boolean(!isTenantScopedView && focusedFrontage?.slug === sp.frontage.slug);
+					tabs.push({
+						key: `door:${sp.frontage.slug}`,
+						label: sp.frontage.display,
+						sub: sp.frontage.hasMarshalEviction ? 'Commercial eviction' : 'Vacant storefront',
+						spaceSlug: slug,
+						tenantName: null,
+						isActive: isDoorActive,
+						hasEviction: sp.frontage.hasMarshalEviction
+					});
+				} else if (sp.hasStorefrontSignal || !sp.frontage.isPrimary) {
+					const isDoorActive = Boolean(!isTenantScopedView && focusedFrontage?.slug === sp.frontage.slug);
+					emptyDoorTabs.push({
+						key: `door:${sp.frontage.slug}`,
+						label: sp.frontage.display,
+						sub: sp.frontage.isPrimary ? 'Main doorway' : 'Side doorway',
+						spaceSlug: slug,
+						tenantName: null,
+						isActive: isDoorActive
+					});
+				}
+			}
+
+			// Only append generic unnamed "Side doorway" tabs when we don't already have 2+ named/evicted storefronts
+			if (tabs.length < 2) {
+				tabs.push(...emptyDoorTabs);
+			}
+			// If URL focused an extra frontage not in ledger, keep it visible
+			if (
+				focusedFrontage &&
+				!isTenantScopedView &&
+				!tabs.some((tb) => tb.spaceSlug === focusedFrontage.slug || (focusedFrontage.isPrimary && tb.spaceSlug === null))
+			) {
+				tabs.push({
+					key: `door:${focusedFrontage.slug}`,
+					label: focusedFrontage.display,
+					sub: 'Focused doorway',
+					spaceSlug: focusedFrontage.slug,
+					tenantName: null,
+					isActive: true
+				});
+			}
+		} else if (sharedAddressTenants.length >= 2) {
+			for (const st of sharedAddressTenants) {
+				const isActive = Boolean(
+					isTenantScopedView &&
+						focusedTenantScope &&
+						tenantNamesMatch(st.name, focusedTenantScope.displayName)
+				);
+				tabs.push({
+					key: `tenant:${st.name}`,
+					label: st.name,
+					sub: gradeOrCat(st),
+					spaceSlug: null,
+					tenantName: st.name,
+					isActive
+				});
+			}
+		}
+
+		if (tabs.length < 2) return null;
+
+		const isWholeBuildingActive = !isTenantScopedView && !focusedFrontage;
+		return {
+			headingCount: tabs.length,
+			headingContext: isMultiDoor
+				? 'in this building'
+				: `share ${focusedFrontage?.display || ssrDossier.address}`,
+			tabs: tabs.slice(0, 6),
+			isWholeBuildingActive
+		};
 	});
 
 	const heroActiveTenants = $derived.by(() => {
@@ -1901,6 +2080,92 @@
 		}
 		return list.slice(0, 6);
 	});
+
+	// Public culinary honors (Michelin Guide NYC + James Beard Awards — 0% paywall, no booking clutter):
+	// Match against the focused tenant (if scoped) or active/recent tenants on this building, and flag
+	// a "Former Michelin room" when an honor on this BBL belongs to a former tenant.
+	const activeDiningHonors = $derived.by(() => {
+		const honors = dossier?.diningHonors ?? [];
+		if (honors.length === 0) return [];
+		if (isTenantScopedView && focusedTenantScope) {
+			return honors.filter((h) => tenantNamesMatch(h.name, focusedTenantScope.displayName));
+		}
+		if (isSpaceScopedView && focusedSpace) {
+			const pool = [...focusedSpace.activeTenants, ...focusedSpace.recentTenants];
+			return honors.filter((h) => pool.some((t) => tenantNamesMatch(t.name, h.name)));
+		}
+		const activePool = [...activeTenantsList, ...recentTenantsList];
+		const matchedActive = honors.filter((h) => activePool.some((t) => tenantNamesMatch(t.name, h.name)));
+		if (matchedActive.length > 0) return matchedActive;
+		return honors.filter((h) => !formerTenantsList.some((t) => tenantNamesMatch(t.name, h.name)));
+	});
+
+	const formerDiningHonor = $derived.by(() => {
+		const honors = dossier?.diningHonors ?? [];
+		if (honors.length === 0) return null;
+		const activeNames = [...activeTenantsList, ...recentTenantsList].map((t) => t.name);
+		for (const h of honors) {
+			const isActiveNow = activeNames.some((n) => tenantNamesMatch(n, h.name));
+			if (isActiveNow) continue;
+			const isFormerHere = formerTenantsList.some((t) => tenantNamesMatch(t.name, h.name));
+			if (isFormerHere) return h;
+		}
+		return null;
+	});
+
+	function formatDiningHonorBadges(honors: import('$lib/types').DiningHonorBadge[]): Array<{
+		key: string;
+		label: string;
+		stars?: string;
+		href: string | null;
+		tone: 'michelin' | 'bib' | 'beard';
+		title: string;
+	}> {
+		const out: Array<{
+			key: string;
+			label: string;
+			stars?: string;
+			href: string | null;
+			tone: 'michelin' | 'bib' | 'beard';
+			title: string;
+		}> = [];
+		for (const h of honors.slice(0, 2)) {
+			if (h.michelin) {
+				const isStar = h.michelin !== 'bib-gourmand';
+				const stars =
+					h.michelin === '3-star'
+						? '★★★'
+						: h.michelin === '2-star'
+							? '★★'
+							: h.michelin === '1-star'
+								? '★'
+								: undefined;
+				out.push({
+					key: `${h.name}:michelin`,
+					stars,
+					label: isStar ? 'Michelin' : 'Bib Gourmand',
+					href: h.michelinUrl,
+					tone: isStar ? 'michelin' : 'bib',
+					title: `${h.name} · Official Michelin Guide NYC (${stars ? `${stars} Michelin` : 'Bib Gourmand'})`
+				});
+			}
+			if (h.jamesBeard) {
+				const jbShort = h.jamesBeardYear
+					? `James Beard '${String(h.jamesBeardYear).slice(-2)}`
+					: 'James Beard';
+				out.push({
+					key: `${h.name}:beard`,
+					label: jbShort,
+					href: h.jamesBeardUrl,
+					tone: 'beard',
+					title: `${h.name} · James Beard Foundation Award (${h.jamesBeard})`
+				});
+			}
+		}
+		return out.slice(0, 3);
+	}
+
+	const heroHonorBadges = $derived(formatDiningHonorBadges(activeDiningHonors));
 
 	const heroCoTenants = $derived(
 		isTenantScopedView && focusedTenantScope ? focusedTenantScope.coTenants.slice(0, 4) : []
@@ -2002,12 +2267,139 @@
 	});
 
 	const hideDuplicateHeroChips = $derived(
+		Boolean(unifiedStorefrontSwitcher || isTenantScopedView)
+	);
+
+	function formatStepTenure(years: string | null | undefined, isCurrent: boolean): string | null {
+		if (!years) return null;
+		const yrs = [...years.matchAll(/\b(19\d{2}|20\d{2})\b/g)].map((m) => parseInt(m[1], 10));
+		if (yrs.length === 0) return null;
+		const curYear = new Date().getFullYear();
+		const start = yrs[0];
+		const end = yrs.length >= 2 ? yrs[1] : isCurrent ? curYear : start;
+		const span = end - start;
+		if (isCurrent && span <= 0) return 'New';
+		if (span >= 2) return `${span} yrs`;
+		if (span === 1) return '1 yr';
+		return null;
+	}
+
+	// Nearby notable dining strip for restaurant/hospitality buildings (lazy cluster-scoped fetch, 0 hero clutter)
+	const isDiningBuilding = $derived(
 		Boolean(
-			roomLineage &&
-				((isTenantScopedView && sharedAddressTenants.length >= 2) ||
-					(isSpaceScopedView && (buildingFrontages.length >= 2 || focusedFrontage)))
+			isTenantScopedView ||
+				activeDiningHonors.length > 0 ||
+				activeTenantsList.some((t) => t.source === 'DOHMH' || t.source === 'DINING_OUT')
 		)
 	);
+	let nearbyDiningRaw = $state<{
+		clusterId: string;
+		honors: import('$lib/types').DiningHonorItem[];
+		radar: import('$lib/types').DiningRadarItem[];
+	} | null>(null);
+
+	$effect(() => {
+		const cid = cluster.id;
+		const active = isDiningBuilding;
+		if (!active || nearbyDiningRaw?.clusterId === cid) return;
+		const controller = new AbortController();
+		fetch(`/api/dining-radar?cluster=${encodeURIComponent(cid)}`, { signal: controller.signal })
+			.then((r) => (r.ok ? r.json() : null))
+			.then(
+				(
+					raw: {
+						clusterId: string;
+						honors: import('$lib/types').DiningHonorItem[];
+						radar: import('$lib/types').DiningRadarItem[];
+					} | null
+				) => {
+					if (!controller.signal.aborted && raw?.clusterId === cid) {
+						nearbyDiningRaw = raw;
+					}
+				}
+			)
+			.catch(() => {});
+		return () => controller.abort();
+	});
+
+	const nearbyDiningSpots = $derived.by(() => {
+		if (!dossier || dossier.lat === null || dossier.lng === null) return [];
+		if (!nearbyDiningRaw || nearbyDiningRaw.clusterId !== cluster.id) return [];
+		const bLat = dossier.lat;
+		const bLng = dossier.lng;
+		const curBbl = dossier.bbl;
+		const walkMin = (lat: number, lng: number) => {
+			const m = Math.hypot((lat - bLat) * 111320, (lng - bLng) * 111320 * 0.758);
+			return { distM: m, mins: Math.max(1, Math.round(m / 80)) };
+		};
+		const list: Array<{
+			name: string;
+			tag: string;
+			tone: 'honor' | 'pending' | 'opened';
+			mins: number;
+			distM: number;
+			href: string;
+		}> = [];
+		const seen = new Set<string>();
+
+		for (const h of nearbyDiningRaw.honors) {
+			if (h.bbl === curBbl) continue;
+			const k = h.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+			if (seen.has(k)) continue;
+			seen.add(k);
+			const w = walkMin(h.lat, h.lng);
+			const tag =
+				h.michelin === '3-star'
+					? '★★★ Michelin'
+					: h.michelin === '2-star'
+						? '★★ Michelin'
+						: h.michelin === '1-star'
+							? '★ Michelin'
+							: h.michelin === 'bib-gourmand'
+								? 'Bib Gourmand'
+								: 'James Beard';
+			list.push({
+				name: h.name,
+				tag,
+				tone: 'honor',
+				mins: w.mins,
+				distM: w.distM,
+				href: `/cluster/${h.cid}/block/${h.sid}/building/${h.bbl}?tenant=${encodeURIComponent(h.name)}`
+			});
+		}
+
+		for (const r of nearbyDiningRaw.radar) {
+			if (r.bbl === curBbl || r.stage === 'buildout') continue;
+			if (r.stage === 'just_opened' && !r.previousTenant && !r.date) continue;
+			const k = r.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+			if (seen.has(k)) continue;
+			seen.add(k);
+			const w = walkMin(r.lat, r.lng);
+			list.push({
+				name: r.name,
+				tag: r.stage === 'liquor_pending' ? 'Liquor Pending' : 'Just Opened',
+				tone: r.stage === 'liquor_pending' ? 'pending' : 'opened',
+				mins: w.mins,
+				distM: w.distM,
+				href: `/cluster/${r.cid}/block/${r.sid}/building/${r.bbl}?tenant=${encodeURIComponent(r.name)}`
+			});
+		}
+
+		// Prioritize closest honors first, then closest openings/pending within ~10 min walk
+		list.sort(
+			(a, b) =>
+				(a.tone === 'honor' ? 0 : 1) - (b.tone === 'honor' ? 0 : 1) || a.distM - b.distM
+		);
+		return list.filter((x) => x.mins <= 12).slice(0, 6);
+	});
+
+	let askBarRef: { askQuestion: (q: string) => void } | undefined = $state();
+	let askBarWrapEl: HTMLDivElement | undefined = $state();
+
+	function triggerInlineAsk(prompt: string) {
+		askBarRef?.askQuestion(prompt);
+		askBarWrapEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+	}
 
 	const tenantEras = $derived.by(() => {
 		if (!dossier) return [];
@@ -2818,6 +3210,34 @@
 	});
 
 	const vzCluster = $derived(data.corridorContext?.byCluster?.[cluster.id]?.visionZero ?? null);
+
+	// Auto-context when arriving from the Street Safety lens (NO manual mode toggle on the building page):
+	// quietly surface the block's 24-month NYPD pedestrian/cyclist injury count as one calm factual pill.
+	const arrivedFromSafety = $derived(
+		page.url.searchParams.get('from') === 'safety' || page.url.searchParams.get('lens') === 'safety'
+	);
+	let blockSafetyContext = $state<{
+		segmentId: string;
+		pedInjured: number;
+		cycInjured: number;
+		killed: number;
+	} | null>(null);
+
+	$effect(() => {
+		const sid = seg.id;
+		const active = arrivedFromSafety;
+		if (!active || blockSafetyContext?.segmentId === sid) return;
+		const controller = new AbortController();
+		fetch(`/api/safety?segment=${encodeURIComponent(sid)}`, { signal: controller.signal })
+			.then((r) => (r.ok ? r.json() : null))
+			.then((raw: { segment?: { pedInjured: number; cycInjured: number; killed: number } } | null) => {
+				if (!controller.signal.aborted && raw?.segment) {
+					blockSafetyContext = { segmentId: sid, ...raw.segment };
+				}
+			})
+			.catch(() => {});
+		return () => controller.abort();
+	});
 	const vzBlockCorridor = $derived(vzCluster?.segmentCorridor?.[seg.id] ?? null);
 	const vzBlockCorner = $derived(vzCluster?.segmentCorner?.[seg.id] ?? null);
 
@@ -3011,7 +3431,7 @@
 			<section class="hero-split">
 				<div class="hero-header">
 					<div class="title-row">
-						<h1>{displayTitle}</h1>
+						<h1>{heroTitle}</h1>
 						{#if isTenantScopedView && focusedTenantScope}
 							{#if focusedTenantScope.matchedTenant?.healthGrade}
 								<NycGradePlacard
@@ -3027,9 +3447,26 @@
 									New permit
 								</span>
 							{/if}
-							<span class="status-pill tone-baseline">
-								{focusedFrontage?.display || dossier.address} · 1 of {focusedTenantScope.unitCount} storefronts
-							</span>
+							{#each heroHonorBadges as hp (hp.key)}
+								{#if hp.href}
+									<a
+										href={hp.href}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="honor-badge tone-{hp.tone}"
+										title={hp.title}
+									>
+										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
+										<span>{hp.label}</span>
+										<span class="hb-arr" aria-hidden="true">↗</span>
+									</a>
+								{:else}
+									<span class="honor-badge tone-{hp.tone}" title={hp.title}>
+										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
+										<span>{hp.label}</span>
+									</span>
+								{/if}
+							{/each}
 						{:else if focusedFrontage?.hasMarshalEviction}
 							<span
 								class="status-pill tone-vacant"
@@ -3038,11 +3475,11 @@
 								Commercial eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
 							</span>
 							{#if dossier.address}
-								<span class="status-pill tone-baseline">Corner lot · {dossier.address}</span>
+								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if focusedFrontage}
 							{#if dossier.address}
-								<span class="status-pill tone-baseline">Corner lot · {dossier.address}</span>
+								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'reopened'}
 							<span
@@ -3148,15 +3585,37 @@
 								</span>
 							{/if}
 						{/if}
-						{#if dossier.diningOutCafe}
-							<span
-								class="status-pill tone-open"
-								title="Active NYC DOT Dining Out NYC outdoor dining license ({dossier.diningOutCafe})"
-							>
-								Dining Out NYC · {dossier.diningOutCafe}
-							</span>
+						{#if !isTenantScopedView}
+							{#each heroHonorBadges as hp (hp.key)}
+								{#if hp.href}
+									<a
+										href={hp.href}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="honor-badge tone-{hp.tone}"
+										title={hp.title}
+									>
+										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
+										<span>{hp.label}</span>
+										<span class="hb-arr" aria-hidden="true">↗</span>
+									</a>
+								{:else}
+									<span class="honor-badge tone-{hp.tone}" title={hp.title}>
+										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
+										<span>{hp.label}</span>
+									</span>
+								{/if}
+							{/each}
+							{#if dossier.diningOutCafe}
+								<span
+									class="status-pill tone-open"
+									title="Active NYC DOT Dining Out NYC outdoor dining license ({dossier.diningOutCafe})"
+								>
+									Dining Out NYC · {dossier.diningOutCafe}
+								</span>
+							{/if}
 						{/if}
-						{#if residentialProfile?.energyGrade?.grade}
+						{#if !isTenantScopedView && residentialProfile?.energyGrade?.grade}
 							{@const eg = residentialProfile.energyGrade}
 							<NycGradePlacard
 								kind="energy"
@@ -3175,24 +3634,43 @@
 								Sidewalk shed · {formatShedAge(shed.daysUp)}{shed.renewals && shed.renewals > 2 ? ` (${shed.renewals}× renewed)` : ''}
 							</a>
 						{/if}
+						{#if arrivedFromSafety && blockSafetyContext && blockSafetyContext.segmentId === seg.id && blockSafetyContext.pedInjured + blockSafetyContext.cycInjured + blockSafetyContext.killed > 0}
+							<a
+								href="/cluster/{cluster.id}/block/{seg.id}?lens=safety"
+								class="status-pill tone-safety-ctx"
+								title="24-month NYPD pedestrian & cyclist collisions on {seg.streetName} ({seg.between})"
+							>
+								Block safety (24 mo): {blockSafetyContext.pedInjured} ped, {blockSafetyContext.cycInjured} cyc{blockSafetyContext.killed > 0 ? `, ${blockSafetyContext.killed} fatal` : ''}
+							</a>
+						{/if}
 					</div>
 
-					{#if isTenantScopedView && focusedTenantScope && (focusedRestaurantPlace || focusedRestaurantLink)}
+					{#if isTenantScopedView && focusedTenantScope}
 						<div class="restaurant-facts-line" aria-label="Live restaurant details">
+							<span class="rf-item rf-addr">
+								{focusedFrontage?.display || dossier.address}
+								{#if focusedTenantScope.unitCount >= 2}
+									<span class="rf-unit-note">· 1 of {focusedTenantScope.unitCount} storefronts</span>
+								{/if}
+							</span>
 							{#if focusedRestaurantPlace?.rating}
+								<span class="rf-sep" aria-hidden="true">·</span>
 								<span class="rf-item rf-rating">
 									<strong>{focusedRestaurantPlace.rating.toFixed(1)}★</strong>
 									{#if focusedRestaurantPlace.reviewCount}
-										<span>({numFmt(focusedRestaurantPlace.reviewCount)} reviews)</span>
+										<span>({numFmt(focusedRestaurantPlace.reviewCount)})</span>
 									{/if}
 								</span>
 							{/if}
 							{#if focusedRestaurantPlace?.openNow === true}
+								<span class="rf-sep" aria-hidden="true">·</span>
 								<span class="rf-item rf-open">Open now</span>
 							{:else if focusedRestaurantPlace?.openNow === false}
+								<span class="rf-sep" aria-hidden="true">·</span>
 								<span class="rf-item rf-closed">Closed now</span>
 							{/if}
 							{#if focusedRestaurantLink?.isOfficialSite}
+								<span class="rf-sep" aria-hidden="true">·</span>
 								<a
 									href={focusedRestaurantLink.href}
 									target="_blank"
@@ -3204,6 +3682,7 @@
 								</a>
 							{/if}
 							{#if focusedRestaurantPlace?.mapsUrl}
+								<span class="rf-sep" aria-hidden="true">·</span>
 								<a
 									href={focusedRestaurantPlace.mapsUrl}
 									target="_blank"
@@ -3211,81 +3690,69 @@
 									class="rf-link muted"
 									title="Open {focusedTenantScope.displayName} on Google Maps"
 								>
-									Google Maps ↗
+									Maps ↗
 								</a>
+							{/if}
+							{#if dossier.diningOutCafe}
+								<span class="rf-sep" aria-hidden="true">·</span>
+								<span
+									class="rf-item rf-outdoor"
+									title="Active NYC DOT Dining Out NYC outdoor dining license ({dossier.diningOutCafe})"
+								>
+									Outdoor dining ({dossier.diningOutCafe})
+								</span>
 							{/if}
 						</div>
 					{/if}
 
-					{#if buildingFrontages.length >= 2 || focusedFrontage}
-						{@const primaryFrontage = buildingFrontages.find((f) => f.isPrimary) ?? null}
-						{@const altFrontages = buildingFrontages.filter((f) => !f.isPrimary)}
-						<div class="frontage-bar" role="group" aria-label="Storefront addresses on this corner lot">
-							<span class="fb-kicker">Spaces on lot</span>
-							<button
-								type="button"
-								class="fb-pill"
-								class:active={!focusedFrontage}
-								onclick={() => selectSpaceFrontage(null)}
-							>
-								{primaryFrontage?.display || dossier.address}
-								<span class="fb-tag">Main lot</span>
-							</button>
-							{#each altFrontages as alt (alt.slug)}
-								{@const bayTenant = spaceLabelForFrontage(alt.slug)}
+					{#if unifiedStorefrontSwitcher}
+						<div class="storefront-switcher" role="region" aria-label="Switch storefront in this building">
+							<div class="ss-head">
+								<span class="ss-title">
+									<strong>{unifiedStorefrontSwitcher.headingCount} storefronts</strong> {unifiedStorefrontSwitcher.headingContext}
+								</span>
+								<span class="ss-hint">Select one to switch view</span>
+							</div>
+							<div class="ss-tabs" role="tablist">
+								{#each unifiedStorefrontSwitcher.tabs as tab (tab.key)}
+									<button
+										type="button"
+										role="tab"
+										aria-selected={tab.isActive}
+										class="ss-tab"
+										class:active={tab.isActive}
+										onclick={() => selectStorefrontTarget(tab.spaceSlug, tab.tenantName)}
+										title="Switch view to {tab.label} ({tab.sub})"
+									>
+										<span class="ss-tab-main">
+											{#if tab.hasEviction}
+												<i class="fb-dot" aria-hidden="true"></i>
+											{:else if tab.isActive}
+												<i class="ss-active-dot" aria-hidden="true"></i>
+											{/if}
+											<strong>{tab.label}</strong>
+										</span>
+										<span class="ss-tab-sub">{tab.sub}</span>
+									</button>
+								{/each}
 								<button
 									type="button"
-									class="fb-pill"
-									class:active={focusedFrontage?.slug === alt.slug}
-									onclick={() => selectSpaceFrontage(alt.slug)}
-									title="Focus on {alt.fullDisplay}{bayTenant ? ` (${bayTenant})` : ''} (shareable URL)"
+									role="tab"
+									aria-selected={unifiedStorefrontSwitcher.isWholeBuildingActive}
+									class="ss-tab is-overview"
+									class:active={unifiedStorefrontSwitcher.isWholeBuildingActive}
+									onclick={() => selectStorefrontTarget(null, null)}
+									title="View the entire building lot and all storefronts together"
 								>
-									{#if alt.hasMarshalEviction}
-										<i class="fb-dot" aria-hidden="true"></i>
-									{/if}
-									<span>{alt.display}</span>
-									{#if bayTenant}
-										<span class="fb-tag">· {bayTenant}</span>
-									{/if}
+									<span class="ss-tab-main">
+										{#if unifiedStorefrontSwitcher.isWholeBuildingActive}
+											<i class="ss-active-dot" aria-hidden="true"></i>
+										{/if}
+										<strong>Whole building</strong>
+									</span>
+									<span class="ss-tab-sub">All {unifiedStorefrontSwitcher.headingCount} spaces</span>
 								</button>
-							{/each}
-							{#if focusedFrontage && !altFrontages.some((a) => a.slug === focusedFrontage.slug)}
-								<button type="button" class="fb-pill active" onclick={() => selectSpaceFrontage(focusedFrontage.slug)}>
-									{focusedFrontage.display}
-								</button>
-							{/if}
-						</div>
-					{/if}
-					{#if sharedAddressTenants.length >= 2}
-						<div class="frontage-bar" role="group" aria-label="Storefronts sharing this street address">
-							<span class="fb-kicker">
-								Storefronts at {focusedFrontage?.display || dossier.address}
-							</span>
-							<button
-								type="button"
-								class="fb-pill"
-								class:active={!isTenantScopedView}
-								onclick={() => selectFocusedTenant(null)}
-							>
-								Whole building
-							</button>
-							{#each sharedAddressTenants as st (st.name)}
-								{@const isActivePill = Boolean(isTenantScopedView && focusedTenantScope && tenantNamesMatch(st.name, focusedTenantScope.displayName))}
-								<button
-									type="button"
-									class="fb-pill"
-									class:active={isActivePill}
-									onclick={() => selectFocusedTenant(st.name)}
-									title="Focus on {st.name} at {focusedFrontage?.display || dossier.address} (shareable URL)"
-								>
-									<span>{st.name}</span>
-									{#if st.healthGrade}
-										<span class="fb-tag">· Grade {st.healthGrade}</span>
-									{:else if st.awaitingInspection}
-										<span class="fb-tag">· New</span>
-									{/if}
-								</button>
-							{/each}
+							</div>
 						</div>
 					{/if}
 
@@ -3363,7 +3830,7 @@
 							{/each}
 						</div>
 					{/if}
-					{#if blockShareNote}
+					{#if blockShareNote && !(isTenantScopedView && blockShareNote.tone === 'better')}
 						<p class="block-context-note tone-{blockShareNote.tone}">
 							<span class="bc-dot" aria-hidden="true"></span>
 							<span>{blockShareNote.text}</span>
@@ -3581,9 +4048,23 @@
 							{/if}
 						{/if}
 
-						<!-- Quiet unified footer inside the single Briefing Card: Sources + Filing Note + Photo Check-In -->
+						<!-- Quiet unified footer inside the single Briefing Card: Sources + Inline Ask + Filing Note + Photo Check-In -->
 						<div class="story-foot">
 							<div class="sf-disclosures">
+								{#if aiConfigured && aiFieldNote && suggestedQuestions.length > 0}
+									<div class="inline-ask-chips" aria-label="Quick questions about this building">
+										{#each suggestedQuestions.slice(0, 2) as sq (sq.label)}
+											<button
+												type="button"
+												class="inline-ask-chip"
+												onclick={() => triggerInlineAsk(sq.question)}
+												title="Ask AI: {sq.question}"
+											>
+												✦ {sq.label}
+											</button>
+										{/each}
+									</div>
+								{/if}
 								{#if aiFieldNote && aiFieldNote.citations.length > 0}
 									<details class="cite-disclosure">
 										<summary class="cite-summary">
@@ -3817,7 +4298,17 @@
 							{#if roomLineage}
 								<div class="htb-rail-wrap" class:solo={hideDuplicateHeroChips} role="region" aria-label="What used to be in this space">
 									<div class="htb-rail-head">
-										<span class="htb-kicker">What used to be here</span>
+										<div class="htb-rail-head-left">
+											<span class="htb-kicker">What used to be here</span>
+											{#if formerDiningHonor}
+												<span
+													class="htb-honor-tag"
+													title="This building previously housed {formerDiningHonor.name} ({formerDiningHonor.michelin ? 'Michelin Guide NYC' : formerDiningHonor.jamesBeard || 'James Beard'})"
+												>
+													★ Former {formerDiningHonor.michelin ? 'Michelin' : 'James Beard'} room ({formerDiningHonor.name})
+												</span>
+											{/if}
+										</div>
 										<div class="htb-rail-head-right">
 											{#if roomLineage.earliestYear && roomLineage.steps.length >= 2}
 												<span class="htb-rail-stat">
@@ -3849,6 +4340,7 @@
 											</li>
 										{/if}
 										{#each roomLineage.chronologicalSteps as step, idx (`${step.name}:${idx}`)}
+											{@const tenure = formatStepTenure(step.years, step.current)}
 											<li class="htb-stop" class:is-current={step.current}>
 												<span class="htb-track" aria-hidden="true">
 													<i class="htb-dot" class:current={step.current}></i>
@@ -3857,11 +4349,11 @@
 													type="button"
 													class="htb-stop-btn"
 													onclick={jumpToTenants}
-													title="{step.name}{step.years ? ` (${step.years})` : ''}{step.bayNote ? ` · ${step.bayNote}` : ''}{step.replacedBy ? ` · before ${step.replacedBy}` : ''} · click to inspect tenant history"
+													title="{step.name}{step.years ? ` (${step.years})` : ''}{tenure ? ` · ${tenure}` : ''}{step.bayNote ? ` · ${step.bayNote}` : ''}{step.replacedBy ? ` · before ${step.replacedBy}` : ''} · click to inspect tenant history"
 												>
 													<span class="htb-stop-name">{step.name}</span>
 													<span class="htb-stop-sub">
-														{step.years ? (step.current && step.years.endsWith('–') ? `${step.years}now` : step.years) : step.current ? 'Now' : 'Former'}{#if step.bayNote}{' · '}{step.bayNote}{/if}
+														{step.years ? (step.current && step.years.endsWith('–') ? `${step.years}now` : step.years) : step.current ? 'Now' : 'Former'}{#if tenure}<em class="htb-tenure">{tenure}</em>{/if}{#if step.bayNote}{' · '}{step.bayNote}{/if}
 													</span>
 												</button>
 												{#if step.relocatedTo}
@@ -3949,13 +4441,16 @@
 
 					<!-- Context-Aware "Ask This Building" AI over all 25+ loaded datasets + live web -->
 					{#if aiConfigured}
-						<BuildingAskBar
-							bbl={dossier.bbl}
-							address={focusedFrontage?.fullDisplay || dossier.address}
-							suggestions={suggestedQuestions}
-							buildContext={buildAskContext}
-							proseTargets={buildingProseTargets}
-						/>
+						<div bind:this={askBarWrapEl}>
+							<BuildingAskBar
+								bind:this={askBarRef}
+								bbl={dossier.bbl}
+								address={focusedFrontage?.fullDisplay || dossier.address}
+								suggestions={suggestedQuestions}
+								buildContext={buildAskContext}
+								proseTargets={buildingProseTargets}
+							/>
+						</div>
 					{/if}
 
 					{#if isTenantScopedView && notableSignals.length > 0}
@@ -4088,55 +4583,16 @@
 					/>
 
 					<div class="ext-links under-media">
-						{#if buildingMapsUrl}
-							<a
-								href={buildingMapsUrl}
-								target="_blank"
-								rel="noopener noreferrer"
-								title="Open {dossier.address} in Google Maps"
-							>
-								Google Maps ↗
-							</a>
-						{/if}
 						{#if dossier.lat && dossier.lng}
-							<a
-								href={streetViewUrl(dossier.lat, dossier.lng, {
-									panoId: dossier.streetViewPanoId,
-									heading: dossier.streetViewHeading,
-									pitch: dossier.streetViewPitch,
-									cameraLat: dossier.streetViewCameraLat,
-									cameraLng: dossier.streetViewCameraLng
-								})}
-								target="_blank"
-								rel="noopener noreferrer"
-							>
-								Street View ↗
-							</a>
 							<a
 								href="https://1940s.nyc/map#17.5/{dossier.lat.toFixed(5)}/{dossier.lng.toFixed(5)}"
 								target="_blank"
 								rel="noopener noreferrer"
 								title="View 1940s NYC Dept. of Records archival tax photo for this lot"
 							>
-								1940s Photo ↗
+								1940s Tax Photo ↗
 							</a>
 						{/if}
-						<a
-							href="https://zola.planning.nyc.gov/l/lot/{dossier.bbl[0]}/{dossier.block}/{dossier.lot}"
-							target="_blank"
-							rel="noopener noreferrer"
-							title="NYC Dept. of City Planning Zoning & Land Use Map (ZoLa)"
-						>
-							NYC ZoLa ↗
-						</a>
-						<a
-							href={acrisSearchUrl}
-							target="_blank"
-							rel="noopener noreferrer"
-							title="Look up NYC ACRIS deeds & mortgages (BBL {dossier.bbl})"
-						>
-							ACRIS ↗
-						</a>
 						<a
 							href="https://whoownswhat.justfix.org/en/bbl/{dossier.bbl}"
 							target="_blank"
@@ -4145,15 +4601,49 @@
 						>
 							Who Owns What ↗
 						</a>
-						<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">DOB ↗</a>
-						{#if dossier.councilDistrict}
-							<a
-								href="/district/{dossier.councilDistrict}"
-								title="Open NYC Council District {dossier.councilDistrict} storefront scorecard"
-							>
-								Dist. {dossier.councilDistrict} →
-							</a>
-						{/if}
+						<details class="more-records-disclosure">
+							<summary>More NYC records ▾</summary>
+							<div class="mrd-menu">
+								<a
+									href="https://zola.planning.nyc.gov/l/lot/{dossier.bbl[0]}/{dossier.block}/{dossier.lot}"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									NYC ZoLa Zoning ↗
+								</a>
+								<a href={acrisSearchUrl} target="_blank" rel="noopener noreferrer">
+									ACRIS Deeds ↗
+								</a>
+								<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">
+									DOB Building Info ↗
+								</a>
+								{#if buildingMapsUrl}
+									<a href={buildingMapsUrl} target="_blank" rel="noopener noreferrer">
+										Google Maps ↗
+									</a>
+								{/if}
+								{#if dossier.lat && dossier.lng}
+									<a
+										href={streetViewUrl(dossier.lat, dossier.lng, {
+											panoId: dossier.streetViewPanoId,
+											heading: dossier.streetViewHeading,
+											pitch: dossier.streetViewPitch,
+											cameraLat: dossier.streetViewCameraLat,
+											cameraLng: dossier.streetViewCameraLng
+										})}
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										Street View ↗
+									</a>
+								{/if}
+								{#if dossier.councilDistrict}
+									<a href="/district/{dossier.councilDistrict}">
+										Council Dist. {dossier.councilDistrict} →
+									</a>
+								{/if}
+							</div>
+						</details>
 					</div>
 				</div>
 			</section>
@@ -5341,6 +5831,26 @@
 					{/if}
 				</div>
 			</section>
+
+			{#if isDiningBuilding && nearbyDiningSpots.length > 0}
+				<section class="nearby-dining-strip surface" aria-label="Nearby notable dining">
+					<div class="nd-head">
+						<span class="kicker">Nearby notable dining in {cluster.name.split(':')[0]}</span>
+						<a href="/cluster/{cluster.id}?lens=dining" class="nd-all">
+							Neighborhood Dining lens →
+						</a>
+					</div>
+					<div class="nd-list">
+						{#each nearbyDiningSpots as spot (spot.href)}
+							<a href={spot.href} class="nd-chip tone-{spot.tone}">
+								<strong>{spot.name}</strong>
+								<span class="nd-tag">{spot.tag}</span>
+								<span class="nd-walk">{spot.mins} min</span>
+							</a>
+						{/each}
+					</div>
+				</section>
+			{/if}
 		{/if}
 	</main>
 </div>
@@ -6171,55 +6681,111 @@
 		letter-spacing: -0.025em;
 	}
 
-	.frontage-bar {
+	.storefront-switcher {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 8px 10px;
+		border-radius: 9px;
+		background: var(--quiet);
+		border: 1px solid var(--rule);
+		margin-top: 2px;
+	}
+
+	.ss-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
+	.ss-title {
+		font-size: 11.5px;
+		color: var(--ink-soft);
+	}
+
+	.ss-title strong {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.ss-hint {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--muted);
+	}
+
+	.ss-tabs {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: center;
 		gap: 6px;
-		margin-top: -2px;
 	}
 
-	.fb-kicker {
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		font-weight: 700;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--muted);
-		margin-right: 2px;
+	.ss-tab {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 1px;
+		padding: 6px 11px;
+		border-radius: 7px;
+		border: 1px solid rgba(17, 17, 17, 0.1);
+		background: rgba(255, 255, 255, 0.65);
+		color: var(--ink-soft);
+		cursor: pointer;
+		text-align: left;
+		transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
 	}
 
-	.fb-pill {
+	.ss-tab:hover {
+		background: #ffffff;
+		border-color: rgba(17, 17, 17, 0.35);
+		color: var(--ink);
+	}
+
+	.ss-tab.active {
+		background: #ffffff;
+		border-color: var(--ink);
+		color: var(--ink);
+		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+	}
+
+	.ss-tab.is-overview {
+		background: transparent;
+		border-style: dashed;
+	}
+
+	.ss-tab.is-overview.active {
+		background: #ffffff;
+		border-style: solid;
+	}
+
+	.ss-tab-main {
 		display: inline-flex;
 		align-items: center;
-		gap: 5px;
-		font-family: var(--font-mono);
-		font-size: 11px;
+		gap: 6px;
+		font-size: 12.5px;
+		line-height: 1.2;
+	}
+
+	.ss-tab-main strong {
 		font-weight: 600;
-		padding: 3px 9px;
-		border-radius: 999px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--ink);
-		cursor: pointer;
-		transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 	}
 
-	.fb-pill:hover {
-		border-color: var(--ink);
-		background: var(--surface-alt);
+	.ss-tab-sub {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
 	}
 
-	.fb-pill.active {
-		background: var(--ink);
-		border-color: var(--ink);
-		color: #fff;
-	}
-
-	.fb-tag {
-		font-size: 9.5px;
-		font-weight: 500;
-		opacity: 0.72;
+	.ss-active-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #0e7c4f;
+		flex-shrink: 0;
 	}
 
 	.fb-dot {
@@ -6228,10 +6794,6 @@
 		border-radius: 50%;
 		background: #c4281c;
 		flex-shrink: 0;
-	}
-
-	.fb-pill.active .fb-dot {
-		background: #fca5a5;
 	}
 
 	.status-pill {
@@ -6282,6 +6844,78 @@
 		font-weight: 500;
 		text-decoration: line-through;
 		text-decoration-color: rgba(107, 107, 102, 0.45);
+	}
+
+	.status-pill.tone-context {
+		background: var(--quiet);
+		color: var(--ink-soft);
+		font-weight: 500;
+	}
+
+	.honor-badge {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 4px 10px;
+		border-radius: 6px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 700;
+		letter-spacing: 0.02em;
+		text-decoration: none;
+		line-height: 1.15;
+		transition: transform 110ms ease, filter 110ms ease, box-shadow 110ms ease;
+	}
+
+	.honor-badge:hover {
+		transform: translateY(-0.5px);
+		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+	}
+
+	.honor-badge.tone-michelin {
+		background: #bd2333;
+		color: #ffffff;
+		border: 1px solid #9f1b29;
+	}
+
+	.honor-badge.tone-michelin .hb-stars {
+		color: #fde047;
+	}
+
+	.honor-badge.tone-bib {
+		background: #fff1f2;
+		color: #bd2333;
+		border: 1px solid rgba(189, 35, 51, 0.45);
+	}
+
+	.honor-badge.tone-beard {
+		background: #291811;
+		color: #fde68a;
+		border: 1px solid #45271a;
+	}
+
+	.honor-badge .hb-arr {
+		font-size: 10px;
+		opacity: 0.8;
+	}
+
+	.rf-addr {
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.rf-unit-note {
+		font-weight: 400;
+		color: var(--muted);
+	}
+
+	.rf-sep {
+		color: var(--line);
+	}
+
+	.rf-outdoor {
+		color: #0e7c4f;
+		font-weight: 500;
 	}
 
 	.sub-meta {
@@ -8610,6 +9244,213 @@
 
 	.story-foot .cite-disclosure {
 		margin-top: 0;
+	}
+
+	.status-pill.tone-safety-ctx {
+		background: #fff1f2;
+		color: #be123c;
+		border-color: rgba(190, 18, 60, 0.3);
+		text-decoration: none;
+	}
+
+	.status-pill.tone-safety-ctx:hover {
+		background: #ffe4e6;
+		border-color: #be123c;
+	}
+
+	.inline-ask-chips {
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: 5px;
+		align-items: center;
+	}
+
+	.inline-ask-chip {
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink-soft);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		padding: 2px 7px;
+		border-radius: 999px;
+		cursor: pointer;
+		transition: border-color 110ms ease, color 110ms ease, background 110ms ease;
+	}
+
+	.inline-ask-chip:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+		background: #ffffff;
+	}
+
+	.htb-tenure {
+		font-style: normal;
+		margin-left: 5px;
+		padding: 0 5px;
+		border-radius: 3px;
+		background: var(--quiet);
+		color: var(--ink-soft);
+		font-size: 9.5px;
+		font-weight: 600;
+	}
+
+	.more-records-disclosure {
+		position: relative;
+		display: inline-block;
+	}
+
+	.more-records-disclosure summary {
+		list-style: none;
+		cursor: pointer;
+		color: var(--muted);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+	}
+
+	.more-records-disclosure summary::-webkit-details-marker {
+		display: none;
+	}
+
+	.more-records-disclosure summary:hover {
+		color: var(--ink);
+	}
+
+	.mrd-menu {
+		position: absolute;
+		right: 0;
+		top: calc(100% + 6px);
+		z-index: 30;
+		min-width: 170px;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 6px;
+		border-radius: 8px;
+		border: 1px solid var(--rule);
+		background: #ffffff;
+		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+	}
+
+	.mrd-menu a {
+		padding: 5px 8px;
+		border-radius: 5px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--ink-soft);
+		text-decoration: none;
+		white-space: nowrap;
+	}
+
+	.mrd-menu a:hover {
+		background: var(--quiet);
+		color: var(--ink);
+	}
+
+	.nearby-dining-strip {
+		padding: 14px 18px;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.nd-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+
+	.nd-all {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: none;
+	}
+
+	.nd-all:hover {
+		color: var(--accent);
+	}
+
+	.nd-list {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 7px;
+	}
+
+	.nd-chip {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 6px;
+		padding: 5px 10px;
+		border-radius: 6px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		text-decoration: none;
+		color: var(--ink);
+		font-size: 12px;
+		transition: border-color 110ms ease, background 110ms ease;
+	}
+
+	.nd-chip:hover {
+		border-color: var(--ink);
+		background: #ffffff;
+	}
+
+	.nd-chip strong {
+		font-weight: 600;
+	}
+
+	.nd-tag {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		padding: 1px 5px;
+		border-radius: 4px;
+	}
+
+	.nd-chip.tone-honor .nd-tag {
+		background: #fefce8;
+		color: #854d0e;
+	}
+
+	.nd-chip.tone-pending .nd-tag {
+		background: #fffbeb;
+		color: #b45309;
+	}
+
+	.nd-chip.tone-opened .nd-tag {
+		background: #ecfdf5;
+		color: #0e7c4f;
+	}
+
+	.nd-walk {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
+	}
+
+	.htb-rail-head-left {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
+	.htb-honor-tag {
+		display: inline-flex;
+		align-items: center;
+		padding: 1px 7px;
+		border-radius: 4px;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 600;
+		color: #854d0e;
+		background: #fefce8;
+		border: 1px solid rgba(161, 98, 7, 0.32);
 	}
 
 	@media (max-width: 640px) {

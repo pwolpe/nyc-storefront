@@ -8,9 +8,11 @@
 		BorderCluster,
 		ClusterShard,
 		ClustersFile,
+		DiningSegmentSummary,
 		SegmentSummary,
 		ContextStreetLine
 	} from '$lib/types';
+	import { withLens, type MapLens } from '$lib/lens';
 	import { getLivePeriodLabels, type AdjustedSegmentResult } from '$lib/currentVacancy';
 	import { pct } from '$lib/format';
 
@@ -23,6 +25,10 @@
 		safetyCorridorBySegId?: Record<string, string>;
 		safetyCornerBySegId?: Record<string, string>;
 		safetyCorridorNames?: string[];
+		lens?: MapLens;
+		onLensChange?: (lens: MapLens) => void;
+		diningBySegId?: Record<string, DiningSegmentSummary>;
+		safetyCrashesBySegId?: Record<string, [number, number, number, number]>;
 		overlayMode?: MapOverlayMode;
 		onOverlayChange?: (mode: MapOverlayMode) => void;
 		highlightedStreetSlug?: string | null;
@@ -42,6 +48,10 @@
 		safetyCorridorBySegId = {},
 		safetyCornerBySegId = {},
 		safetyCorridorNames = [],
+		lens = 'storefronts',
+		onLensChange = () => {},
+		diningBySegId = {},
+		safetyCrashesBySegId = {},
 		overlayMode = 'none',
 		onOverlayChange = () => {},
 		highlightedStreetSlug = null,
@@ -83,9 +93,33 @@
 		}
 		return count;
 	});
-	const safetySpotlight = $derived(safetySegCount > 0 && overlayMode === 'safety');
-	const activitySpotlight = $derived(activitySegCount > 0 && overlayMode === 'activity');
-	const hasAnyOverlay = $derived(safetySegCount > 0 || activitySegCount > 0);
+	const safetySpotlight = $derived(
+		lens === 'safety' || (lens === 'storefronts' && safetySegCount > 0 && overlayMode === 'safety')
+	);
+	const activitySpotlight = $derived(
+		lens === 'storefronts' && activitySegCount > 0 && overlayMode === 'activity'
+	);
+	const hasAnyOverlay = $derived(lens === 'storefronts' && activitySegCount > 0);
+
+	function diningSegColor(d: DiningSegmentSummary | undefined): string {
+		if (!d || d.total === 0) return '#d6d6d0';
+		if (d.michelinStars > 0) return '#ca8a04';
+		if (d.honors > 0) return '#be123c';
+		if (d.liquorPending > 0) return '#d97706';
+		if (d.justOpened > 0) return '#059669';
+		return '#0d9488';
+	}
+
+	function safetySegColor(c: [number, number, number, number] | undefined, hasVz: boolean): string {
+		if (!c) return hasVz ? '#ea580c' : '#d6d6d0';
+		const [ped, cyc, killed] = c;
+		const inj = ped + cyc;
+		if (killed > 0) return '#111111';
+		if (inj >= 6) return '#9f1239';
+		if (inj >= 3) return '#e11d48';
+		if (inj >= 1) return '#fb7185';
+		return hasVz ? '#ea580c' : '#d6d6d0';
+	}
 
 	function toggleOverlay(target: MapOverlayMode) {
 		onOverlayChange(overlayMode === target ? 'none' : target);
@@ -777,7 +811,7 @@
 	}
 
 	function openBlock(seg: SegmentSummary) {
-		goto(`/cluster/${shard.cluster.id}/block/${seg.id}`);
+		goto(withLens(`/cluster/${shard.cluster.id}/block/${seg.id}`, lens));
 	}
 </script>
 
@@ -785,74 +819,55 @@
 	<!-- Top Blueprint Toolbar -->
 	<div class="bp-bar">
 		<div class="bp-bar-left">
-			<span class="bp-meta">
-				{Math.abs(shard.gridAngleDeg) >= 2
-					? `GRID ${shard.gridAngleDeg > 0 ? '+' : ''}${shard.gridAngleDeg.toFixed(0)}°`
-					: 'NORTH-SOUTH'}
-			</span>
-			<div class="bp-legend" aria-label="Vacancy color scale">
-				<span class="lg-item"><i style="background:#c6c6bf"></i>0%</span>
-				<span class="lg-item"><i style="background:#ebb09c"></i>1–9%</span>
-				<span class="lg-item"><i style="background:#e4724e"></i>10–15%</span>
-				<span class="lg-item"><i style="background:#d9381e"></i>16–24%</span>
-				<span class="lg-item"><i style="background:#8f1422"></i>25%+</span>
-				<span class="lg-item quiet"><i style="background:#e5e5e0"></i>Res</span>
-			</div>
+			{#if lens === 'dining'}
+				<div class="bp-legend" aria-label="Dining lens scale">
+					<span class="lg-item"><i style="background:#ca8a04"></i>Michelin ★</span>
+					<span class="lg-item"><i style="background:#be123c"></i>Bib/Beard</span>
+					<span class="lg-item"><i style="background:#d97706"></i>Liquor Pending</span>
+					<span class="lg-item"><i style="background:#059669"></i>Just Opened</span>
+				</div>
+			{:else if lens === 'safety'}
+				<div class="bp-legend" aria-label="Street safety lens scale">
+					<span class="lg-item"><i style="background:#111111"></i>Fatal</span>
+					<span class="lg-item"><i style="background:#9f1239"></i>6+ inj</span>
+					<span class="lg-item"><i style="background:#e11d48"></i>3–5</span>
+					<span class="lg-item"><i style="background:#fb7185"></i>1–2</span>
+					<span class="lg-item"><i style="background:#f59e0b"></i>VZ 2029</span>
+				</div>
+			{:else}
+				<div class="bp-legend" aria-label="Vacancy color scale">
+					<span class="lg-item"><i style="background:#c6c6bf"></i>0%</span>
+					<span class="lg-item"><i style="background:#ebb09c"></i>1–9%</span>
+					<span class="lg-item"><i style="background:#e4724e"></i>10–15%</span>
+					<span class="lg-item"><i style="background:#d9381e"></i>16–24%</span>
+					<span class="lg-item"><i style="background:#8f1422"></i>25%+</span>
+					<span class="lg-item quiet"><i style="background:#e5e5e0"></i>Res</span>
+				</div>
+			{/if}
 		</div>
 
 		{#if hasAnyOverlay}
 			<div class="bp-overlays" role="group" aria-label="Map overlays">
-				<span class="ov-label">Overlay</span>
 				<button
 					type="button"
-					class="ov-btn"
-					class:active={overlayMode === 'none'}
-					aria-pressed={overlayMode === 'none'}
-					onclick={() => onOverlayChange('none')}
+					class="ov-btn is-activity"
+					class:active={overlayMode === 'activity'}
+					aria-pressed={overlayMode === 'activity'}
+					onclick={() => toggleOverlay('activity')}
+					title="Spotlight {activitySegCount} blocks with {liveLabels.fullRange} reopenings, closings, evictions, or filings"
 				>
-					Off
+					<i class="ov-dot activity" aria-hidden="true"></i>{liveLabels.shortRange} Changes
 				</button>
-				{#if activitySegCount > 0}
-					<button
-						type="button"
-						class="ov-btn is-activity"
-						class:active={overlayMode === 'activity'}
-						aria-pressed={overlayMode === 'activity'}
-						onclick={() => toggleOverlay('activity')}
-						title="Spotlight {activitySegCount} blocks with {liveLabels.fullRange} reopenings, closings, evictions, or filings"
-					>
-						<i class="ov-dot activity" aria-hidden="true"></i>{liveLabels.shortRange} Changes
-					</button>
-				{/if}
-				{#if safetySegCount > 0}
-					<button
-						type="button"
-						class="ov-btn is-safety"
-						class:active={overlayMode === 'safety'}
-						aria-pressed={overlayMode === 'safety'}
-						onclick={() => toggleOverlay('safety')}
-						title="Spotlight {safetySegCount} blocks on NYC DOT 2029 Vision Zero Priority Corridors"
-					>
-						<i class="ov-dot safety" aria-hidden="true"></i>Street Safety
-					</button>
-				{/if}
 			</div>
 		{/if}
 	</div>
 
-	{#if safetySpotlight || activitySpotlight}
-		<div class="bp-overlay-banner" class:is-safety={safetySpotlight} class:is-activity={activitySpotlight}>
+	{#if lens === 'storefronts' && activitySpotlight}
+		<div class="bp-overlay-banner is-activity">
 			<span class="ob-copy">
-				{#if safetySpotlight}
-					<strong>DOT 2029 Street Safety:</strong> Highlighting {safetySegCount} {safetySegCount === 1 ? 'block' : 'blocks'} on NYC Vision Zero priority corridors{safetyCorridorNames.length > 0 ? ` (${safetyCorridorNames.slice(0, 3).join(', ')})` : ''} slated for streetscape redesigns.
-				{:else}
-					<strong>{liveLabels.fullRange} Live Changes:</strong> Highlighting {activitySegCount} {activitySegCount === 1 ? 'block' : 'blocks'} with post-DOF reopenings (green), closings/evictions (red), or active filings.
-				{/if}
+				<strong>{liveLabels.fullRange} Live Changes:</strong> Highlighting {activitySegCount} {activitySegCount === 1 ? 'block' : 'blocks'} with post-DOF reopenings (green), closings/evictions (red), or active filings.
 			</span>
 			<div class="ob-actions">
-				{#if safetySpotlight}
-					<a href="/trends#safety-corridors" class="ob-link">About DOT 2029 ↗</a>
-				{/if}
 				<button type="button" class="ob-clear" onclick={() => onOverlayChange('none')}>Clear</button>
 			</div>
 		</div>
@@ -917,11 +932,11 @@
 							hoveredNeighborId = null;
 							onHoverNeighbor(null);
 						}}
-						onclick={() => goto(`/cluster/${item.nb.id}`)}
+						onclick={() => goto(withLens(`/cluster/${item.nb.id}`, lens))}
 						onkeydown={(e) => {
 							if (e.key === 'Enter' || e.key === ' ') {
 								e.preventDefault();
-								goto(`/cluster/${item.nb.id}`);
+								goto(withLens(`/cluster/${item.nb.id}`, lens));
 							}
 						}}
 					>
@@ -1083,13 +1098,48 @@
 							: eff.adj?.topKind === 'redev'
 								? '#475569'
 								: '#0e7c4f'}
+					{@const segDining = diningBySegId[item.seg.id]}
+					{@const segSafety = safetyCrashesBySegId[item.seg.id]}
+					{@const segInjuries = segSafety ? segSafety[0] + segSafety[1] : 0}
+					{@const isDiningHot = Boolean(segDining && segDining.total > 0)}
+					{@const isSafetyHot = Boolean(isSafetySeg || segInjuries > 0 || (segSafety && segSafety[2] > 0))}
 					{@const isDimmed = Boolean(
 						(activeStreetSlug && !isActive && !isSameStreet) ||
-							(safetySpotlight && !isSafetySeg && !isActive) ||
-							(activitySpotlight && !isActivitySeg && !isActive)
+							(lens === 'dining' && !isDiningHot && !isActive) ||
+							(lens === 'safety' && !isSafetyHot && !isActive) ||
+							(lens === 'storefronts' && safetySpotlight && !isSafetySeg && !isActive) ||
+							(lens === 'storefronts' && activitySpotlight && !isActivitySeg && !isActive)
 					)}
-					{@const color = isActive && eff.rate === 0 ? '#3f3f3c' : segColor(eff.rate)}
-					{@const sw = segWidth(eff.rate, isActive, isSameStreet)}
+					{@const color =
+						lens === 'dining'
+							? diningSegColor(segDining)
+							: lens === 'safety'
+								? safetySegColor(segSafety, isSafetySeg)
+								: isActive && eff.rate === 0
+									? '#3f3f3c'
+									: segColor(eff.rate)}
+					{@const sw =
+						lens === 'dining'
+							? isActive
+								? 13
+								: isDiningHot
+									? segDining && segDining.honors > 0
+										? 4.4
+										: 3.6
+									: 2.0
+							: lens === 'safety'
+								? isActive
+									? 13
+									: segSafety && segSafety[2] > 0
+										? 4.8
+										: segInjuries >= 6
+											? 4.4
+											: segInjuries >= 3
+												? 3.8
+												: isSafetyHot
+													? 3.2
+													: 2.0
+								: segWidth(eff.rate, isActive, isSameStreet)}
 					<g
 						class="seg-group"
 						class:is-active={isActive}
@@ -1283,7 +1333,28 @@
 							: safetyCornerBySegId[item.seg.id]
 								? ' · Priority Intersection'
 								: ''}
-						{@const pillText = `${item.seg.streetName} (${item.seg.between}) · ${eff.vacant}/${eff.total} empty (${pct(eff.rate, 1)})${deltaTag}${liveTag}${safetyTag} →`}
+						{@const segDining = diningBySegId[item.seg.id]}
+						{@const segSafety = safetyCrashesBySegId[item.seg.id]}
+						{@const pillText =
+							lens === 'dining'
+								? `${item.seg.streetName} (${item.seg.between}) · ${
+										segDining && segDining.total > 0
+											? [
+													segDining.honors > 0 ? `${segDining.honors} ★ honor${segDining.honors > 1 ? 's' : ''}` : '',
+													segDining.liquorPending > 0 ? `${segDining.liquorPending} liquor pending` : '',
+													segDining.justOpened > 0 ? `${segDining.justOpened} just opened` : ''
+												]
+													.filter(Boolean)
+													.join(' · ')
+											: 'Click to inspect block dining'
+									} →`
+								: lens === 'safety'
+									? `${item.seg.streetName} (${item.seg.between}) · ${
+											segSafety
+												? `${segSafety[0]} ped, ${segSafety[1]} cyc injured${segSafety[2] > 0 ? `, ${segSafety[2]} killed` : ''}`
+												: '0 ped/cyc crashes (24 mo)'
+										}${safetyTag} →`
+									: `${item.seg.streetName} (${item.seg.between}) · ${eff.vacant}/${eff.total} empty (${pct(eff.rate, 1)})${deltaTag}${liveTag}${safetyTag} →`}
 						{@const pillW = Math.max(170, Math.min(SVG_W - MARGIN_LEFT - 24, pillText.length * 6.6 + 28))}
 						{@const pillX = Math.max(MARGIN_LEFT + pillW / 2, Math.min(SVG_W - 16 - pillW / 2, item.mid[0]))}
 						{@const pillY = item.mid[1] < MARGIN_TOP + 34 ? item.mid[1] + 24 : item.mid[1] - 24}
@@ -1497,17 +1568,6 @@
 		flex-wrap: wrap;
 	}
 
-	.bp-meta {
-		font-family: var(--font-mono);
-		font-size: 10.5px;
-		font-weight: 500;
-		letter-spacing: 0.06em;
-		color: var(--ink);
-		background: var(--quiet);
-		padding: 2px 8px;
-		border-radius: 4px;
-	}
-
 	.bp-legend {
 		display: flex;
 		align-items: center;
@@ -1542,14 +1602,6 @@
 		font-size: 10px;
 	}
 
-	.ov-label {
-		color: var(--muted-light);
-		font-size: 9.5px;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		margin-right: 3px;
-	}
-
 	.ov-btn {
 		display: inline-flex;
 		align-items: center;
@@ -1578,11 +1630,6 @@
 		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 	}
 
-	.ov-btn.is-safety.active {
-		background: #fffbeb;
-		color: #92400e;
-	}
-
 	.ov-btn.is-activity.active {
 		background: #f0faf5;
 		color: #0e6e48;
@@ -1593,10 +1640,6 @@
 		height: 6px;
 		border-radius: 50%;
 		display: inline-block;
-	}
-
-	.ov-dot.safety {
-		background: #d97706;
 	}
 
 	.ov-dot.activity {
@@ -1615,11 +1658,6 @@
 		border-bottom: 1px solid var(--rule);
 	}
 
-	.bp-overlay-banner.is-safety {
-		background: #fffbeb;
-		color: #78350f;
-	}
-
 	.bp-overlay-banner.is-activity {
 		background: #f0faf5;
 		color: #0e5a3c;
@@ -1636,14 +1674,6 @@
 		gap: 8px;
 		font-family: var(--font-mono);
 		font-size: 10px;
-	}
-
-	.ob-link {
-		color: inherit;
-		font-weight: 600;
-		text-decoration: underline;
-		text-underline-offset: 2px;
-		white-space: nowrap;
 	}
 
 	.ob-clear {

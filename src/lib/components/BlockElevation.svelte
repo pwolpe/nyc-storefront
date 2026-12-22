@@ -2,6 +2,7 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { warmBlock, warmBuilding } from '$lib/clientCache';
+	import { withLens, type MapLens } from '$lib/lens';
 	import type {
 		BlockLot,
 		BlockNavLinks,
@@ -35,6 +36,8 @@
 		plutoLoaded: boolean;
 		loading: boolean;
 		clusterId: string;
+		lens?: MapLens;
+		diningBbls?: Set<string>;
 	}
 
 	let {
@@ -50,7 +53,9 @@
 		availableYears = [],
 		plutoLoaded,
 		loading,
-		clusterId
+		clusterId,
+		lens = 'storefronts',
+		diningBbls = new Set()
 	}: Props = $props();
 
 	const liveLabels = $derived(getLivePeriodLabels(dofYear));
@@ -178,16 +183,16 @@
 
 			if (e.key === 'ArrowLeft' && spatialNav.left) {
 				e.preventDefault();
-				goto(`/cluster/${spatialNav.left.clusterId}/block/${spatialNav.left.segId}`);
+				goto(withLens(`/cluster/${spatialNav.left.clusterId}/block/${spatialNav.left.segId}`, lens));
 			} else if (e.key === 'ArrowRight' && spatialNav.right) {
 				e.preventDefault();
-				goto(`/cluster/${spatialNav.right.clusterId}/block/${spatialNav.right.segId}`);
+				goto(withLens(`/cluster/${spatialNav.right.clusterId}/block/${spatialNav.right.segId}`, lens));
 			} else if (e.key === 'ArrowUp' && spatialNav.up) {
 				e.preventDefault();
-				goto(`/cluster/${spatialNav.up.clusterId}/block/${spatialNav.up.segId}`);
+				goto(withLens(`/cluster/${spatialNav.up.clusterId}/block/${spatialNav.up.segId}`, lens));
 			} else if (e.key === 'ArrowDown' && spatialNav.down) {
 				e.preventDefault();
-				goto(`/cluster/${spatialNav.down.clusterId}/block/${spatialNav.down.segId}`);
+				goto(withLens(`/cluster/${spatialNav.down.clusterId}/block/${spatialNav.down.segId}`, lens));
 			} else if (e.key === ' ' && timelineYears.length >= 2) {
 				e.preventDefault();
 				togglePlayback();
@@ -530,12 +535,42 @@
 		}
 	}
 
+	function isLotDining(lot: BlockLot): boolean {
+		const cleanBbl = (lot.bbl || '').split('.')[0].trim();
+		if (cleanBbl && diningBbls.has(cleanBbl)) return true;
+		for (const sf of lot.storefronts) {
+			const sb = (sf.bbl || '').split('.')[0].trim();
+			if (sb && diningBbls.has(sb)) return true;
+		}
+		const lotCtx = getLotContext(lot);
+		return lotCtx.tenants.some(
+			(t) =>
+				(t.status === 'active' || t.status === 'recent') &&
+				(t.source === 'DOHMH' || t.source === 'DINING_OUT')
+		);
+	}
+
 	function openBuilding(lot: BlockLot) {
 		selectedLotId = lot.id;
 		const cleanBbl = (lot.bbl || '').split('.')[0].trim();
-		if (/^[1-5]\d{9}$/.test(cleanBbl)) {
-			goto(`/cluster/${clusterId}/block/${segment.id}/building/${cleanBbl}`);
+		if (!/^[1-5]\d{9}$/.test(cleanBbl)) return;
+		const base = `/cluster/${clusterId}/block/${segment.id}/building/${cleanBbl}`;
+		if (lens === 'safety') {
+			goto(`${base}?from=safety`);
+			return;
 		}
+		if (lens === 'dining') {
+			const foodTenant = getLotContext(lot).tenants.find(
+				(t) =>
+					(t.status === 'active' || t.status === 'recent') &&
+					(t.source === 'DOHMH' || t.source === 'DINING_OUT')
+			);
+			if (foodTenant?.name) {
+				goto(`${base}?tenant=${encodeURIComponent(foodTenant.name)}`);
+				return;
+			}
+		}
+		goto(base);
 	}
 
 	const rawEndA = $derived(flipHoriz ? segment.endB : segment.endA);
@@ -767,7 +802,7 @@
 		{#if spatialNav.up}
 			<div class="edge-row top-edge">
 				<a
-					href="/cluster/{spatialNav.up.clusterId}/block/{spatialNav.up.segId}"
+					href={withLens(`/cluster/${spatialNav.up.clusterId}/block/${spatialNav.up.segId}`, lens)}
 					class="edge-link"
 					title="Step up to {spatialNav.up.streetName} ({spatialNav.up.between})"
 				>
@@ -782,7 +817,7 @@
 				<div class="side-rail">
 					{#if spatialNav.left}
 						<a
-							href="/cluster/{spatialNav.left.clusterId}/block/{spatialNav.left.segId}"
+							href={withLens(`/cluster/${spatialNav.left.clusterId}/block/${spatialNav.left.segId}`, lens)}
 							class="side-arrow left"
 							aria-label="Previous block: {spatialNav.left.streetName} ({spatialNav.left.between})"
 							title="← {spatialNav.left.streetName} ({spatialNav.left.between})"
@@ -835,8 +870,8 @@
 								class:is-redev={isRedev}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
-								class:spot-dim={spotlight !== null && !lotMatchesSpotlight(lot, spotlight)}
-								class:spot-hit={spotlight !== null && lotMatchesSpotlight(lot, spotlight)}
+								class:spot-dim={(spotlight !== null && !lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && !isLotDining(lot))}
+								class:spot-hit={(spotlight !== null && lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && isLotDining(lot))}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
 								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isClosedLive && lotClosing ? ` · ${lotClosing.kind === 'evicted' ? 'Evicted' : 'Closed'} since ${dofYear}: ${lotClosing.label} (${lotClosing.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
@@ -904,7 +939,7 @@
 					<div class="roadway">
 						{#if spatialNav.turnLeft}
 							<a
-								href="/cluster/{spatialNav.turnLeft.clusterId}/block/{spatialNav.turnLeft.segId}"
+								href={withLens(`/cluster/${spatialNav.turnLeft.clusterId}/block/${spatialNav.turnLeft.segId}`, lens)}
 								class="cross-end left clickable"
 								onmouseenter={() => warmBlock(spatialNav.turnLeft!.clusterId, spatialNav.turnLeft!.segId)}
 								title="Turn onto {spatialNav.turnLeft.streetName} ({spatialNav.turnLeft.between})"
@@ -926,7 +961,7 @@
 
 						{#if spatialNav.turnRight}
 							<a
-								href="/cluster/{spatialNav.turnRight.clusterId}/block/{spatialNav.turnRight.segId}"
+								href={withLens(`/cluster/${spatialNav.turnRight.clusterId}/block/${spatialNav.turnRight.segId}`, lens)}
 								class="cross-end right clickable"
 								onmouseenter={() => warmBlock(spatialNav.turnRight!.clusterId, spatialNav.turnRight!.segId)}
 								title="Turn onto {spatialNav.turnRight.streetName} ({spatialNav.turnRight.between})"
@@ -973,8 +1008,8 @@
 								class:is-redev={isRedev}
 								class:flip-emptied={flipState === 'emptied'}
 								class:flip-filled={flipState === 'filled'}
-								class:spot-dim={spotlight !== null && !lotMatchesSpotlight(lot, spotlight)}
-								class:spot-hit={spotlight !== null && lotMatchesSpotlight(lot, spotlight)}
+								class:spot-dim={(spotlight !== null && !lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && !isLotDining(lot))}
+								class:spot-hit={(spotlight !== null && lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && isLotDining(lot))}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
 								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isClosedLive && lotClosing ? ` · ${lotClosing.kind === 'evicted' ? 'Evicted' : 'Closed'} since ${dofYear}: ${lotClosing.label} (${lotClosing.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
@@ -1052,7 +1087,7 @@
 				<div class="side-rail">
 					{#if spatialNav.right}
 						<a
-							href="/cluster/{spatialNav.right.clusterId}/block/{spatialNav.right.segId}"
+							href={withLens(`/cluster/${spatialNav.right.clusterId}/block/${spatialNav.right.segId}`, lens)}
 							class="side-arrow right"
 							aria-label="Next block: {spatialNav.right.streetName} ({spatialNav.right.between})"
 							title="{spatialNav.right.streetName} ({spatialNav.right.between}) →"
@@ -1068,7 +1103,7 @@
 		{#if spatialNav.down}
 			<div class="edge-row bottom-edge">
 				<a
-					href="/cluster/{spatialNav.down.clusterId}/block/{spatialNav.down.segId}"
+					href={withLens(`/cluster/${spatialNav.down.clusterId}/block/${spatialNav.down.segId}`, lens)}
 					class="edge-link"
 					title="Step down to {spatialNav.down.streetName} ({spatialNav.down.between})"
 				>

@@ -1,9 +1,27 @@
 <script lang="ts">
+	import { page } from '$app/state';
 	import type { PageData } from './$types';
+	import { parseMapLens, type MapLens } from '$lib/lens';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import CityMap from '$lib/components/CityMap.svelte';
 
 	let { data }: { data: PageData } = $props();
+
+	let activeLens = $state<MapLens>('storefronts');
+
+	$effect(() => {
+		activeLens = parseMapLens(page.url.searchParams.get('lens'));
+	});
+
+	function handleLensChange(next: MapLens) {
+		activeLens = next;
+		if (typeof window !== 'undefined') {
+			const u = new URL(window.location.href);
+			if (next === 'storefronts') u.searchParams.delete('lens');
+			else u.searchParams.set('lens', next);
+			window.history.replaceState({}, '', u.toString());
+		}
+	}
 </script>
 
 <svelte:head>
@@ -30,9 +48,19 @@
 </svelte:head>
 
 <div class="shell">
-	<TopBar cityRate={data.clustersData.meta.citywideRate} clustersData={data.clustersData} />
+	<TopBar
+		cityRate={data.clustersData.meta.citywideRate}
+		clustersData={data.clustersData}
+		lens={activeLens}
+		onLensChange={handleLensChange}
+	/>
 	<main class="stage">
-		<CityMap clustersData={data.clustersData} comptroller={data.comptroller} />
+		<CityMap
+			clustersData={data.clustersData}
+			comptroller={data.comptroller}
+			lens={activeLens}
+			onLensChange={handleLensChange}
+		/>
 	</main>
 </div>
 

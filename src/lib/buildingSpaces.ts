@@ -194,6 +194,22 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 		.replace(/\s+/g, ' ')
 		.trim();
 
+	// Collapse space-separated NYC house-number ranges ("54 56 GANSEVOORT ST" -> "54-56 GANSEVOORT ST",
+	// "79 81 MACDOUGAL ST" -> "79-81 MACDOUGAL ST") without mangling numbered streets like "10 12 AVE".
+	const spaceRangeM = s.match(/^(\d{1,4})\s+(\d{1,4})\s+([A-Za-z].+)$/);
+	if (spaceRangeM) {
+		const a = parseInt(spaceRangeM[1], 10);
+		const b = parseInt(spaceRangeM[2], 10);
+		const rest = spaceRangeM[3].trim();
+		const firstRestWord = rest.split(/\s+/)[0]?.toUpperCase() || '';
+		const isStreetTypeWord = /^(ST|STR|STREET|AVE|AV|AVENUE|BLVD|BOULEVARD|PL|PLACE|RD|ROAD|PKWY|LN|DR|SQ|ST\.|AVE\.)$/.test(
+			firstRestWord
+		);
+		if (b > a && b - a <= 20 && !isStreetTypeWord) {
+			s = `${a}-${b} ${rest}`;
+		}
+	}
+
 	// Must begin with a house number (e.g. "262", "89A", or "127-129") followed by a street name
 	const m = s.match(/^(\d+[A-Za-z]?(?:-\d+[A-Za-z]?)?)\s+(.+)$/);
 	if (!m) return null;
@@ -220,6 +236,19 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 			/\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH)\b/g,
 			(w) => WORD_TO_NUM[w] || w
 		);
+
+	// Collapse duplicated DOF/GeoSearch street phrases like "GREENWICH AVENUE GREENWICH AVE"
+	// or "MACDOUGAL ST MACDOUGAL STREET" so they never spawn phantom duplicate frontages.
+	const dedupeStreetStr = streetRaw
+		.replace(/\bSTREET\b/g, 'ST')
+		.replace(/\bAVENUE\b/g, 'AVE')
+		.replace(/\bBOULEVARD\b/g, 'BLVD')
+		.replace(/\bPLACE\b/g, 'PL')
+		.replace(/\bROAD\b/g, 'RD');
+	const dupHalf = dedupeStreetStr.match(/^(.{3,}?)\s+\1$/);
+	if (dupHalf) {
+		streetRaw = dupHalf[1].trim();
+	}
 
 	const rawTokens = streetRaw.split(/\s+/).filter(Boolean);
 	if (rawTokens.length === 0) return null;
@@ -539,8 +568,31 @@ export function extractBuildingFrontages(opts: {
 		}
 	}
 
+	// Prune redundant non-primary overlapping range frontages on the same street (e.g. "52-56 Gansevoort"
+	// or "54-56 Gansevoort St" when "52-58 Gansevoort St", "52 Gansevoort St", and "54 Gansevoort St" exist)
+	// unless that range carries a unique City Marshal eviction.
+	const streetStem = (f: BuildingFrontage) =>
+		f.compactStreetKey.replace(/(st|ave|blvd|pl|rd|pkwy|ln|sq)$/, '');
+
+	const allRaw = [...map.values()];
+	const all = allRaw.filter((cand) => {
+		if (cand.isPrimary || cand.hasMarshalEviction) return true;
+		if (!cand.houseRange || cand.houseRange[1] <= cand.houseRange[0]) return true;
+		const [cLo, cHi] = cand.houseRange;
+		const cStem = streetStem(cand);
+		const subsumedOrOverlapped = allRaw.some((other) => {
+			if (other.compactKey === cand.compactKey || !other.houseRange) return false;
+			if (streetStem(other) !== cStem) return false;
+			const [oLo, oHi] = other.houseRange;
+			// Overlapped by the primary range or by specific single-doorway bays inside this range
+			const withinPrimary = other.isPrimary && cLo >= oLo && cHi <= oHi;
+			const containsSingleDoor = oLo === oHi && oLo >= cLo && oLo <= cHi;
+			return withinPrimary || containsSingleDoor;
+		});
+		return !subsumedOrOverlapped;
+	});
+
 	// Keep primary first, then sort alternates by Marshal relevance / most-recent DOF year / address order
-	const all = [...map.values()];
 	all.sort((a, b) => {
 		if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
 		if (a.hasMarshalEviction !== b.hasMarshalEviction) return a.hasMarshalEviction ? -1 : 1;

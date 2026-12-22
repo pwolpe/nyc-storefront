@@ -244,6 +244,33 @@ export function cleanArchiveBusinessName(dba?: string | null, legalname?: string
 		.replace(/\b(Nyc|Bbq|Cvs|Usa|Dba|Ii|Iii)\b/g, (m) => m.toUpperCase());
 }
 
+const SLA_HOLDING_ENTITY_RE =
+	/\b(MANAGEMENT|MGMT|HOLDINGS?|VENTURES?|PARTNERS|ASSOCIATES|ENTERPRISES?|OPERATING|HOSPITALITY|RESTAURANT\s+GROUP|FOOD\s+GROUP|PROPERTIES|REALTY|EQUITIES|CAPITAL)\b/i;
+
+/**
+ * NYS SLA Active (`9s3h-dpkz`) often leaves `dba` blank and lists only the restaurant's corporate
+ * holding entity in `legalname` (e.g. `TAPESTRY MANAGEMENT LLC` for Semma at 60 Greenwich Ave).
+ * When an active DOHMH/Dining Out restaurant already exists at that building — or the legal name
+ * is clearly a holding/management/address LLC — skip creating a phantom second storefront.
+ */
+export function isDbaLessSlaHoldingEntity(
+	dba?: string | null,
+	legalname?: string | null,
+	hasExistingActiveFoodTenant = false
+): boolean {
+	const rawDba = (dba || '').trim();
+	const hasRealDba = Boolean(
+		rawDba && !/^(?:n\/a|none|null|unknown|same|dba|tbd|\.+|-+)$/i.test(rawDba)
+	);
+	if (hasRealDba) return false;
+	const rawLegal = (legalname || '').trim();
+	if (!rawLegal) return true;
+	if (hasExistingActiveFoodTenant) return true;
+	if (SLA_HOLDING_ENTITY_RE.test(rawLegal)) return true;
+	if (/^\d+[A-Z]?(?:-\d+)?\s+[A-Z]/i.test(rawLegal)) return true;
+	return false;
+}
+
 export interface ParsedFormerTenant {
 	name: string;
 	category: string;

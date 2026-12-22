@@ -4,6 +4,7 @@ import {
 	addressMatchesBuildingFrontages,
 	cleanArchiveBusinessName,
 	extractPremisesBayHint,
+	isDbaLessSlaHoldingEntity,
 	parseFormerTenantLines
 } from '../src/lib/historicalTenants.ts';
 import { diffAndArchiveVanishedTenants } from '../src/lib/tenantHistoryDiff.js';
@@ -46,6 +47,19 @@ test('cleanArchiveBusinessName preserves short iconic names like Co. and strips 
 	assert.equal(cleanArchiveBusinessName('GRAND SICHUAN INTL INC', null), 'Grand Sichuan Intl');
 	assert.equal(cleanArchiveBusinessName('N/A', 'OXFORD CLEANERS CORP.'), 'Oxford Cleaners');
 	assert.equal(cleanArchiveBusinessName('NULL', 'NULL'), '');
+});
+
+test('isDbaLessSlaHoldingEntity filters DBA-less SLA LLCs (like Semma / Tapestry Management LLC) while keeping real DBAs', () => {
+	// Semma at 60 Greenwich Ave: SLA lists legalname TAPESTRY MANAGEMENT LLC with blank DBA
+	assert.equal(isDbaLessSlaHoldingEntity(undefined, 'TAPESTRY MANAGEMENT LLC', true), true);
+	assert.equal(isDbaLessSlaHoldingEntity('', 'TAPESTRY MANAGEMENT LLC', false), true);
+	assert.equal(isDbaLessSlaHoldingEntity('', '60 GREENWICH HOSPITALITY LLC', false), true);
+	assert.equal(isDbaLessSlaHoldingEntity(null, 'BLEECKER FOOD VENTURES LLC', true), true);
+	// Real consumer DBAs are always kept even when another restaurant exists on the lot (Somssi + Dante)
+	assert.equal(isDbaLessSlaHoldingEntity('SOMSSI', '79 MACDOUGAL HOSPITALITY LLC', true), false);
+	assert.equal(isDbaLessSlaHoldingEntity('DANTE', 'CAFFE DANTE LLC', true), false);
+	// Standalone real restaurant name in legalname with no existing food tenant at the door is still allowed
+	assert.equal(isDbaLessSlaHoldingEntity('', 'LUPA OSTERIA ROMANA LLC', false), false);
 });
 
 test('parseFormerTenantLines extracts 3-field and 4-field FORMER records (including replacedBy & address)', () => {

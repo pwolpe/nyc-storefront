@@ -40,6 +40,7 @@
 				'NYC DOT Bi-Annual Pedestrian Foot Traffic',
 				'NYC Planning Housing Pipeline (2020–2026)',
 				'NYC Flood Vulnerability Index',
+				'NYPD Motor Vehicle Collisions (Pedestrian & Cyclist Injuries)',
 				'DOT Vision Zero 2029 Corridors, Corners & SIPs'
 			]
 		},
@@ -48,7 +49,9 @@
 			items: [
 				'DOHMH Restaurant Inspections, Letter Grades & Daily History Archive',
 				'DCWP Operating Businesses',
-				'NYS SLA Active & Inactive Licenses (1981–present)',
+				'NYS SLA Active, Pending & Inactive Licenses (1981–present)',
+				'NYC Dining Opening Radar (New Permits + Pending Liquor)',
+				'Michelin Guide NYC & James Beard Awards (Public Honors)',
 				'NYC Historical Sidewalk Cafés',
 				'Dining Out NYC & Open Restaurants Archive',
 				'NYS Retail Food & OCM Cannabis Licenses',
@@ -150,8 +153,10 @@
 								href="https://tile.loc.gov/storage-services/service/ll/usrep/usrep541/usrep541267/usrep541267.pdf"
 								target="_blank"
 								rel="noopener noreferrer"><em>Vieth v. Jubelirer</em> ↗</a
-							>). Every block is raycast live from MapPLUTO with a playable 2019–{liveLabels.currentYear}
-							Time Machine and one-tap <em>Walk My Block</em> GPS mode.
+							>). Switch seamlessly between <strong>Storefronts</strong>, <strong>Dining</strong>,
+							and <strong>Street Safety</strong> lenses across City, Cluster, and Block views, with a
+							playable 2019–{liveLabels.currentYear} Time Machine and one-tap <em>Walk My Block</em>
+							GPS mode.
 						</p>
 					</div>
 
@@ -160,7 +165,9 @@
 						<p>
 							Annual NYC DOF landlord filings (scrubbed of ~1,700 duplicate Feb/June reports and
 							corrupted 2023+ codes) update in real time with post-{dofYear} reopenings, evictions,
-							DOB/SLA filings, and Vision-AI verified community photo check-ins across the
+							DOB/SLA filings, a dedicated <a href="/pulse?view=dining">Dining Radar</a> (new
+							restaurant permits, pending liquor licenses &amp; Michelin/James Beard honors), and
+							Vision-AI verified community photo check-ins across the
 							<a href="/">Map</a>, <a href="/pulse">Pulse</a>, and <a href="/trends">Trends</a>.
 						</p>
 					</div>

@@ -1008,6 +1008,213 @@ export interface BuildingAcrisItem {
 	amount: number | null;
 }
 
+export type MichelinTier = '3-star' | '2-star' | '1-star' | 'bib-gourmand';
+
+export interface DiningHonorBadge {
+	name: string;
+	michelin: MichelinTier | null;
+	michelinUrl: string | null;
+	jamesBeard: string | null;
+	jamesBeardYear: number | null;
+	jamesBeardUrl: string | null;
+	cuisine: string;
+	price: string;
+}
+
+export interface DiningHonorItem extends DiningHonorBadge {
+	bbl: string;
+	cid: string;
+	sid: string;
+	address: string;
+	borough: string;
+	clusterName: string;
+	lat: number;
+	lng: number;
+}
+
+export type DiningRadarStage = 'just_opened' | 'liquor_pending' | 'buildout';
+
+export interface DiningRadarItem {
+	name: string;
+	stage: DiningRadarStage;
+	bbl: string;
+	cid: string;
+	sid: string;
+	address: string;
+	borough: string;
+	clusterName: string;
+	lat: number;
+	lng: number;
+	cuisine: string | null;
+	licenseType: string | null;
+	date: string | null;
+	sources: string[];
+	detail: string;
+	previousTenant: string | null;
+	previousPeriod: string | null;
+	previousTenants: string[];
+	formerHonor: string | null;
+}
+
+export interface DiningRadarCorridor {
+	cid: string;
+	clusterName: string;
+	borough: string;
+	total: number;
+	justOpened: number;
+	liquorPending: number;
+	buildout: number;
+	withHistory: number;
+}
+
+export interface DiningMapPointProps {
+	kind: 'michelin_star' | 'bib_or_beard' | 'just_opened' | 'liquor_pending';
+	name: string;
+	bbl: string;
+	cid: string;
+	sid: string;
+	address: string;
+	borough: string;
+	clusterName: string;
+	badge: string;
+	cuisine: string;
+	previousTenant: string | null;
+	date: string | null;
+}
+
+export interface DiningClusterSummary {
+	honors: number;
+	michelinStars: number;
+	justOpened: number;
+	liquorPending: number;
+	buildout: number;
+	total: number;
+	topNames: string[];
+}
+
+export interface DiningSegmentSummary {
+	honors: number;
+	michelinStars: number;
+	justOpened: number;
+	liquorPending: number;
+	total: number;
+}
+
+export interface DiningRadarApiResponse {
+	honors: {
+		syncedAt: string;
+		total: number;
+		michelinCount: number;
+		jamesBeardCount: number;
+		items: DiningHonorItem[];
+	};
+	radar: {
+		generatedAt: string;
+		sinceDate: string;
+		totals: {
+			total: number;
+			justOpened: number;
+			liquorPending: number;
+			buildout: number;
+			withHistory: number;
+			formerHonorRooms: number;
+			corridors: number;
+		};
+		topCorridors: DiningRadarCorridor[];
+		items: DiningRadarItem[];
+	};
+	byCluster: Record<string, DiningClusterSummary>;
+	bySegment: Record<string, DiningSegmentSummary>;
+	mapPoints: GeoJSON.FeatureCollection<GeoJSON.Point, DiningMapPointProps>;
+}
+
+export interface SafetyClusterStats {
+	cid: string;
+	clusterName: string;
+	borough: string;
+	pedInjured: number;
+	cycInjured: number;
+	killed: number;
+	crashes: number;
+	vzCorridorPct: number;
+	vzPriorityIntersections: number;
+	vzCorridors: string[];
+	topCorner: string | null;
+	topCornerCrashes: number;
+}
+
+export interface SafetyHotspot {
+	cid: string;
+	sid: string;
+	borough: string;
+	clusterName: string;
+	label: string;
+	lat: number;
+	lng: number;
+	pedInjured: number;
+	cycInjured: number;
+	killed: number;
+	crashes: number;
+	latestDate: string;
+}
+
+export interface SafetyIndexFile {
+	generatedAt: string;
+	sinceDate: string;
+	latestCrashDate: string;
+	totals: {
+		cityPedInjured: number;
+		cityCycInjured: number;
+		cityKilled: number;
+		cityCrashes: number;
+		corridorCrashes: number;
+		corridorPedInjured: number;
+		corridorCycInjured: number;
+		corridorKilled: number;
+		hotspotCount: number;
+		oldestShedCount: number;
+	};
+	topClusters: Array<{
+		cid: string;
+		clusterName: string;
+		borough: string;
+		pedInjured: number;
+		cycInjured: number;
+		killed: number;
+		crashes: number;
+		vzCorridorPct: number;
+		topCorner: string | null;
+	}>;
+	byCluster: Record<string, SafetyClusterStats>;
+	bySegment: Record<string, [number, number, number, number]>;
+	hotspots: SafetyHotspot[];
+}
+
+export interface SafetyHotspotPointProps {
+	cid: string;
+	sid: string;
+	borough: string;
+	clusterName: string;
+	label: string;
+	pedInjured: number;
+	cycInjured: number;
+	killed: number;
+	crashes: number;
+	latestDate: string;
+	severity: 'fatal' | 'severe' | 'high';
+}
+
+export interface SafetyApiResponse {
+	generatedAt: string;
+	sinceDate: string;
+	latestCrashDate: string;
+	totals: SafetyIndexFile['totals'];
+	topClusters: SafetyIndexFile['topClusters'];
+	byCluster: Record<string, SafetyClusterStats>;
+	hotspotPoints: GeoJSON.FeatureCollection<GeoJSON.Point, SafetyHotspotPointProps>;
+	vzCorridors: GeoJSON.FeatureCollection;
+}
+
 export interface BuildingDossier {
 	/** True when the NYC DOF storefront lookup failed or timed out: dofHistory is unknown, not empty. */
 	dofUnavailable?: boolean;
@@ -1059,6 +1266,7 @@ export interface BuildingDossier {
 	permits: BuildingPermitItem[];
 	activeSidewalkShed?: import('./buildingSignals').ActiveSidewalkShed | null;
 	diningOutCafe?: string | null;
+	diningHonors?: DiningHonorBadge[];
 	acris?: BuildingAcrisItem[];
 	lastSale?: { date: string; amount: number } | null;
 	latestMortgage?: { date: string; amount: number; label: string } | null;

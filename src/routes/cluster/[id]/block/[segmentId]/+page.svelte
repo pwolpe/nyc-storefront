@@ -1,7 +1,17 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { page } from '$app/state';
 	import type { PageData } from './$types';
-	import type { BlockLot, BlockLotsResponse, BlockTenantInfo, BlockTenantsResponse } from '$lib/types';
+	import type {
+		BlockLot,
+		BlockLotsResponse,
+		BlockTenantInfo,
+		BlockTenantsResponse,
+		DiningHonorItem,
+		DiningRadarItem,
+		SafetyHotspot
+	} from '$lib/types';
+	import { parseMapLens, withLens, type MapLens } from '$lib/lens';
 	import { pct, rateTone, signedNum } from '$lib/format';
 	import {
 		blockTenantsClientCache,
@@ -22,6 +32,66 @@
 
 	const cluster = $derived(data.shard.cluster);
 	const seg = $derived(data.segment);
+
+	let activeLens = $state<MapLens>('storefronts');
+	let blockDiningData = $state<{
+		clusterId: string;
+		honors: DiningHonorItem[];
+		radar: DiningRadarItem[];
+	} | null>(null);
+	let blockSafetyData = $state<{
+		segmentId: string;
+		sinceDate: string;
+		latestCrashDate: string;
+		segment: { pedInjured: number; cycInjured: number; killed: number; crashes: number };
+		hotspots: SafetyHotspot[];
+	} | null>(null);
+
+	async function loadBlockDining(cid: string) {
+		if (blockDiningData?.clusterId === cid) return;
+		try {
+			const res = await fetch(`/api/dining-radar?cluster=${encodeURIComponent(cid)}`);
+			if (res.ok) blockDiningData = await res.json();
+		} catch {
+			// non-fatal
+		}
+	}
+
+	async function loadBlockSafety(sid: string, cid: string) {
+		if (blockSafetyData?.segmentId === sid) return;
+		try {
+			const res = await fetch(
+				`/api/safety?segment=${encodeURIComponent(sid)}&cluster=${encodeURIComponent(cid)}`
+			);
+			if (res.ok) {
+				const raw = await res.json();
+				blockSafetyData = { segmentId: sid, ...raw };
+			}
+		} catch {
+			// non-fatal
+		}
+	}
+
+	function setLens(next: MapLens) {
+		activeLens = next;
+		if (typeof window !== 'undefined') {
+			const u = new URL(window.location.href);
+			if (next === 'storefronts') u.searchParams.delete('lens');
+			else u.searchParams.set('lens', next);
+			window.history.replaceState({}, '', u.toString());
+		}
+		if (next === 'dining') void loadBlockDining(cluster.id);
+		if (next === 'safety') void loadBlockSafety(seg.id, cluster.id);
+	}
+
+	$effect(() => {
+		const cid = cluster.id;
+		const sid = seg.id;
+		const urlLens = parseMapLens(page.url.searchParams.get('lens'));
+		activeLens = urlLens;
+		if (urlLens === 'dining') void loadBlockDining(cid);
+		if (urlLens === 'safety') void loadBlockSafety(sid, cid);
+	});
 	const vzCluster = $derived(data.corridorContext?.byCluster?.[cluster.id]?.visionZero ?? null);
 	const vzCorridorName = $derived(vzCluster?.segmentCorridor?.[seg.id] ?? null);
 	const vzCorridorMeta = $derived(
@@ -420,6 +490,87 @@
 	);
 	const plutoLoaded = $derived(Boolean(lotsData && lotsData.segmentId === seg.id && lotsData.plutoLoaded));
 
+	// Dining lens rollup for this exact block (combines Michelin/Beard, Dining Radar, and DOHMH restaurants on block lots)
+	const blockDiningRoster = $derived.by(() => {
+		const allLots = [...activeSideA, ...activeSideB];
+		const lotByBbl = new Map<string, BlockLot>();
+		for (const l of allLots) {
+			const b = (l.bbl || '').split('.')[0].trim();
+			if (b) lotByBbl.set(b, l);
+			for (const sf of l.storefronts) {
+				const sb = (sf.bbl || '').split('.')[0].trim();
+				if (sb && !lotByBbl.has(sb)) lotByBbl.set(sb, l);
+			}
+		}
+
+		const items: Array<{
+			name: string;
+			bbl: string;
+			address: string;
+			tag: string;
+			tone: 'honor' | 'pending' | 'opened' | 'food';
+			previousTenant?: string | null;
+		}> = [];
+		const seen = new Set<string>();
+		const push = (it: (typeof items)[number]) => {
+			const k = `${it.bbl}:${it.name.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+			if (seen.has(k)) return;
+			seen.add(k);
+			items.push(it);
+		};
+
+		if (blockDiningData?.clusterId === cluster.id) {
+			for (const h of blockDiningData.honors) {
+				if (h.sid !== seg.id && !lotByBbl.has(h.bbl)) continue;
+				const lbl =
+					h.michelin === '3-star'
+						? '★★★ Michelin'
+						: h.michelin === '2-star'
+							? '★★ Michelin'
+							: h.michelin === '1-star'
+								? '★ Michelin'
+								: h.michelin === 'bib-gourmand'
+									? 'Bib Gourmand'
+									: 'James Beard';
+				push({ name: h.name, bbl: h.bbl, address: h.address, tag: lbl, tone: 'honor' });
+			}
+			for (const r of blockDiningData.radar) {
+				if (r.sid !== seg.id && !lotByBbl.has(r.bbl)) continue;
+				push({
+					name: r.name,
+					bbl: r.bbl,
+					address: r.address,
+					tag: r.stage === 'liquor_pending' ? 'Liquor Pending' : r.stage === 'just_opened' ? 'Just Opened' : 'Buildout',
+					tone: r.stage === 'liquor_pending' ? 'pending' : 'opened',
+					previousTenant: r.previousTenant
+				});
+			}
+		}
+
+		for (const [b, lot] of lotByBbl.entries()) {
+			const info = tenantsByBbl[b];
+			if (!info?.tenants) continue;
+			for (const t of info.tenants) {
+				if (t.status !== 'active' && t.status !== 'recent') continue;
+				if (t.source !== 'DOHMH' && t.source !== 'DINING_OUT') continue;
+				push({
+					name: t.name,
+					bbl: lot.bbl || b,
+					address: lot.address,
+					tag: t.category || 'Restaurant',
+					tone: 'food'
+				});
+			}
+		}
+
+		return items;
+	});
+
+	const blockDiningBbls = $derived.by(() => new Set(blockDiningRoster.map((x) => x.bbl)));
+	const activeBlockSafety = $derived(
+		blockSafetyData?.segmentId === seg.id ? blockSafetyData : null
+	);
+
 	// Non-blocking enrichment: immediately seed with 0ms pre-baked business names from SSR lotsData,
 	// then hydrate 2019–2025 Time Machine & live Socrata updates (with 0ms client cache on revisit!)
 	$effect(() => {
@@ -605,6 +756,8 @@
 			label: `${seg.streetName} (${seg.between})`,
 			rate: blockCurrentStats.rate
 		}}
+		lens={activeLens}
+		onLensChange={setLens}
 	/>
 
 	<main class="container block-body">
@@ -612,7 +765,7 @@
 		<header class="block-hero">
 			<div class="hero-top-row">
 				<div class="hero-crumb">
-					<a href="/cluster/{cluster.id}" class="back-link">← {cluster.name}</a>
+					<a href={withLens(`/cluster/${cluster.id}`, activeLens)} class="back-link">← {cluster.name}</a>
 					<span class="dot-sep">·</span>
 					<span>{cluster.borough}</span>
 					{#if seg.dividingClusters.length > 0}
@@ -714,7 +867,59 @@
 			</div>
 		</header>
 
-		{#if blockNote || blockNoteStreaming}
+		{#if activeLens === 'dining'}
+			<aside class="lens-banner surface is-dining" aria-label="Dining on this block">
+				<div class="lb-head">
+					<span class="lb-kicker">★ Dining on {seg.streetName} ({displayBetween})</span>
+					<span class="lb-meta">{blockDiningRoster.length} {blockDiningRoster.length === 1 ? 'spot' : 'spots'} highlighted below</span>
+				</div>
+				{#if blockDiningRoster.length > 0}
+					<div class="lb-chips">
+						{#each blockDiningRoster.slice(0, 14) as spot (spot.bbl + spot.name)}
+							<a
+								href="/cluster/{cluster.id}/block/{seg.id}/building/{spot.bbl}?tenant={encodeURIComponent(spot.name)}"
+								class="lb-chip tone-{spot.tone}"
+								title="{spot.name} at {spot.address}{spot.previousTenant ? ` · Previously: ${spot.previousTenant}` : ''}"
+							>
+								<strong>{spot.name}</strong>
+								<span>{spot.tag}</span>
+							</a>
+						{/each}
+					</div>
+				{:else}
+					<p class="lb-empty">No active restaurants or pending liquor licenses indexed on this block. Use ←→↑↓ to walk adjacent blocks.</p>
+				{/if}
+			</aside>
+		{:else if activeLens === 'safety'}
+			<aside class="lens-banner surface is-safety" aria-label="Block street safety">
+				<div class="lb-head">
+					<span class="lb-kicker">Street Safety · NYPD Collisions (24 mo) &amp; Vision Zero</span>
+					{#if vzCorridorName}
+						<span class="lb-meta">Vision Zero 2029 Corridor ({vzCorridorName})</span>
+					{/if}
+				</div>
+				{#if activeBlockSafety}
+					{@const s = activeBlockSafety.segment}
+					<div class="lb-safety-stats">
+						<span><b>{s.pedInjured}</b> pedestrians injured</span>
+						<span>·</span>
+						<span><b>{s.cycInjured}</b> cyclists injured</span>
+						<span>·</span>
+						<span class:is-fatal={s.killed > 0}><b>{s.killed}</b> killed</span>
+						{#if activeBlockSafety.hotspots.length > 0}
+							<span>·</span>
+							<span>Hotspot: <b>{activeBlockSafety.hotspots[0].label}</b></span>
+						{/if}
+						{#if vzPriorityCorner}
+							<span>·</span>
+							<span>DOT Priority Corner ({vzPriorityCorner})</span>
+						{/if}
+					</div>
+				{:else}
+					<p class="lb-empty">Loading NYPD pedestrian &amp; cyclist collision history for this block…</p>
+				{/if}
+			</aside>
+		{:else if blockNote || blockNoteStreaming}
 			<aside class="block-note surface" aria-label="Block summary">
 				<span class="bn-kicker">✦ Block Note</span>
 				{#if blockNote}
@@ -733,6 +938,8 @@
 			shardSegments={data.shard.segments}
 			sideA={activeSideA}
 			sideB={activeSideB}
+			lens={activeLens}
+			diningBbls={blockDiningBbls}
 			{tenantsByBbl}
 			{openingsByBbl}
 			{closingsByBbl}
@@ -999,5 +1206,124 @@
 			font-size: 12px;
 			line-height: 1.45;
 		}
+	}
+
+	.lens-banner {
+		padding: 10px 14px;
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+	}
+
+	.lens-banner.is-dining {
+		border-left: 3px solid #ca8a04;
+	}
+
+	.lens-banner.is-safety {
+		border-left: 3px solid #be123c;
+	}
+
+	.lb-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+
+	.lb-kicker {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--ink);
+	}
+
+	.lb-meta {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
+	}
+
+	.lb-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.lb-chip {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 5px;
+		padding: 3px 8px;
+		border-radius: 5px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		text-decoration: none;
+		color: var(--ink);
+		font-size: 11.5px;
+	}
+
+	.lb-chip:hover {
+		border-color: var(--ink);
+	}
+
+	.lb-chip span {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		color: var(--muted);
+	}
+
+	.lb-chip.tone-honor {
+		background: #fefce8;
+		border-color: rgba(161, 98, 7, 0.35);
+	}
+
+	.lb-chip.tone-honor span {
+		color: #854d0e;
+		font-weight: 700;
+	}
+
+	.lb-chip.tone-pending {
+		background: #fffbeb;
+		border-color: rgba(180, 83, 9, 0.3);
+	}
+
+	.lb-chip.tone-pending span {
+		color: #b45309;
+	}
+
+	.lb-chip.tone-opened {
+		background: #ecfdf5;
+		border-color: rgba(14, 124, 79, 0.25);
+	}
+
+	.lb-chip.tone-opened span {
+		color: #0e7c4f;
+	}
+
+	.lb-safety-stats {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		font-size: 12px;
+		color: var(--ink-soft);
+	}
+
+	.lb-safety-stats b {
+		color: var(--ink);
+		font-family: var(--font-mono);
+	}
+
+	.lb-safety-stats .is-fatal b {
+		color: #be123c;
+	}
+
+	.lb-empty {
+		margin: 0;
+		font-size: 12px;
+		color: var(--muted);
 	}
 </style>

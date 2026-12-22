@@ -12,6 +12,7 @@
 	import { getClusterShard, warmAcris, warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
 	import { frontageSlugFromAddress } from '$lib/buildingSpaces';
 	import { parseManagerSearchQuery } from '$lib/managingAgent';
+	import { withLens, type MapLens } from '$lib/lens';
 
 	interface Props {
 		cityRate: number;
@@ -20,6 +21,8 @@
 		block?: { id: string; label: string; rate: number } | null;
 		building?: { bbl: string; label: string } | null;
 		section?: string | null;
+		lens?: MapLens;
+		onLensChange?: ((next: MapLens) => void) | null;
 	}
 
 	let {
@@ -28,7 +31,9 @@
 		cluster = null,
 		block = null,
 		building = null,
-		section = null
+		section = null,
+		lens = 'storefronts',
+		onLensChange = null
 	}: Props = $props();
 
 	interface GeoSuggestion {
@@ -858,7 +863,7 @@
 <header class="topbar">
 	<div class="bar-left">
 		<nav class="crumbs" aria-label="Breadcrumb">
-			<a href="/" class="crumb root" class:current={!cluster && !section} title="NYC Storefront Vacancy">
+			<a href={withLens('/', lens)} class="crumb root" class:current={!cluster && !section} title="NYC Storefront Vacancy">
 				<svg
 					class="glaser-mark"
 					viewBox="0 0 40 40"
@@ -885,7 +890,7 @@
 
 			{#if cluster}
 				<span class="sep" aria-hidden="true">/</span>
-				<a href="/cluster/{cluster.id}" class="crumb" class:current={!block} title={cluster.name}>
+				<a href={withLens(`/cluster/${cluster.id}`, lens)} class="crumb" class:current={!block} title={cluster.name}>
 					<span class="crumb-name">{cluster.name}</span>
 					<span class="rate-mono {rateTone(cluster.rate)}">{pct(cluster.rate, 1)}</span>
 				</a>
@@ -917,6 +922,39 @@
 	</div>
 
 	<div class="bar-right">
+		{#if onLensChange}
+			<div class="tb-lens-switch" role="tablist" aria-label="Map view lens">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={lens === 'storefronts'}
+					class:active={lens === 'storefronts'}
+					onclick={() => onLensChange('storefronts')}
+				>
+					Storefronts
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={lens === 'dining'}
+					class:active={lens === 'dining'}
+					onclick={() => onLensChange('dining')}
+					title="Michelin Stars, Bib Gourmand, James Beard winners, and new / pending NYC restaurants"
+				>
+					<span class="tb-star" aria-hidden="true">★</span>Dining
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={lens === 'safety'}
+					class:active={lens === 'safety'}
+					onclick={() => onLensChange('safety')}
+					title="NYPD pedestrian & cyclist crash hotspots and Vision Zero 2029 Priority Corridors"
+				>
+					Safety
+				</button>
+			</div>
+		{/if}
 		<div class="search-shell" bind:this={searchBoxEl}>
 			<form
 				class="find-form"
@@ -1874,6 +1912,49 @@
 
 	.ask-row {
 		background: #fafaf8;
+	}
+
+	.tb-lens-switch {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		padding: 3px;
+		border-radius: 7px;
+		border: 1px solid var(--rule);
+		background: var(--quiet);
+		flex: none;
+	}
+
+	.tb-lens-switch button {
+		border: 0;
+		background: transparent;
+		color: var(--muted);
+		padding: 4px 9px;
+		border-radius: 5px;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		cursor: pointer;
+		white-space: nowrap;
+		transition: background 0.12s ease, color 0.12s ease;
+	}
+
+	.tb-lens-switch button:hover {
+		color: var(--ink);
+	}
+
+	.tb-lens-switch button.active {
+		background: var(--ink);
+		color: #ffffff;
+	}
+
+	.tb-lens-switch .tb-star {
+		color: #ca8a04;
+		margin-right: 3px;
+	}
+
+	.tb-lens-switch button.active .tb-star {
+		color: #fde047;
 	}
 
 	@media (max-width: 920px) {

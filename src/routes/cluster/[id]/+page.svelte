@@ -18,30 +18,143 @@
 	import ShareButton from '$lib/components/ShareButton.svelte';
 	import LinkedProse from '$lib/components/LinkedProse.svelte';
 	import { expandStreetVariants, type ProseLinkTarget } from '$lib/proseLinks';
+	import { parseMapLens, withLens, type MapLens } from '$lib/lens';
+	import type {
+		DiningHonorItem,
+		DiningRadarItem,
+		DiningSegmentSummary,
+		SafetyClusterStats,
+		SafetyHotspot
+	} from '$lib/types';
 
 	let { data }: { data: PageData } = $props();
+
+	const cluster = $derived(data.shard.cluster);
 
 	let highlightedStreetSlug = $state<string | null>(null);
 	let highlightedSegId = $state<string | null>(null);
 	let highlightedNeighborId = $state<string | null>(null);
+	let activeLens = $state<MapLens>('storefronts');
 	let mapOverlay = $state<MapOverlayMode>('none');
 	let sidebarTab = $state<'blocks' | 'context' | 'trends'>('blocks');
 	let blockListTab = $state<'hot' | 'worsening' | 'improving' | 'filings'>('hot');
 	let blockWatchlist: HTMLElement | undefined = $state();
 	let activityTab: HTMLButtonElement | undefined = $state();
 
+	// Lazy-loaded cluster-scoped Dining & Street Safety data (only fetched when lens is activated)
+	let clusterDiningData = $state<{
+		clusterId: string;
+		honors: DiningHonorItem[];
+		radar: DiningRadarItem[];
+		bySegment: Record<string, DiningSegmentSummary>;
+	} | null>(null);
+	let clusterDiningLoading = $state(false);
+
+	let clusterSafetyData = $state<{
+		clusterId: string;
+		sinceDate: string;
+		latestCrashDate: string;
+		cluster: SafetyClusterStats | null;
+		hotspots: SafetyHotspot[];
+		bySegment: Record<string, [number, number, number, number]>;
+	} | null>(null);
+	let clusterSafetyLoading = $state(false);
+
+	async function loadClusterDining(cid: string) {
+		if (clusterDiningData?.clusterId === cid || clusterDiningLoading) return;
+		clusterDiningLoading = true;
+		try {
+			const res = await fetch(`/api/dining-radar?cluster=${encodeURIComponent(cid)}`);
+			if (res.ok) {
+				clusterDiningData = await res.json();
+			}
+		} catch {
+			// non-fatal
+		} finally {
+			clusterDiningLoading = false;
+		}
+	}
+
+	async function loadClusterSafety(cid: string) {
+		if (clusterSafetyData?.clusterId === cid || clusterSafetyLoading) return;
+		clusterSafetyLoading = true;
+		try {
+			const res = await fetch(`/api/safety?cluster=${encodeURIComponent(cid)}`);
+			if (res.ok) {
+				const raw = await res.json();
+				clusterSafetyData = { clusterId: cid, ...raw };
+			}
+		} catch {
+			// non-fatal
+		} finally {
+			clusterSafetyLoading = false;
+		}
+	}
+
+	function setLens(next: MapLens) {
+		activeLens = next;
+		if (next !== 'storefronts') mapOverlay = 'none';
+		if (typeof window !== 'undefined') {
+			const u = new URL(window.location.href);
+			if (next === 'storefronts') u.searchParams.delete('lens');
+			else u.searchParams.set('lens', next);
+			window.history.replaceState({}, '', u.toString());
+		}
+		if (next === 'dining') void loadClusterDining(cluster.id);
+		if (next === 'safety') void loadClusterSafety(cluster.id);
+	}
+
 	$effect(() => {
-		void cluster.id;
+		const cid = cluster.id;
+		const urlLens = parseMapLens(page.url.searchParams.get('lens'));
 		const ov = page.url.searchParams.get('overlay');
-		if (ov === 'safety' || ov === 'activity') {
-			mapOverlay = ov;
+		if (urlLens !== 'storefronts') {
+			activeLens = urlLens;
+			mapOverlay = 'none';
+			if (urlLens === 'dining') void loadClusterDining(cid);
+			if (urlLens === 'safety') void loadClusterSafety(cid);
+		} else if (ov === 'safety') {
+			activeLens = 'safety';
+			mapOverlay = 'none';
+			void loadClusterSafety(cid);
+		} else if (ov === 'activity') {
+			activeLens = 'storefronts';
+			mapOverlay = 'activity';
 			sidebarTab = 'blocks';
-			if (ov === 'activity') blockListTab = 'filings';
+			blockListTab = 'filings';
 		} else {
+			activeLens = 'storefronts';
 			mapOverlay = 'none';
 			sidebarTab = 'blocks';
 		}
 	});
+
+	const activeDiningBySegId = $derived(
+		clusterDiningData?.clusterId === cluster.id ? clusterDiningData.bySegment : {}
+	);
+	const activeSafetyCrashesBySegId = $derived(
+		clusterSafetyData?.clusterId === cluster.id ? clusterSafetyData.bySegment : {}
+	);
+	const activeSafetyCluster = $derived(
+		clusterSafetyData?.clusterId === cluster.id ? clusterSafetyData.cluster : null
+	);
+	const activeSafetyHotspots = $derived(
+		clusterSafetyData?.clusterId === cluster.id ? clusterSafetyData.hotspots : []
+	);
+	const activeClusterHonors = $derived(
+		clusterDiningData?.clusterId === cluster.id ? clusterDiningData.honors : []
+	);
+	const activeClusterRadar = $derived(
+		clusterDiningData?.clusterId === cluster.id ? clusterDiningData.radar : []
+	);
+
+	function formatHonorPill(h: DiningHonorItem): string {
+		if (h.michelin === '3-star') return '★★★ Michelin';
+		if (h.michelin === '2-star') return '★★ Michelin';
+		if (h.michelin === '1-star') return '★ Michelin';
+		if (h.michelin === 'bib-gourmand') return 'Bib Gourmand';
+		return h.jamesBeardYear ? `Beard '${String(h.jamesBeardYear).slice(-2)}` : 'James Beard';
+	}
 
 	async function showLiveActivity() {
 		sidebarTab = 'blocks';
@@ -68,7 +181,6 @@
 	let aiTakeawayId = $state('');
 	let aiTakeawayLoading = $state(false);
 
-	const cluster = $derived(data.shard.cluster);
 	const corridorCtx = $derived(data.corridorContext?.byCluster?.[cluster.id] ?? null);
 	const mtaWindowLabel = $derived(data.corridorContext?.mtaWindowLabel ?? '');
 	const cityState = $derived(computeCurrentCityState(data.clustersData, liveSignals.livePulse));
@@ -657,6 +769,8 @@
 		{cityRate}
 		clustersData={data.clustersData}
 		cluster={{ id: cluster.id, name: cluster.name, rate: currentClusterRate }}
+		lens={activeLens}
+		onLensChange={setLens}
 	/>
 
 	<main class="split">
@@ -670,6 +784,10 @@
 				safetyCorridorBySegId={corridorCtx?.visionZero?.segmentCorridor ?? {}}
 				safetyCornerBySegId={corridorCtx?.visionZero?.segmentCorner ?? {}}
 				{safetyCorridorNames}
+				lens={activeLens}
+				onLensChange={setLens}
+				diningBySegId={activeDiningBySegId}
+				safetyCrashesBySegId={activeSafetyCrashesBySegId}
 				overlayMode={mapOverlay}
 				onOverlayChange={(m) => (mapOverlay = m)}
 				{highlightedStreetSlug}
@@ -682,6 +800,212 @@
 		</section>
 
 		<aside class="info-pane">
+			{#if activeLens === 'dining'}
+				{@const pendingList = activeClusterRadar.filter((r) => r.stage === 'liquor_pending')}
+				{@const openedList = activeClusterRadar.filter((r) => r.stage === 'just_opened')}
+				<div class="cluster-head surface">
+					<div class="ch-top">
+						<span class="kicker">{cluster.borough} · DINING LENS</span>
+						<button type="button" class="lens-back-btn" onclick={() => setLens('storefronts')}>
+							Storefronts view
+						</button>
+					</div>
+					<h1>{cluster.name}</h1>
+
+					<div class="stat-row">
+						<div class="stat-cell">
+							<b class="big" style="color:#a16207">{activeClusterHonors.length}</b>
+							<span>Michelin / Beard</span>
+						</div>
+						<div class="stat-cell">
+							<b class="big" style="color:#059669">{openedList.length}</b>
+							<span>just opened</span>
+						</div>
+						<div class="stat-cell">
+							<b class="big" style="color:#b45309">{pendingList.length}</b>
+							<span>liquor pending</span>
+						</div>
+					</div>
+					<a href="/pulse?view=dining" class="lens-cta-link">Open citywide Dining Radar →</a>
+				</div>
+
+				<section class="workspace-card surface lens-list-card">
+					{#if clusterDiningLoading}
+						<p class="lens-empty">Loading neighborhood dining spots…</p>
+					{:else if activeClusterHonors.length === 0 && activeClusterRadar.length === 0}
+						<p class="lens-empty">
+							No Michelin/James Beard honors or recent restaurant filings indexed in this cluster yet. Click any block on the grid to inspect all operating restaurants and room history.
+						</p>
+					{:else}
+						{#if activeClusterHonors.length > 0}
+							<div class="lens-sec">
+								<span class="kicker">Michelin &amp; James Beard ({activeClusterHonors.length})</span>
+								<div class="lens-rows">
+									{#each activeClusterHonors as h (h.bbl + h.name)}
+										<a
+											href="/cluster/{h.cid}/block/{h.sid}/building/{h.bbl}?tenant={encodeURIComponent(h.name)}"
+											class="lens-row"
+											onmouseenter={() => (highlightedSegId = h.sid)}
+											onmouseleave={() => (highlightedSegId = null)}
+										>
+											<div class="lr-main">
+												<strong>{h.name}</strong>
+												<span>{h.cuisine}{#if h.price} · {h.price}{/if} · {h.address}</span>
+											</div>
+											<span class="lr-badge honor">{formatHonorPill(h)}</span>
+										</a>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						{#if pendingList.length > 0}
+							<div class="lens-sec">
+								<span class="kicker">Liquor License Pending ({pendingList.length})</span>
+								<div class="lens-rows">
+									{#each pendingList.slice(0, 14) as r (r.bbl + r.name)}
+										<a
+											href="/cluster/{r.cid}/block/{r.sid}/building/{r.bbl}?tenant={encodeURIComponent(r.name)}"
+											class="lens-row"
+											onmouseenter={() => (highlightedSegId = r.sid)}
+											onmouseleave={() => (highlightedSegId = null)}
+										>
+											<div class="lr-main">
+												<strong>{r.name}</strong>
+												<span>{r.address}{#if r.previousTenant} · Prev: <em>{r.previousTenant}</em>{/if}</span>
+											</div>
+											<span class="lr-badge pending">Pending</span>
+										</a>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						{#if openedList.length > 0}
+							<div class="lens-sec">
+								<span class="kicker">Just Opened ({openedList.length})</span>
+								<div class="lens-rows">
+									{#each openedList.slice(0, 20) as r (r.bbl + r.name)}
+										<a
+											href="/cluster/{r.cid}/block/{r.sid}/building/{r.bbl}?tenant={encodeURIComponent(r.name)}"
+											class="lens-row"
+											onmouseenter={() => (highlightedSegId = r.sid)}
+											onmouseleave={() => (highlightedSegId = null)}
+										>
+											<div class="lr-main">
+												<strong>{r.name}</strong>
+												<span>{r.address}{#if r.previousTenant} · Prev: <em>{r.previousTenant}</em>{/if}</span>
+											</div>
+											<span class="lr-badge opened">New</span>
+										</a>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					{/if}
+				</section>
+			{:else if activeLens === 'safety'}
+				<div class="cluster-head surface">
+					<div class="ch-top">
+						<span class="kicker">{cluster.borough} · STREET SAFETY (24 MO)</span>
+						<button type="button" class="lens-back-btn" onclick={() => setLens('storefronts')}>
+							Storefronts view
+						</button>
+					</div>
+					<h1>{cluster.name}</h1>
+
+					<div class="stat-row">
+						<div class="stat-cell">
+							<b class="big" style="color:#be123c">
+								{activeSafetyCluster ? activeSafetyCluster.pedInjured : '…'}
+							</b>
+							<span>pedestrians injured</span>
+						</div>
+						<div class="stat-cell">
+							<b class="big" style="color:#e11d48">
+								{activeSafetyCluster ? activeSafetyCluster.cycInjured : '…'}
+							</b>
+							<span>cyclists injured</span>
+						</div>
+						<div class="stat-cell">
+							<b class="big" style="color:{activeSafetyCluster && activeSafetyCluster.killed > 0 ? '#111111' : 'var(--muted)'}">
+								{activeSafetyCluster ? activeSafetyCluster.killed : '…'}
+							</b>
+							<span>killed (24 mo)</span>
+						</div>
+					</div>
+
+					{#if corridorCtx?.visionZero}
+						<p class="safety-vz-line">
+							<strong>Vision Zero 2029:</strong> {corridorCtx.visionZero.storefrontPct}% of storefronts on priority corridors{safetyCorridorNames.length > 0 ? ` (${safetyCorridorNames.slice(0, 3).join(', ')})` : ''}.
+						</p>
+					{/if}
+					<a href="/trends#safety-corridors" class="lens-cta-link">Citywide Vision Zero corridors →</a>
+				</div>
+
+				<section class="workspace-card surface lens-list-card">
+					{#if clusterSafetyLoading}
+						<p class="lens-empty">Loading NYPD pedestrian &amp; cyclist crash data…</p>
+					{:else}
+						{#if activeSafetyHotspots.length > 0}
+							<div class="lens-sec">
+								<span class="kicker">Dangerous Corners ({activeSafetyHotspots.length})</span>
+								<div class="lens-rows">
+									{#each activeSafetyHotspots.slice(0, 12) as h (h.sid + h.label)}
+										<a
+											href={withLens(`/cluster/${cluster.id}/block/${h.sid}`, 'safety')}
+											class="lens-row"
+											onmouseenter={() => (highlightedSegId = h.sid)}
+											onmouseleave={() => (highlightedSegId = null)}
+										>
+											<div class="lr-main">
+												<strong>{h.label}</strong>
+												<span>{h.pedInjured} ped · {h.cycInjured} cyclist injured</span>
+											</div>
+											{#if h.killed > 0}
+												<span class="lr-badge fatal">{h.killed} fatal</span>
+											{:else}
+												<span class="lr-badge danger">{h.pedInjured + h.cycInjured} inj</span>
+											{/if}
+										</a>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						{@const safetyBlocks = data.shard.segments
+							.map((s) => ({ s, c: activeSafetyCrashesBySegId[s.id] }))
+							.filter((x) => Boolean(x.c))
+							.sort((a, b) => (b.c![2] * 10 + b.c![0] + b.c![1]) - (a.c![2] * 10 + a.c![0] + a.c![1]))
+							.slice(0, 14)}
+						{#if safetyBlocks.length > 0}
+							<div class="lens-sec">
+								<span class="kicker">Highest-Injury Blocks (24 mo)</span>
+								<div class="lens-rows">
+									{#each safetyBlocks as item (item.s.id)}
+										<a
+											href={withLens(`/cluster/${cluster.id}/block/${item.s.id}`, 'safety')}
+											class="lens-row"
+											onmouseenter={() => (highlightedSegId = item.s.id)}
+											onmouseleave={() => (highlightedSegId = null)}
+										>
+											<div class="lr-main">
+												<strong>{item.s.streetName}</strong>
+												<span>{item.s.between} · {item.c![0]} ped, {item.c![1]} cyc</span>
+											</div>
+											<span class="lr-badge {item.c![2] > 0 ? 'fatal' : 'danger'}">
+												{item.c![2] > 0 ? `${item.c![2]} fatal` : `${item.c![0] + item.c![1]} inj`}
+											</span>
+										</a>
+									{/each}
+								</div>
+							</div>
+						{:else}
+							<p class="lens-empty">No pedestrian or cyclist injury crashes recorded on these blocks in the past 24 months.</p>
+						{/if}
+					{/if}
+				</section>
+			{:else}
 			<!-- 1. Focused Cluster Story Brief (pure vacancy first; corridor datasets live cleanly in Context tab) -->
 			<div class="cluster-head surface">
 				<div class="ch-top">
@@ -1228,6 +1552,7 @@
 					</div>
 				{/if}
 			</section>
+			{/if}
 		</aside>
 	</main>
 </div>
@@ -2116,5 +2441,150 @@
 			border-right: 0;
 			border-bottom: 1px solid var(--rule);
 		}
+	}
+
+	.lens-back-btn {
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink-soft);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		padding: 3px 8px;
+		border-radius: 5px;
+		cursor: pointer;
+	}
+
+	.lens-back-btn:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+	}
+
+	.lens-cta-link {
+		display: inline-block;
+		margin-top: 8px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: none;
+	}
+
+	.lens-cta-link:hover {
+		color: var(--accent);
+	}
+
+	.safety-vz-line {
+		margin: 8px 0 0;
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--ink-soft);
+	}
+
+	.lens-list-card {
+		padding: 14px 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	.lens-sec {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.lens-rows {
+		display: flex;
+		flex-direction: column;
+	}
+
+	.lens-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		padding: 7px 0;
+		border-bottom: 1px solid var(--rule);
+		text-decoration: none;
+		color: var(--ink);
+	}
+
+	.lens-row:last-child {
+		border-bottom: 0;
+	}
+
+	.lens-row:hover strong {
+		color: var(--accent);
+	}
+
+	.lr-main {
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+	}
+
+	.lr-main strong {
+		font-size: 12.5px;
+		font-weight: 600;
+	}
+
+	.lr-main span {
+		font-size: 11px;
+		color: var(--muted);
+	}
+
+	.lr-main em {
+		font-style: normal;
+		color: var(--ink-soft);
+		font-weight: 500;
+	}
+
+	.lr-badge {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 700;
+		padding: 2px 6px;
+		border-radius: 4px;
+		text-transform: uppercase;
+		letter-spacing: 0.03em;
+	}
+
+	.lr-badge.honor {
+		background: #fefce8;
+		color: #854d0e;
+		border: 1px solid rgba(161, 98, 7, 0.32);
+	}
+
+	.lr-badge.pending {
+		background: #fffbeb;
+		color: #b45309;
+		border: 1px solid rgba(180, 83, 9, 0.28);
+	}
+
+	.lr-badge.opened {
+		background: #ecfdf5;
+		color: #0e7c4f;
+		border: 1px solid rgba(14, 124, 79, 0.25);
+	}
+
+	.lr-badge.danger {
+		background: #fff1f2;
+		color: #be123c;
+		border: 1px solid rgba(190, 18, 60, 0.26);
+	}
+
+	.lr-badge.fatal {
+		background: #111111;
+		color: #ffffff;
+	}
+
+	.lens-empty {
+		margin: 0;
+		font-size: 12.5px;
+		color: var(--muted);
+		line-height: 1.5;
 	}
 </style>

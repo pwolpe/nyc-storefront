@@ -89,6 +89,10 @@
 		void ask(query);
 	}
 
+	export function askQuestion(qText: string) {
+		void ask(qText);
+	}
+
 	function clearAnswer() {
 		abortCtrl?.abort();
 		activeQuestion = '';

@@ -251,6 +251,35 @@ export function findLocationByAddressOrCoord(
 	return best ? { bbl: best.bbl, loc: best.loc } : null;
 }
 
+/**
+ * Returns the nearest commercial cluster + street segment context for any NYC coordinate
+ * (used so valid NYC BBLs not filed in DOF — e.g. Pastis at 52 Gansevoort St — still open
+ * directly at `/cluster/{cid}/block/{sid}/building/{exactBbl}`).
+ */
+export function findNearestClusterContext(
+	lat: number,
+	lng: number,
+	maxDistM = 1500
+): { cid: string; sid: string; address: string; lat: number; lng: number } | null {
+	if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+	const map = getBblLocationMap();
+	let best: BblLocation | null = null;
+	let bestDist = maxDistM;
+	for (const loc of map.values()) {
+		if (Math.abs(loc.lat - lat) > 0.018 || Math.abs(loc.lng - lng) > 0.024) continue;
+		const dLat = (loc.lat - lat) * 111320;
+		const dLng = (loc.lng - lng) * 111320 * 0.758;
+		const distM = Math.hypot(dLat, dLng);
+		if (distM < bestDist) {
+			bestDist = distM;
+			best = loc;
+		}
+	}
+	return best
+		? { cid: best.cid, sid: best.sid, address: best.address, lat: best.lat, lng: best.lng }
+		: null;
+}
+
 export function buildLivePulsePayload(): LivePulseResponse {
 	const locMap = getBblLocationMap();
 	const openingsIdx = getOpeningsIndex();

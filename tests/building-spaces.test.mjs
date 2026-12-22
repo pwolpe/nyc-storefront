@@ -62,11 +62,61 @@ test('normalizeFrontageAddress collapses NYC compound street spacing and spellin
 	assert.ok(bleecker1 && bleecker2);
 	assert.equal(bleecker1.compactKey, bleecker2.compactKey);
 
+	// Duplicate street suffix strings from raw DOF rows (e.g. Semma at 60 Greenwich Ave)
+	const dup1 = normalizeFrontageAddress('60 Greenwich Avenue Greenwich Ave');
+	const dup2 = normalizeFrontageAddress('60 Greenwich Ave');
+	assert.ok(dup1 && dup2);
+	assert.equal(dup1.compactKey, dup2.compactKey);
+	assert.equal(dup1.display, '60 Greenwich Ave');
+
+	// Space-separated house ranges from raw DOF rows (e.g. Pastis at 52-58 Gansevoort St)
+	const spRange = normalizeFrontageAddress('54 56 Gansevoort St');
+	assert.ok(spRange);
+	assert.equal(spRange.display, '54-56 Gansevoort St');
+	assert.deepEqual(spRange.houseRange, [54, 56]);
+
 	assert.equal(extractAddressFloorHint('89 MacDougal St 2nd Floor'), 'upper');
 	assert.equal(extractAddressFloorHint('89 MacDougal St Suite 402'), 'upper');
 	assert.equal(extractAddressFloorHint('89 MacDougal St Basement'), 'basement');
 	assert.equal(extractAddressFloorHint('262 WEST 15TH STREET GROUND FLOOR'), 'ground');
 	assert.equal(extractAddressFloorHint('89 MacDougal St'), 'unknown');
+});
+
+test('extractBuildingFrontages prunes overlapping DOF sub-ranges on 52-58 Gansevoort St (Pastis)', () => {
+	const frontages = extractBuildingFrontages({
+		primaryAddress: '52-58 Gansevoort St',
+		dofHistory: [
+			{
+				year: 2025,
+				total: 3,
+				vacant: 0,
+				occupied: 3,
+				units: [
+					{ address: '52-56 Gansevoort', vacant: false, activity: 'Retail', construction: false, leaseExpiry: null },
+					{ address: '54 56 Gansevoort St', vacant: false, activity: 'Food Services', construction: false, leaseExpiry: null },
+					{ address: '52 Gansevoort St', vacant: false, activity: 'Retail', construction: false, leaseExpiry: null }
+				]
+			}
+		],
+		tenants: [
+			{
+				name: 'Pastis',
+				category: 'French',
+				source: 'DOHMH',
+				status: 'active',
+				firstDate: '2019-06-01',
+				lastDate: '2026-04-01',
+				inspections: 10,
+				address: '54 Gansevoort St'
+			}
+		]
+	});
+
+	const displays = frontages.map((f) => f.display);
+	assert.ok(displays.includes('52-58 Gansevoort St'));
+	assert.ok(displays.includes('52 Gansevoort St'));
+	assert.ok(displays.includes('54 Gansevoort St'));
+	assert.ok(!displays.some((d) => /54 56th|52-56|54-56/.test(d)), `unexpected redundant sub-ranges: ${displays.join(', ')}`);
 });
 
 test('extractBuildingFrontages discovers corner spaces on 100 8th Ave / 262 W 15th St', () => {

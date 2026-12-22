@@ -721,8 +721,9 @@
 						class="hv-tab"
 						class:active={mode === 'parcel'}
 						onclick={() => (mode = 'parcel')}
+						title="Parcel boundary map"
 					>
-						Parcel Map
+						Parcel
 					</button>
 					<button
 						type="button"
@@ -731,8 +732,9 @@
 						class="hv-tab"
 						class:active={mode === 'aerial'}
 						onclick={() => (mode = 'aerial')}
+						title="NYC satellite aerial view"
 					>
-						NYC Aerial
+						Aerial
 					</button>
 				{/if}
 			</div>

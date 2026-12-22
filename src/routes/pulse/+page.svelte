@@ -1,7 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { page } from '$app/stores';
 	import type { PageData } from './$types';
-	import type { ClusterProps } from '$lib/types';
+	import type {
+		ClusterProps,
+		DiningHonorItem,
+		DiningRadarApiResponse,
+		DiningRadarItem
+	} from '$lib/types';
 	import type { LivePulseResponse, PulsePointProps } from '$lib/server/pulseIndex';
 	import type { VerifiedChangeEvent } from '$lib/server/changeLog';
 	import { deltaPts, deltaTone, numFmt, pct, signedNum } from '$lib/format';
@@ -30,15 +36,68 @@
 	let recentChanges = $state<VerifiedChangeEvent[]>([]);
 	let loading = $derived(!liveSignals.loadedPulse);
 
+	type ViewMode = 'all' | 'dining';
+	type DiningLane = 'just_opened' | 'liquor_pending' | 'honors' | 'buildout' | 'all_radar';
 	type KindFilter = 'all' | 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
 	type DateFilter = 'all' | '30d' | '90d';
 	type CorridorMode = 'active' | 'up' | 'down';
+
+	let viewMode = $state<ViewMode>('all');
+	let diningLane = $state<DiningLane>('just_opened');
+	let onlyWithHistory = $state(false);
+	let diningData = $state<DiningRadarApiResponse | null>(null);
+	let diningLoading = $state(false);
+	let diningError = $state('');
+
 	let kindFilter = $state<KindFilter>('all');
 	let dateFilter = $state<DateFilter>('all');
 	let corridorMode = $state<CorridorMode>('active');
 	let boroFilter = $state<string>('All');
 	let search = $state('');
 	let showCount = $state(40);
+
+	async function ensureDiningRadar() {
+		if (diningData || diningLoading) return;
+		diningLoading = true;
+		diningError = '';
+		try {
+			const res = await fetch('/api/dining-radar');
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			diningData = (await res.json()) as DiningRadarApiResponse;
+		} catch {
+			diningError = 'Could not load Dining Radar data.';
+		} finally {
+			diningLoading = false;
+		}
+	}
+
+	function setViewMode(next: ViewMode) {
+		viewMode = next;
+		showCount = 40;
+		if (next === 'dining') {
+			ensureDiningRadar();
+		}
+		if (typeof window !== 'undefined') {
+			const u = new URL(window.location.href);
+			if (next === 'dining') u.searchParams.set('view', 'dining');
+			else u.searchParams.delete('view');
+			window.history.replaceState({}, '', u.toString());
+		}
+	}
+
+	function formatMichelinBadge(h: DiningHonorItem): string {
+		if (h.michelin === '3-star') return '★★★ Michelin';
+		if (h.michelin === '2-star') return '★★ Michelin';
+		if (h.michelin === '1-star') return '★ Michelin';
+		if (h.michelin === 'bib-gourmand') return 'Bib Gourmand';
+		if (h.jamesBeardYear) return `James Beard '${String(h.jamesBeardYear).slice(-2)}`;
+		return 'James Beard';
+	}
+
+	function buildingHrefForTenant(cid: string, sid: string, bbl: string, name?: string | null): string {
+		const base = `/cluster/${cid}/block/${sid}/building/${bbl}`;
+		return name ? `${base}?tenant=${encodeURIComponent(name)}` : base;
+	}
 
 	const BOROUGHS = ['All', 'Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'Staten Island'];
 	const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -60,6 +119,21 @@
 	}
 
 	onMount(async () => {
+		const initialView = $page.url.searchParams.get('view');
+		const initialLane = $page.url.searchParams.get('lane');
+		if (initialView === 'dining') {
+			viewMode = 'dining';
+			if (
+				initialLane === 'just_opened' ||
+				initialLane === 'liquor_pending' ||
+				initialLane === 'honors' ||
+				initialLane === 'buildout' ||
+				initialLane === 'all_radar'
+			) {
+				diningLane = initialLane;
+			}
+			ensureDiningRadar();
+		}
 		const [, changesRes] = await Promise.all([
 			liveSignals.ensurePulse(),
 			fetch('/api/daily-changes?hours=720')
@@ -67,6 +141,41 @@
 				.catch(() => null)
 		]);
 		recentChanges = changesRes?.events ?? [];
+	});
+
+	const filteredDiningRadar = $derived.by<DiningRadarItem[]>(() => {
+		if (!diningData || diningLane === 'honors') return [];
+		const q = search.trim().toLowerCase();
+		return diningData.radar.items.filter((it) => {
+			if (diningLane !== 'all_radar' && it.stage !== diningLane) return false;
+			if (onlyWithHistory && !it.previousTenant) return false;
+			if (boroFilter !== 'All' && it.borough !== boroFilter) return false;
+			if (q) {
+				const hay = `${it.name} ${it.cuisine || ''} ${it.licenseType || ''} ${it.address} ${it.clusterName} ${it.previousTenant || ''} ${it.detail}`.toLowerCase();
+				if (!hay.includes(q)) return false;
+			}
+			return true;
+		});
+	});
+
+	const filteredHonors = $derived.by<DiningHonorItem[]>(() => {
+		if (!diningData || diningLane !== 'honors') return [];
+		const q = search.trim().toLowerCase();
+		return diningData.honors.items.filter((h) => {
+			if (boroFilter !== 'All' && h.borough !== boroFilter) return false;
+			if (q) {
+				const hay = `${h.name} ${h.cuisine} ${h.address} ${h.clusterName} ${h.michelin || ''} ${h.jamesBeard || ''}`.toLowerCase();
+				if (!hay.includes(q)) return false;
+			}
+			return true;
+		});
+	});
+
+	const buzzingDiningCorridors = $derived.by(() => {
+		if (!diningData) return [];
+		const list = diningData.radar.topCorridors;
+		if (boroFilter === 'All') return list.slice(0, 12);
+		return list.filter((c) => c.borough === boroFilter).slice(0, 12);
 	});
 
 	const allSites = $derived.by(() => {
@@ -175,18 +284,103 @@
 			<div class="ph-top">
 				<div>
 					<span class="kicker">
-						NYC Live Pulse · Since DOF {dofYear}{updatedLabel ? ` · Updated ${updatedLabel}` : ''}
+						{#if viewMode === 'dining'}
+							NYC Dining Radar · Public Municipal Permits &amp; Honors
+						{:else}
+							NYC Live Pulse · Since DOF {dofYear}{updatedLabel ? ` · Updated ${updatedLabel}` : ''}
+						{/if}
 					</span>
-					<h1>What’s opening, closing &amp; redeveloping right now</h1>
+					<h1>
+						{#if viewMode === 'dining'}
+							Restaurants opening soon, just opened &amp; honored
+						{:else}
+							What’s opening, closing &amp; redeveloping right now
+						{/if}
+					</h1>
 					<p class="ph-sub">
-						Post-{dofYear} storefront turnover across NYC’s commercial corridors — verified reopenings,
-						City Marshal commercial evictions, restaurant &amp; bar closures, opening filings, and
-						redevelopments.
+						{#if viewMode === 'dining'}
+							Early restaurant openings tracked from NYC DOHMH permits and NYS liquor license filings —
+							paired with what used to be in each room, plus official Michelin Guide NYC &amp; James Beard
+							winners.
+						{:else}
+							Post-{dofYear} storefront turnover across NYC’s commercial corridors — verified reopenings,
+							City Marshal commercial evictions, restaurant &amp; bar closures, opening filings, and
+							redevelopments.
+						{/if}
 					</p>
+				</div>
+				<div class="view-switch" role="tablist" aria-label="Pulse feed lens">
+					<button
+						type="button"
+						role="tab"
+						aria-selected={viewMode === 'all'}
+						class:active={viewMode === 'all'}
+						onclick={() => setViewMode('all')}
+					>
+						All Storefronts
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={viewMode === 'dining'}
+						class:active={viewMode === 'dining'}
+						onclick={() => setViewMode('dining')}
+					>
+						★ Dining Radar
+					</button>
 				</div>
 			</div>
 
-			{#if pulse}
+			{#if viewMode === 'dining'}
+				{#if diningData}
+					<div class="dining-kpi-strip">
+						<button
+							type="button"
+							class="dk-card"
+							class:active={diningLane === 'just_opened'}
+							onclick={() => {
+								diningLane = 'just_opened';
+								showCount = 40;
+							}}
+						>
+							<span class="ib-kicker">Just Opened</span>
+							<strong class="reopened">{numFmt(diningData.radar.totals.justOpened)}</strong>
+							<small>New health permits &amp; SLA active</small>
+						</button>
+						<button
+							type="button"
+							class="dk-card"
+							class:active={diningLane === 'liquor_pending'}
+							onclick={() => {
+								diningLane = 'liquor_pending';
+								showCount = 40;
+							}}
+						>
+							<span class="ib-kicker">Liquor License Pending</span>
+							<strong class="pending">{numFmt(diningData.radar.totals.liquorPending)}</strong>
+							<small>2–6 months before opening</small>
+						</button>
+						<button
+							type="button"
+							class="dk-card"
+							class:active={diningLane === 'honors'}
+							onclick={() => {
+								diningLane = 'honors';
+								showCount = 40;
+							}}
+						>
+							<span class="ib-kicker">Michelin &amp; James Beard</span>
+							<strong class="honor">{numFmt(diningData.honors.total)}</strong>
+							<small>{diningData.honors.michelinCount} Michelin · {diningData.honors.jamesBeardCount} Beard</small>
+						</button>
+						<div class="dk-card is-static">
+							<span class="ib-kicker">Room Lineage Matched</span>
+							<strong>{numFmt(diningData.radar.totals.withHistory)}</strong>
+							<small>Paired with prior restaurant in space</small>
+						</div>
+					</div>
+				{/if}
+			{:else if pulse}
 				<!-- Unified Citywide Estimate Bridge: ties live 2026 events directly to the citywide vacancy % -->
 				<div class="impact-bridge">
 					<div class="ib-step">
@@ -249,7 +443,7 @@
 			{/if}
 		</header>
 
-		{#if recentChanges.length > 0}
+		{#if viewMode === 'all' && recentChanges.length > 0}
 			<section class="changes-box surface">
 				<div class="sec-head">
 					<span class="kicker">Recently Verified Updates</span>
@@ -269,6 +463,254 @@
 			</section>
 		{/if}
 
+		{#if viewMode === 'dining'}
+			<div class="pulse-grid">
+				<section class="feed-card surface">
+					<div class="filters">
+						<div class="pill-group" role="tablist" aria-label="Filter Dining Radar lane">
+							{#each [
+								['just_opened', 'Just Opened'],
+								['liquor_pending', 'Liquor Pending'],
+								['honors', 'Michelin & Beard'],
+								['buildout', 'Kitchen Buildouts'],
+								['all_radar', 'All Openings']
+							] as [lane, lbl]}
+								<button
+									type="button"
+									class="fpill"
+									class:active={diningLane === lane}
+									onclick={() => {
+										diningLane = lane as DiningLane;
+										showCount = 40;
+									}}
+								>
+									{lbl}
+								</button>
+							{/each}
+						</div>
+						<div class="filter-right">
+							{#if diningLane !== 'honors'}
+								<button
+									type="button"
+									class="fpill hist-toggle"
+									class:active={onlyWithHistory}
+									onclick={() => {
+										onlyWithHistory = !onlyWithHistory;
+										showCount = 40;
+									}}
+									title="Show only openings where we identified what restaurant previously occupied the space"
+								>
+									Has prior tenant
+								</button>
+							{/if}
+							<select bind:value={boroFilter} aria-label="Filter by borough" onchange={() => (showCount = 40)}>
+								{#each BOROUGHS as b}
+									<option value={b}>{b === 'All' ? 'All boroughs' : b}</option>
+								{/each}
+							</select>
+							<input
+								type="search"
+								bind:value={search}
+								placeholder={diningLane === 'honors'
+									? 'Search restaurant, cuisine, or street…'
+									: 'Search new spot, cuisine, street, or prior tenant…'}
+							/>
+						</div>
+					</div>
+
+					{#if diningLoading}
+						<p class="empty">Loading NYC Dining Radar &amp; Michelin / James Beard index…</p>
+					{:else if diningError}
+						<p class="empty">{diningError}</p>
+					{:else if diningLane === 'honors'}
+						{#if filteredHonors.length === 0}
+							<p class="empty">No matching Michelin or James Beard restaurants for this filter.</p>
+						{:else}
+							<div class="site-list">
+								{#each filteredHonors.slice(0, showCount) as h (h.bbl + h.name)}
+									{@const href = buildingHrefForTenant(h.cid, h.sid, h.bbl, h.name)}
+									<div class="site-row dining-row">
+										<span
+											class="badge {h.michelin === '3-star' ||
+											h.michelin === '2-star' ||
+											h.michelin === '1-star'
+												? 'kind-michelin'
+												: 'kind-honor'}"
+										>
+											{formatMichelinBadge(h)}
+										</span>
+										<div class="sr-main">
+											<a
+												{href}
+												class="sr-title"
+												onmouseenter={() => {
+													warmBuilding(h.bbl);
+													warmResidential(h.bbl);
+												}}
+											>
+												{h.name}
+											</a>
+											<span class="sr-meta">
+												{h.cuisine}{#if h.price} · {h.price}{/if} · {h.address} · {h.borough}
+											</span>
+											{#if h.jamesBeard && h.michelin}
+												<span class="sr-detail">Also James Beard: {h.jamesBeard}</span>
+											{:else if h.jamesBeard}
+												<span class="sr-detail">{h.jamesBeard} · {h.clusterName}</span>
+											{:else}
+												<span class="sr-detail">{h.clusterName}</span>
+											{/if}
+										</div>
+										<div class="sr-right">
+											<div class="sr-links">
+												{#if h.michelinUrl}
+													<a
+														href={h.michelinUrl}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="sr-btn subtle"
+													>
+														Michelin ↗
+													</a>
+												{:else if h.jamesBeardUrl}
+													<a
+														href={h.jamesBeardUrl}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="sr-btn subtle"
+													>
+														Beard ↗
+													</a>
+												{/if}
+												<a
+													{href}
+													class="sr-btn"
+													onmouseenter={() => {
+														warmBuilding(h.bbl);
+														warmResidential(h.bbl);
+													}}
+												>
+													Building →
+												</a>
+											</div>
+										</div>
+									</div>
+								{/each}
+							</div>
+							{#if filteredHonors.length > showCount}
+								<button type="button" class="more-btn" onclick={() => (showCount += 50)}>
+									Load more ({numFmt(filteredHonors.length - showCount)} remaining)
+								</button>
+							{/if}
+						{/if}
+					{:else if filteredDiningRadar.length === 0}
+						<p class="empty">No matching restaurant filings for this filter.</p>
+					{:else}
+						<div class="site-list">
+							{#each filteredDiningRadar.slice(0, showCount) as it (it.bbl + it.name + it.stage)}
+								{@const href = buildingHrefForTenant(it.cid, it.sid, it.bbl, it.name)}
+								<div class="site-row dining-row">
+									<span
+										class="badge {it.stage === 'just_opened'
+											? 'kind-reopened'
+											: it.stage === 'liquor_pending'
+												? 'kind-pending'
+												: 'kind-buildout'}"
+									>
+										{it.stage === 'just_opened'
+											? 'Just Opened'
+											: it.stage === 'liquor_pending'
+												? 'Liquor Pending'
+												: 'Buildout'}
+									</span>
+									<div class="sr-main">
+										<a
+											{href}
+											class="sr-title"
+											onmouseenter={() => {
+												warmBuilding(it.bbl);
+												warmResidential(it.bbl);
+											}}
+										>
+											{it.name}
+										</a>
+										<span class="sr-meta">
+											{#if it.cuisine}{it.cuisine} · {/if}{it.address} · {it.borough} · {it.clusterName}
+										</span>
+										<span class="sr-detail">{it.detail}</span>
+										{#if it.previousTenant || it.formerHonor}
+											<div class="sr-lineage">
+												{#if it.previousTenant}
+													<span class="lineage-pill">
+														Previously: <strong>{it.previousTenant}</strong>{#if it.previousPeriod} ({it.previousPeriod}){/if}
+													</span>
+												{/if}
+												{#if it.formerHonor}
+													<span class="lineage-honor">{it.formerHonor}</span>
+												{/if}
+											</div>
+										{/if}
+									</div>
+									<div class="sr-right">
+										{#if it.date}
+											<span class="sr-date" title="Filing or issue date: {it.date}">
+												{formatShortDate(it.date)}
+											</span>
+										{/if}
+										<div class="sr-links">
+											<a
+												{href}
+												class="sr-btn"
+												onmouseenter={() => {
+													warmBuilding(it.bbl);
+													warmResidential(it.bbl);
+												}}
+											>
+												Building →
+											</a>
+											<a href="/cluster/{it.cid}/block/{it.sid}" class="sr-btn subtle">Block</a>
+										</div>
+									</div>
+								</div>
+							{/each}
+						</div>
+						{#if filteredDiningRadar.length > showCount}
+							<button type="button" class="more-btn" onclick={() => (showCount += 50)}>
+								Load more ({numFmt(filteredDiningRadar.length - showCount)} remaining)
+							</button>
+						{/if}
+					{/if}
+				</section>
+
+				<aside class="side-card surface">
+					<span class="kicker">Where Dining Buzz Is Building</span>
+					<p class="side-sub">
+						NYC commercial corridors with the most new restaurant permits, newly issued liquor
+						licenses, and pending on-premises filings.
+					</p>
+					<div class="corr-list">
+						{#each buzzingDiningCorridors as c (c.cid)}
+							<a
+								href="/cluster/{c.cid}?overlay=activity"
+								class="corr-row"
+								onmouseenter={() => warmClusterShard(c.cid)}
+							>
+								<div class="cr-copy">
+									<strong>{c.clusterName}</strong>
+									<span>
+										{c.borough} · {c.justOpened} opened · {c.liquorPending} pending
+									</span>
+								</div>
+								<div class="cr-stat">
+									<b>{c.total}</b>
+									<small>spots</small>
+								</div>
+							</a>
+						{/each}
+					</div>
+				</aside>
+			</div>
+		{:else}
 		<div class="pulse-grid">
 			<section class="feed-card surface">
 				<div class="filters">
@@ -479,6 +921,7 @@
 				</div>
 			</aside>
 		</div>
+		{/if}
 	</main>
 </div>
 
@@ -1102,5 +1545,172 @@
 		background: #eef2ff;
 		color: #4338ca;
 		border: 1px solid rgba(79, 70, 229, 0.26);
+	}
+
+	.view-switch {
+		display: inline-flex;
+		gap: 4px;
+		padding: 3px;
+		border-radius: 7px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		flex: none;
+	}
+
+	.view-switch button {
+		border: 0;
+		background: transparent;
+		color: var(--muted);
+		padding: 6px 12px;
+		border-radius: 5px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		cursor: pointer;
+		transition: background 0.12s ease, color 0.12s ease;
+	}
+
+	.view-switch button:hover {
+		color: var(--ink);
+	}
+
+	.view-switch button.active {
+		background: var(--ink);
+		color: #ffffff;
+	}
+
+	.dining-kpi-strip {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 10px;
+		padding-top: 14px;
+		border-top: 1px solid var(--rule);
+	}
+
+	.dk-card {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 9px 12px;
+		border-radius: 6px;
+		background: var(--page);
+		border: 1px solid var(--rule);
+		text-align: left;
+		cursor: pointer;
+		transition: border-color 0.12s ease, background 0.12s ease;
+	}
+
+	.dk-card.is-static {
+		cursor: default;
+	}
+
+	.dk-card:not(.is-static):hover {
+		border-color: var(--ink);
+		background: var(--panel);
+	}
+
+	.dk-card.active {
+		border-color: var(--ink);
+		background: var(--panel);
+		box-shadow: inset 0 0 0 1px var(--ink);
+	}
+
+	.dk-card strong {
+		font-family: var(--font-mono);
+		font-size: 19px;
+		font-weight: 700;
+		color: var(--ink);
+		line-height: 1.15;
+	}
+
+	.dk-card strong.reopened {
+		color: #0e7c4f;
+	}
+
+	.dk-card strong.pending {
+		color: #b45309;
+	}
+
+	.dk-card strong.honor {
+		color: #a16207;
+	}
+
+	.dk-card small {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
+	}
+
+	.site-row.dining-row {
+		grid-template-columns: 114px minmax(0, 1fr) auto;
+	}
+
+	.badge.kind-pending {
+		background: #fffbeb;
+		color: #b45309;
+		border: 1px solid rgba(180, 83, 9, 0.28);
+	}
+
+	.badge.kind-michelin {
+		background: #fefce8;
+		color: #854d0e;
+		border: 1px solid rgba(161, 98, 7, 0.35);
+	}
+
+	.badge.kind-honor {
+		background: #fff1f2;
+		color: #9f1239;
+		border: 1px solid rgba(159, 18, 57, 0.25);
+	}
+
+	.sr-lineage {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-top: 4px;
+	}
+
+	.lineage-pill {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 4px;
+		font-size: 11px;
+		color: var(--ink-soft);
+		background: var(--page);
+		border: 1px solid var(--rule);
+		border-radius: 4px;
+		padding: 2px 7px;
+	}
+
+	.lineage-pill strong {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.lineage-honor {
+		display: inline-flex;
+		align-items: center;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		color: #854d0e;
+		background: #fefce8;
+		border: 1px solid rgba(161, 98, 7, 0.3);
+		border-radius: 4px;
+		padding: 2px 7px;
+	}
+
+	.fpill.hist-toggle {
+		font-size: 10px;
+	}
+
+	@media (max-width: 900px) {
+		.dining-kpi-strip {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+		.site-row.dining-row {
+			grid-template-columns: 1fr;
+			gap: 6px;
+		}
 	}
 </style>

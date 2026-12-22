@@ -14,8 +14,11 @@ import {
 } from '$lib/server/openrouter';
 import {
 	findLocationByAddressOrCoord,
+	findNearestClusterContext,
 	getBblLocationMap
 } from '$lib/server/pulseIndex';
+import { getDiningHonorsIndex } from '$lib/server/diningHonorsIndex';
+import { getDiningRadarIndex } from '$lib/server/diningRadarIndex';
 import { getAllPrebakedTenants } from '$lib/server/tenantsIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import { normalizeFrontageAddress } from '$lib/buildingSpaces';
@@ -51,7 +54,7 @@ interface IndexedBiz {
 }
 
 const extCache = new PersistentCache<BusinessSearchHit[]>(
-	'biz-search-ext-v2',
+	'biz-search-ext-v3',
 	1000 * 60 * 60 * 24 * 7, // 7d cache for resolved NYC businesses & historic venues
 	1000
 );
@@ -253,6 +256,82 @@ function getStaticBizIndex(): IndexedBiz[] {
 		}
 	}
 
+	// 2b. Official Michelin Guide NYC & James Beard Awards (0ms instant lookup, including non-DOF BBLs!)
+	const pushWithContext = (
+		name: string,
+		category: string,
+		status: BusinessSearchHit['status'],
+		source: string,
+		bbl: string,
+		cid: string,
+		sid: string,
+		address: string,
+		lat: number,
+		lng: number
+	) => {
+		const cleanName = (name || '').trim();
+		if (cleanName.length < 2 || !bbl || !cid || !sid) return;
+		const norm = normBiz(cleanName);
+		if (!norm) return;
+		const dedupe = `${bbl}:${norm}`;
+		if (seen.has(dedupe)) return;
+		seen.add(dedupe);
+		out.push({
+			name: cleanName,
+			norm,
+			tokens: norm.split(' ').filter(Boolean),
+			category: category || '',
+			status,
+			source,
+			bbl,
+			cid,
+			sid,
+			address: address || '',
+			lat,
+			lng
+		});
+	};
+
+	for (const h of getDiningHonorsIndex().items) {
+		const badge =
+			h.michelin === '3-star'
+				? '★★★ Michelin'
+				: h.michelin === '2-star'
+					? '★★ Michelin'
+					: h.michelin === '1-star'
+						? '★ Michelin'
+						: h.michelin === 'bib-gourmand'
+							? 'Bib Gourmand'
+							: 'James Beard';
+		pushWithContext(
+			h.name,
+			`${h.cuisine} · ${badge}`,
+			'active',
+			badge,
+			h.bbl,
+			h.cid,
+			h.sid,
+			h.address,
+			h.lat,
+			h.lng
+		);
+	}
+
+	for (const r of getDiningRadarIndex().items) {
+		pushWithContext(
+			r.name,
+			r.cuisine || r.licenseType || 'Restaurant',
+			r.stage === 'just_opened' ? 'active' : 'opening',
+			r.stage === 'liquor_pending' ? 'SLA Pending' : 'Dining Radar',
+			r.bbl,
+			r.cid,
+			r.sid,
+			r.address,
+			r.lat,
+			r.lng
+		);
+	}
+
 	// 3. Notable historic NYC storefronts purged from active registries
 	push('Baden Baden (K-Town)', 'Former Korean Fried Chicken & Pub', 'former', 'NYC History', '1008330060');
 	push('Grand Sichuan (9th Ave)', 'Former Sichuan Restaurant · Chelsea', 'former', 'NYC History', '1007220037');
@@ -440,28 +519,58 @@ async function queryExternalPlacesAndArchive(
 						if (sim < 0.45) continue;
 
 						const shortAddr = fmtAddr.split(',')[0].trim();
+						let targetBbl = resolved?.bbl || '';
+						let targetCid = resolved?.loc.cid || '';
+						let targetSid = resolved?.loc.sid || '';
+						let targetAddr = resolved?.loc.address || shortAddr;
+						if (!resolved && lat != null && lng != null) {
+							const nearCtx = findNearestClusterContext(lat, lng);
+							if (nearCtx) {
+								try {
+									const gRes = await globalThis.fetch(
+										`https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(fmtAddr)}&size=1`,
+										{ signal: AbortSignal.timeout(1800) }
+									);
+									if (gRes.ok) {
+										const gData = (await gRes.json()) as {
+											features?: Array<{ properties?: { addendum?: { pad?: { bbl?: string } } } }>;
+										};
+										const b = String(gData.features?.[0]?.properties?.addendum?.pad?.bbl || '').replace(/\D/g, '');
+										if (/^[1-5]\d{9}$/.test(b)) {
+											targetBbl = b;
+											targetCid = nearCtx.cid;
+											targetSid = nearCtx.sid;
+										}
+									}
+								} catch {
+									// non-fatal
+								}
+							}
+						}
+						const isExact = normBiz(name) === qNorm;
 						hits.push({
 							name,
-							address: resolved?.loc.address || shortAddr,
+							address: targetAddr,
 							category: p.primaryTypeDisplayName?.text?.trim() || 'NYC Venue',
 							status: isClosed ? 'former' : 'active',
 							source: isClosed ? 'Closed · Google Maps' : 'Google Maps',
-							bbl: resolved?.bbl || '',
-							cid: resolved?.loc.cid || '',
-							sid: resolved?.loc.sid || '',
-							href: resolved
-								? buildingHrefWithTenant(
-										resolved.loc.cid,
-										resolved.loc.sid,
-										resolved.bbl,
-										name,
-										shortAddr,
-										resolved.loc.address
-									)
-								: '',
+							bbl: targetBbl,
+							cid: targetCid,
+							sid: targetSid,
+							href:
+								targetCid && targetSid && targetBbl
+									? buildingHrefWithTenant(
+											targetCid,
+											targetSid,
+											targetBbl,
+											name,
+											shortAddr,
+											resolved?.loc.address || shortAddr
+										)
+									: '',
 							lat: resolved?.loc.lat ?? lat ?? undefined,
 							lng: resolved?.loc.lng ?? lng ?? undefined,
-							score: Math.round(70 + sim * 25)
+							score: isExact ? 116 : Math.round(70 + sim * 25)
 						});
 					}
 					return hits;
@@ -471,6 +580,112 @@ async function queryExternalPlacesAndArchive(
 				}
 			})()
 		);
+	}
+
+	// A2. Live NYC DOHMH Active Restaurant Registry (43nn-pn8j) — catches ANY permitted NYC restaurant
+	//     even if its building wasn't filed in DOF's storefront registry (e.g. Pastis at 52–54 Gansevoort St!)
+	if (qTokens.length > 0) {
+		const mainTok = qTokens
+			.slice()
+			.sort((a, b) => b.length - a.length)[0]
+			.replace(/'/g, "''")
+			.toUpperCase();
+		if (mainTok.length >= 3) {
+			tasks.push(
+				(async () => {
+					const controller = new AbortController();
+					const timer = setTimeout(() => controller.abort(), 2400);
+					try {
+						const url =
+							'https://data.cityofnewyork.us/resource/43nn-pn8j.json?' +
+							new URLSearchParams({
+								$select:
+									'bbl,dba,building,street,cuisine_description,max(latitude) as lat,max(longitude) as lng',
+								$where: `upper(dba) like '%${mainTok}%' AND bbl IS NOT NULL`,
+								$group: 'bbl,dba,building,street,cuisine_description',
+								$limit: '16'
+							}).toString();
+						const res = await globalThis.fetch(url, {
+							signal: controller.signal,
+							headers: socrataHeaders(url)
+						});
+						clearTimeout(timer);
+						if (!res.ok) return [];
+						const rows = (await res.json()) as Array<{
+							bbl?: string;
+							dba?: string;
+							building?: string;
+							street?: string;
+							cuisine_description?: string;
+							lat?: string;
+							lng?: string;
+						}>;
+						const locMap = getBblLocationMap();
+						const hits: BusinessSearchHit[] = [];
+						for (const r of rows) {
+							const bbl = String(r.bbl || '').split('.')[0].trim();
+							if (!/^[1-5]\d{9}$/.test(bbl)) continue;
+							const rawDba = String(r.dba || '').trim();
+							if (!rawDba) continue;
+							const name = rawDba
+								.toLowerCase()
+								.replace(/(^|[\s\-/&('])([a-z])/g, (_, sep, ch) => `${sep}${ch.toUpperCase()}`);
+							const norm = normBiz(name);
+							const sim = diceSimilarity(qNorm, norm);
+							const isExact = norm === qNorm;
+							const isPrefix = norm.startsWith(qNorm);
+							if (!isExact && !isPrefix && !norm.includes(qNorm) && sim < 0.55) continue;
+
+							const rawAddr = `${String(r.building || '').trim()} ${String(r.street || '').trim()}`
+								.trim()
+								.toLowerCase()
+								.replace(/\b([a-z])/g, (c) => c.toUpperCase());
+							const lat = parseFloat(r.lat || '');
+							const lng = parseFloat(r.lng || '');
+							const loc = locMap.get(bbl);
+							const nearCtx =
+								!loc && Number.isFinite(lat) && Number.isFinite(lng)
+									? findNearestClusterContext(lat, lng)
+									: null;
+							const cid = loc?.cid || nearCtx?.cid || '';
+							const sid = loc?.sid || nearCtx?.sid || '';
+							if (!cid || !sid) continue;
+
+							const cuisine =
+								r.cuisine_description && !/^(other|not listed)/i.test(r.cuisine_description)
+									? r.cuisine_description.trim()
+									: 'Restaurant';
+							const score = isExact ? 118 : isPrefix ? 102 : Math.round(74 + sim * 20);
+							hits.push({
+								name,
+								address: rawAddr || loc?.address || '',
+								category: cuisine,
+								status: 'active',
+								source: 'DOHMH',
+								bbl,
+								cid,
+								sid,
+								href: buildingHrefWithTenant(
+									cid,
+									sid,
+									bbl,
+									name,
+									rawAddr || null,
+									loc?.address || rawAddr || null
+								),
+								lat: Number.isFinite(lat) ? lat : loc?.lat,
+								lng: Number.isFinite(lng) ? lng : loc?.lng,
+								score
+							});
+						}
+						return hits;
+					} catch {
+						clearTimeout(timer);
+						return [];
+					}
+				})()
+			);
+		}
 	}
 
 	// B. NYC Open Restaurants Archive (2020–2023) — preserves closed restaurants/bars purged by DOHMH
@@ -656,9 +871,10 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	hits.sort((a, b) => b.score - a.score);
 	const topLocalScore = hits[0]?.score ?? 0;
 
-	// 3. When local active index doesn't have an exact/strong match, search live Google Places
-	//    + NYC Open Restaurants Archive + Historic NYC Venue Resolver
-	if (qNorm.length >= 4 && topLocalScore < 85 && !/^\d/.test(qNorm)) {
+	// 3. When local active index doesn't have an exact match (score < 110), also query live DOHMH
+	//    + Google Places + NYC Open Restaurants Archive so restaurants whose building wasn't in DOF
+	//    (e.g. Pastis at 52–54 Gansevoort St) aren't shadowed by partial substring matches like "Fleur De Pastis"!
+	if (qNorm.length >= 4 && topLocalScore < 110 && !/^\d/.test(qNorm)) {
 		const mapsKey = (
 			env.GOOGLE_MAPS_API_KEY ||
 			(platform?.env as Record<string, string> | undefined)?.GOOGLE_MAPS_API_KEY ||
@@ -673,8 +889,19 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	const deduped: BusinessSearchHit[] = [];
 	const seen = new Set<string>();
 	for (const h of hits) {
-		const k = `${normBiz(h.name)}:${h.bbl || normBiz(h.address)}`;
+		const hNorm = normBiz(h.name);
+		const k = `${hNorm}:${h.bbl || normBiz(h.address)}`;
 		if (seen.has(k)) continue;
+		// Also collapse duplicate hits for the exact same business name within 100m (e.g. DOHMH exact BBL + Google Maps nearby snap)
+		const nearDup = deduped.some((prev) => {
+			if (normBiz(prev.name) !== hNorm) return false;
+			if (prev.lat != null && prev.lng != null && h.lat != null && h.lng != null) {
+				const d = Math.hypot((prev.lat - h.lat) * 111320, (prev.lng - h.lng) * 84000);
+				return d <= 100;
+			}
+			return prev.cid === h.cid && Boolean(prev.cid);
+		});
+		if (nearDup) continue;
 		seen.add(k);
 		deduped.push(h);
 		if (deduped.length >= 5) break;

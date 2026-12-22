@@ -10,6 +10,7 @@ import {
 	boroCodeToSlaCounty,
 	cleanArchiveBusinessName,
 	extractPremisesBayHint,
+	isDbaLessSlaHoldingEntity,
 	parseHistoricalAddress
 } from '$lib/historicalTenants';
 import {
@@ -28,6 +29,7 @@ import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import { findActiveRelocationForTenant, lookupPrebakedTenants } from '$lib/server/tenantsIndex';
 import { lookupTenantHistory } from '$lib/server/tenantHistoryIndex';
+import { lookupDiningHonors } from '$lib/server/diningHonorsIndex';
 import type { RequestHandler } from './$types';
 import type {
 	BuildingDossier,
@@ -195,7 +197,7 @@ async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | nu
 }
 
 const dossierCache = new PersistentCache<BuildingDossier>(
-	'building-dossier-v13',
+	'building-dossier-v15',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
@@ -977,9 +979,19 @@ async function fetchFreshDossier(
 			fetchJsonSafe<Record<string, string>>(sidewalkCafeUrl, 2800)
 		]);
 
+		const activeFoodTenantsBeforeSla = [...tenantMap.values()].filter(
+			(t) => t.status === 'active' && (t.source === 'DOHMH' || t.source === 'DINING_OUT')
+		);
+
 		for (const row of slaActiveRows) {
 			const premAddr = (row.actualaddressofpremises || '').trim();
 			if (!premAddr || !addressMatchesBuildingFrontages(premAddr, buildingFrontages)) continue;
+			const hasFoodAtDoor = activeFoodTenantsBeforeSla.some(
+				(t) =>
+					!t.address ||
+					addressMatchesBuildingFrontages(premAddr, [t.address, ...(t.addresses || [])])
+			);
+			if (isDbaLessSlaHoldingEntity(row.dba, row.legalname, hasFoodAtDoor)) continue;
 			const name = cleanArchiveBusinessName(row.dba, row.legalname);
 			if (!name || name.length < 2) continue;
 			const issueDate = (row.originalissuedate || '').slice(0, 10) || null;
@@ -1478,6 +1490,8 @@ async function fetchFreshDossier(
 	const historicDistrict = (pluto.histdist || '').trim() || null;
 	const landmarkName = (pluto.landmark || '').trim() || null;
 
+	const diningHonors = lookupDiningHonors(allMatchedBbls);
+
 	const dossier: BuildingDossier = {
 		bbl: rawBbl,
 		borough: boroDisplay,
@@ -1526,7 +1540,8 @@ async function fetchFreshDossier(
 		complaints311,
 		permits,
 		activeSidewalkShed,
-		diningOutCafe
+		diningOutCafe,
+		...(diningHonors.length > 0 ? { diningHonors } : {})
 	};
 
 	if (dofFailed) dossier.dofUnavailable = true;
