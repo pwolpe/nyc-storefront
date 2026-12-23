@@ -46,7 +46,7 @@ const BORO_NAMES: Record<string, string> = {
 };
 
 const managerCache = new PersistentCache<ManagingAgentPortfolioResponse>(
-	'managing-agent-v1',
+	'managing-agent-v2',
 	1000 * 60 * 60 * 48,
 	500
 );

@@ -47,7 +47,7 @@ const BORO_MAP: Record<string, string> = {
 };
 
 const architectCache = new PersistentCache<ArchitectPortfolioResponse>(
-	'architect-v1',
+	'architect-v2',
 	1000 * 60 * 60 * 72,
 	400
 );

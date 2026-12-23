@@ -34,7 +34,7 @@ const GENERIC_OWNERS = new Set([
 	'PARKS AND RECREATION'
 ]);
 
-const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v4', 1000 * 60 * 60 * 48, 1200);
+const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v5', 1000 * 60 * 60 * 48, 1200);
 
 const GENERIC_DOS_AGENT_RE =
 	/\b(C\s*T\s+CORPORATION|CORPORATION\s+SERVICE|CSC\b|REGISTERED\s+AGENTS?|LEGALZOOM|INCFILE|NORTHWEST\s+REGISTERED|COGENCY|UNITED\s+CORPORATE|NATIONAL\s+REGISTERED|CAPITOL\s+SERVICES|HARVARD\s+BUSINESS|PARACORP|INCORP\s+SERVICES|ZENBUSINESS|SECRETARY\s+OF\s+STATE)\b/i;

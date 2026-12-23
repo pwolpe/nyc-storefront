@@ -49,7 +49,7 @@ import type {
 } from '$lib/types';
 
 const residentialCache = new PersistentCache<ResidentialProfile>(
-	'residential-v1',
+	'residential-v2',
 	1000 * 60 * 60 * 24 * 7, // 7 days fresh
 	2500,
 	1000 * 60 * 60 * 24 * 30 // 30 days SWR

@@ -43,7 +43,7 @@ const BORO_NAMES: Record<string, string> = {
 };
 
 const districtCache = new PersistentCache<DistrictScorecardResponse>(
-	'council-district-v3',
+	'council-district-v4',
 	1000 * 60 * 15, // 15m fresh so live reopenings reflect fast
 	60,
 	1000 * 60 * 60 * 24 * 7 // 7d SWR

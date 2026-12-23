@@ -56,7 +56,7 @@ interface IndexedBiz {
 }
 
 const extCache = new PersistentCache<BusinessSearchHit[]>(
-	'biz-search-ext-v3',
+	'biz-search-ext-v4',
 	1000 * 60 * 60 * 24 * 7, // 7d cache for resolved NYC businesses & historic venues
 	1000
 );
