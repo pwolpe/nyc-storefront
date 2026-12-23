@@ -30,11 +30,14 @@
 	import ShareButton from '$lib/components/ShareButton.svelte';
 	import LinkedProse from '$lib/components/LinkedProse.svelte';
 	import { expandStreetVariants, type ProseLinkTarget } from '$lib/proseLinks';
+	import { buildCivicPills, summarizeBlockCivicForPrompt } from '$lib/blockCivic';
 
 	let { data }: { data: PageData } = $props();
 
 	const cluster = $derived(data.shard.cluster);
 	const seg = $derived(data.segment);
+	const blockCivic = $derived(data.blockCivic ?? null);
+	const civicPills = $derived(buildCivicPills(blockCivic));
 
 	let activeLens = $state<MapLens>(parseMapLens(page.url.searchParams.get('lens')));
 	let blockDiningData = $state<{
@@ -397,7 +400,8 @@
 							latestSipYear: vzCorridorMeta?.latestSipYear ?? null
 						}
 					: null,
-				priorityCorner: vzPriorityCorner
+				priorityCorner: vzPriorityCorner,
+				civicContext: summarizeBlockCivicForPrompt(blockCivic)
 			};
 		});
 
@@ -920,6 +924,18 @@
 							{/if}
 						</a>
 					{/if}
+					{#each civicPills as cp (cp.key)}
+						<span
+							class="sub-chip civic tone-{cp.tone}"
+							title={cp.detail}
+							data-cite={cp.source}
+							data-cite-asof={cp.asOf}
+							data-cite-detail={cp.detail}
+						>
+							<i class="civic-dot" aria-hidden="true"></i>
+							{cp.label}
+						</span>
+					{/each}
 				</div>
 			</div>
 		</header>
@@ -1208,6 +1224,28 @@
 
 	.sub-chip.safety:hover {
 		text-decoration: underline;
+	}
+
+	.sub-chip.civic {
+		color: #3f4b5b;
+		cursor: help;
+	}
+
+	.sub-chip.civic.tone-open-street {
+		color: #155e49;
+	}
+
+	.sub-chip.civic.tone-market {
+		color: #4d6219;
+	}
+
+	.civic-dot {
+		width: 5px;
+		height: 5px;
+		border-radius: 50%;
+		background: currentColor;
+		opacity: 0.72;
+		flex: none;
 	}
 
 	.sub-chip.div {

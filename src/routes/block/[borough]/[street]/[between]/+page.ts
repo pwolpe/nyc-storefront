@@ -2,12 +2,14 @@ import { error } from '@sveltejs/kit';
 import { browser } from '$app/environment';
 import {
 	blockLotsClientCache,
+	getBlockCivicIndex,
 	getClusterShard,
 	rememberBlockRoute,
 	resolveBlockRouteClient
 } from '$lib/clientCache';
 import type { PageLoad } from './$types';
 import type { BlockLotsResponse, ClusterShard } from '$lib/types';
+import type { BlockCivicInfo } from '$lib/blockCivic';
 
 export const load: PageLoad = async ({ params, fetch }) => {
 	let target = browser
@@ -49,20 +51,25 @@ export const load: PageLoad = async ({ params, fetch }) => {
 	const cachedLots = browser ? blockLotsClientCache.get(lotsKey) : null;
 
 	if (browser) {
-		const shard = await getClusterShard(cid, fetch);
+		const [shard, civicIndex] = await Promise.all([
+			getClusterShard(cid, fetch),
+			getBlockCivicIndex(fetch)
+		]);
 		if (!shard) throw error(404, `Cluster "${cid}" not found`);
 		const segment = shard.segmentDetails[sid];
 		if (!segment) throw error(404, `Block "${sid}" not found`);
-		return { shard, segment, lotsData: cachedLots };
+		const blockCivic: BlockCivicInfo | null = civicIndex?.bySegment?.[sid] ?? null;
+		return { shard, segment, lotsData: cachedLots, blockCivic };
 	}
 
-	const [shard, lotsRes] = await Promise.all([
+	const [shard, lotsRes, civicIndex] = await Promise.all([
 		fetch(`/data/clusters/${cid}.json`).then((r) =>
 			r.ok ? (r.json() as Promise<ClusterShard>) : null
 		),
 		fetch(
 			`/api/block-lots?cluster=${encodeURIComponent(cid)}&segment=${encodeURIComponent(sid)}`
-		).catch(() => null)
+		).catch(() => null),
+		getBlockCivicIndex(fetch)
 	]);
 
 	if (!shard) throw error(404, `Cluster "${cid}" not found`);
@@ -81,5 +88,6 @@ export const load: PageLoad = async ({ params, fetch }) => {
 		}
 	}
 
-	return { shard, segment, lotsData };
+	const blockCivic: BlockCivicInfo | null = civicIndex?.bySegment?.[sid] ?? null;
+	return { shard, segment, lotsData, blockCivic };
 };

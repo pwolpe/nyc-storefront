@@ -39,6 +39,8 @@ export type SourceId =
 	| 'flood_risk'
 	| 'nypd_collisions'
 	| 'vision_zero'
+	| 'open_streets'
+	| 'permitted_events'
 	| 'dohmh_inspections'
 	| 'dcwp_businesses'
 	| 'sla_archive'
@@ -320,6 +322,31 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		url: 'https://www.nyc.gov/content/visionzero/pages/',
 		aboutGroup: 'blocks',
 		aboutLabel: 'DOT Vision Zero 2029 Corridors, Corners & SIPs'
+	},
+	open_streets: {
+		id: 'open_streets',
+		name: 'NYC DOT Open Streets',
+		shortName: 'DOT Open Streets',
+		agency: 'NYC Dept. of Transportation',
+		cadence: 'Seasonal / ongoing approvals',
+		trustTier: 'official_record',
+		portal: 'nyc',
+		datasetId: 'uiay-nctu',
+		aboutGroup: 'blocks',
+		aboutLabel: 'NYC DOT Open Streets & Community Partners'
+	},
+	permitted_events: {
+		id: 'permitted_events',
+		name: 'NYC Permitted Street Events (SAPO)',
+		shortName: 'NYC SAPO',
+		agency: 'Mayor’s Office of Citywide Event Coordination (CECM / SAPO)',
+		cadence: '2019–present permits',
+		trustTier: 'official_record',
+		portal: 'nyc',
+		datasetId: 'bkfu-528j',
+		caveat: 'Surfaces recurring block parties, named block associations, farmers markets, and street fairs on mapped commercial blocks.',
+		aboutGroup: 'blocks',
+		aboutLabel: 'NYC Permitted Events (SAPO Block Parties, Farmers Markets & Street Fairs)'
 	},
 
 	// ── Tenants & Street Activity ────────────────────────────────────────

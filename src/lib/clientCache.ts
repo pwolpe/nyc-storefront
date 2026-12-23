@@ -303,3 +303,18 @@ export function warmBlock(clusterId: string, segmentId: string): void {
 		return lots;
 	});
 }
+
+let blockCivicPromise: Promise<import('$lib/blockCivic').BlockCivicIndex | null> | null = null;
+
+export function getBlockCivicIndex(
+	fetchFn: typeof fetch = fetch
+): Promise<import('$lib/blockCivic').BlockCivicIndex | null> {
+	if (typeof window !== 'undefined' && blockCivicPromise) return blockCivicPromise;
+	const p = fetchFn('/data/nyc-block-civic.json')
+		.then((r) => (r.ok ? (r.json() as Promise<import('$lib/blockCivic').BlockCivicIndex>) : null))
+		.catch(() => null);
+	if (typeof window !== 'undefined') {
+		blockCivicPromise = p;
+	}
+	return p;
+}

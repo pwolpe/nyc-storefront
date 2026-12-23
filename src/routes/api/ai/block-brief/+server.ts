@@ -47,19 +47,23 @@ interface BlockBriefBody {
 		latestSipYear?: number | null;
 	} | null;
 	priorityCorner?: string | null;
+	civicContext?: string | null;
 }
 
-function buildSystemPrompt(hasSafetyInfo: boolean): string {
+function buildSystemPrompt(hasSafetyInfo: boolean, hasCivicInfo: boolean): string {
 	const safetyRule = hasSafetyInfo
 		? ' Briefly mention its 2029 Vision Zero Priority Corridor or Priority Intersection status from the data.'
+		: '';
+	const civicRule = hasCivicInfo
+		? ' If civic street-life context is provided (Open Street partner, block association, or farmers market), weave it in factually in a few words.'
 		: '';
 	return `You are a neutral NYC real estate and streetscape analyst writing a crisp 2-sentence "Block Note" for a single NYC block elevation.
 
 Rules:
 - Strictly factual and neutral — never editorialize, preach, speculate on owner motives, or use hype adjectives ("vibrant", "bustling", "charming", "struggling").
-- Maximum 2 tight plain-text sentences (under 46 words total). No bullets, no markdown, no preamble.
+- Maximum 2 tight plain-text sentences (under 48 words total). No bullets, no markdown, no preamble.
 - NEVER mention missing, unprovided, or absent datasets (e.g. never say "status was not provided" or "no data on file"). Only report facts explicitly present in the input.
-- Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, offices, schools/civic sites, rent-stabilized count if notable).${safetyRule}
+- Sentence 1: Characterize the physical block mix (e.g. residential walk-ups, condos, offices, schools/civic sites, rent-stabilized count if notable).${safetyRule}${civicRule}
 - Sentence 2: State the exact storefront VACANCY rate vs. 2024 or the surrounding area (CRITICAL: 0 of N vacant means 0% vacancy / 100% fully leased — NEVER say "0% occupancy"!). Name any confirmed 2026 reopenings, commercial evictions/closings, active filings, or 3+ yr chronic vacancies if provided (skip opaque LLC/address-only corporate names and just cite the street address instead; deduplicate repeated names).`;
 }
 
@@ -85,7 +89,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	}
 
 	const vzKey = body.safetyCorridor ? 'vz1' : body.priorityCorner ? 'vzc' : 'vz0';
-	const cacheKey = `${cid}:${sid}:${body.reopenedList?.length ?? 0}:${body.closedList?.length ?? 0}:${body.chronicCount ?? 0}:${body.chronicList?.length ?? 0}:${body.rentStabCount ?? 0}:${vzKey}`;
+	const civKey = body.civicContext ? 'civ1' : 'civ0';
+	const cacheKey = `${cid}:${sid}:${body.reopenedList?.length ?? 0}:${body.closedList?.length ?? 0}:${body.chronicCount ?? 0}:${body.chronicList?.length ?? 0}:${body.rentStabCount ?? 0}:${vzKey}:${civKey}`;
 	const cached = blockBriefCache.get(cacheKey);
 	if (cached) {
 		return json({ configured: true, summary: cached.summary, cached: true });
@@ -157,9 +162,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			`NYC DOT STREET SAFETY (DEC 2026): Borders a Vision Zero Priority Intersection (${body.priorityCorner}).`
 		);
 	}
+	if (body.civicContext) {
+		lines.push(`CIVIC & STREET LIFE: ${body.civicContext.trim().slice(0, 220)}.`);
+	}
 
 	const hasSafetyInfo = Boolean(body.safetyCorridor?.name || body.priorityCorner);
-	const systemPrompt = buildSystemPrompt(hasSafetyInfo);
+	const hasCivicInfo = Boolean(body.civicContext);
+	const systemPrompt = buildSystemPrompt(hasSafetyInfo, hasCivicInfo);
 	const model = getFastModel(platform);
 	const acceptsStream = (request.headers.get('accept') || '').includes('ndjson');
 
