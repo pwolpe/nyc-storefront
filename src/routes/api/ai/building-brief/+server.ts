@@ -245,7 +245,14 @@ function cleanWebText(
 	const summary = body
 		.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
 		.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
+		.replace(/\s*\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, (_, label: string) => {
+			const cleanLabel = label.trim();
+			// Strip bare domain/URL citation labels ("[yelp.com](...)") but preserve prose subjects ("[Somssi](...)")
+			if (!cleanLabel || /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(cleanLabel) || /^\d+$/.test(cleanLabel)) {
+				return '';
+			}
+			return ` ${cleanLabel}`;
+		})
 		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
 		.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
 		.replace(/\s*\[\d+\]/g, '')
@@ -858,46 +865,36 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const isResidentialOnly = Boolean(payload.isResidentialOnly);
 
 	const runGeneration = async (emit?: StreamEmit): Promise<BuildingBriefResponse> => {
-		// 3. Fetch live Google Places ground truth scoped strictly to the active space (when ?space= is set)
-		// or across all doorways on the lot (when viewing the whole building).
-		const candidateSourceTenants =
-			focusSlug && preFocusedSpace
-				? [...preFocusedSpace.activeTenants, ...preFocusedSpace.recentTenants]
-				: focusSlug
-					? []
-					: normalizedPayloadTenants;
+		// 3. Always fetch live Google Places for the WHOLE LOT (all doorways + all active candidates)
+		// so focusing ?space=54-gansevoort-st never drops sibling storefronts from the switcher OR drops
+		// a tenant whose Google Maps pin uses the primary lot address (e.g. Pastis pinned at 52 Gansevoort
+		// while DOHMH uses 54 Gansevoort). buildBuildingSpaceLedger partitions Places cleanly per doorway.
 		const initialCandidateNames = selectPlacesCandidateNames({
-			tenants: candidateSourceTenants,
-			openingLabel: focusSlug ? null : postDofFiling?.label,
-			focusedTenant:
-				focusSlug && preFocusedSpace
-					? preFocusedSpace.activeTenants.some(
-							(t) => payload.focusedTenant && t.name.toLowerCase() === payload.focusedTenant.toLowerCase()
-						)
-						? payload.focusedTenant
-						: null
-					: payload.focusedTenant,
+			tenants: normalizedPayloadTenants,
+			openingLabel: postDofFiling?.label,
+			focusedTenant: payload.focusedTenant,
 			maxCandidates: 4
 		});
 		const allFrontageAddrs = [
 			...new Set([
 				...(payload.frontageAddresses || []),
-				...prePlacesLedger.frontages.map((f) => f.display)
+				...prePlacesLedger.frontages.map((f) => f.display),
+				...(focusAddress ? [focusAddress] : [])
 			])
 		];
 		let livePlaces: LivePlaceSignal[] =
 			mapsKey && !isResidentialOnly
 				? await lookupBuildingPlaces({
 						apiKey: mapsKey,
-						bbl: focusSlug ? `${bbl}:${focusSlug}` : bbl,
-						address: targetAddress,
+						bbl,
+						address: payload.address || targetAddress,
 						borough: payload.borough,
 						zipcode: payload.zipcode,
 						lat: payload.lat,
 						lng: payload.lng,
 						candidateNames: initialCandidateNames,
-						alternateAddresses: focusSlug ? [] : allFrontageAddrs,
-						strictSingleAddress: Boolean(focusSlug)
+						alternateAddresses: allFrontageAddrs,
+						strictSingleAddress: false
 					})
 				: [];
 
@@ -1083,19 +1080,31 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						sharedAddressUnitCount: tenantScope.unitCount
 					}
 				: {}),
-			liveGooglePlaces: livePlaces.length
-				? livePlaces
-						.filter((p) => p.businessStatus !== 'OPERATIONAL' || !p.isGroundFloorRetail || isRealGroundFloorPlace(p))
-						.map((p) => ({
+			liveGooglePlaces: (() => {
+				const scopedPlaces =
+					isMultiSpaceScoped && focusedSpace
+						? focusedSpace.livePlaces.length > 0
+							? focusedSpace.livePlaces
+							: clientPlaces.filter((p) =>
+									focusedSpace.activeTenants.some((t) =>
+										areTenantsEquivalent(t.name, p.name, tenantResolution)
+									)
+								)
+						: clientPlaces;
+				return scopedPlaces.length
+					? scopedPlaces.map((p) => ({
 							name: p.name,
 							address: p.formattedAddress ? p.formattedAddress.split(',')[0].trim() : null,
 							status: p.businessStatus,
 							rating: p.rating,
 							reviews: p.reviewCount,
 							type: p.primaryType,
-							floorHint: p.isGroundFloorRetail ? 'address-pin (verify street-level vs upper/basement floor)' : 'upper-floor/non-retail'
+							floorHint: p.isGroundFloorRetail
+								? 'address-pin (verify street-level vs upper/basement floor)'
+								: 'upper-floor/non-retail'
 						}))
-				: null,
+					: null;
+			})(),
 			...(isMultiSpaceScoped && focusedSpace
 				? {
 						focusedSpace: {

@@ -502,3 +502,122 @@ test('Queens hyphenated primary address matches its own slug and never fabricate
 	const frontages = extractBuildingFrontages({ primaryAddress: '82-15 Roosevelt Ave' });
 	assert.equal(resolveFocusedFrontage(frontages, '82-15-roosevelt-ave'), null);
 });
+
+test('Pastis / 52-58 Gansevoort St: collapses "54 56th", links Pastis Google Place to 54 Gansevoort, discovers 58 Gansevoort, and activates Tenant Lens with ?space=&tenant=', () => {
+	// Ordinal space-separated range ("54 56th Gansevoort St") collapses to "54-56 Gansevoort St"
+	// without breaking numbered streets like "54 56th St"; trailing bay compass words ("South", "N")
+	// after street suffix are stripped so SLA/OATH notes never create phantom frontages.
+	assert.equal(normalizeFrontageAddress('54 56th Gansevoort St')?.display, '54-56 Gansevoort St');
+	assert.equal(normalizeFrontageAddress('54 56th St')?.display, '54 56th St');
+	assert.equal(normalizeFrontageAddress('79 81st MacDougal St South')?.display, '79-81 MacDougal St');
+	assert.equal(normalizeFrontageAddress('79 81st MacDougal St N')?.display, '79-81 MacDougal St');
+
+	const ledger = buildBuildingSpaceLedger({
+		primaryAddress: '52 Gansevoort Street',
+		dofHistory: [
+			{
+				year: 2024,
+				total: 3,
+				vacant: 0,
+				occupied: 3,
+				units: [
+					{ address: '52-58 Gansevoort Street', vacant: false, activity: 'Commercial', construction: false, leaseExpiry: null },
+					{ address: '52-58 Gansevoort Street', vacant: false, activity: 'Commercial', construction: false, leaseExpiry: null },
+					{ address: '52-58 Gansevoort Street', vacant: false, activity: 'Commercial', construction: false, leaseExpiry: null }
+				]
+			}
+		],
+		activeTenants: [
+			{
+				name: 'Pastis',
+				category: 'French',
+				source: 'DOHMH',
+				status: 'active',
+				firstDate: '2020-06-19',
+				lastDate: '2026-08-27',
+				inspections: 7,
+				healthGrade: 'A',
+				address: '54 Gansevoort St',
+				addresses: ['54 Gansevoort St', '52-56 Gansevoort St', '54 56th Gansevoort St', '52 Gansevoort St']
+			},
+			{
+				name: 'AP House New York',
+				category: 'Store',
+				source: 'GOOGLE_PLACES',
+				status: 'active',
+				firstDate: null,
+				lastDate: null,
+				inspections: 0,
+				address: '52 Gansevoort St',
+				addresses: ['52 Gansevoort St']
+			},
+			{
+				name: 'Bottega Veneta New York Meatpacking',
+				category: 'Store',
+				source: 'GOOGLE_PLACES',
+				status: 'active',
+				firstDate: null,
+				lastDate: null,
+				inspections: 0,
+				address: '58 Gansevoort St',
+				addresses: ['58 Gansevoort St']
+			}
+		],
+		livePlaces: [
+			{
+				name: 'Pastis',
+				formattedAddress: '52 Gansevoort St, New York, NY 10014, USA',
+				businessStatus: 'OPERATIONAL',
+				rating: 4.6,
+				reviewCount: 3429,
+				primaryType: 'Restaurant',
+				isGroundFloorRetail: true,
+				mapsUrl: 'https://maps.google.com/?cid=1'
+			},
+			{
+				name: 'AP House New York',
+				formattedAddress: '52 Gansevoort St, New York, NY 10014, USA',
+				businessStatus: 'OPERATIONAL',
+				rating: 4.1,
+				reviewCount: 93,
+				primaryType: 'Store',
+				isGroundFloorRetail: true,
+				mapsUrl: 'https://maps.google.com/?cid=2'
+			},
+			{
+				name: 'Bottega Veneta New York Meatpacking',
+				formattedAddress: '58 Gansevoort St, New York, NY 10014, USA',
+				businessStatus: 'OPERATIONAL',
+				rating: 4.3,
+				reviewCount: 6,
+				primaryType: 'Store',
+				isGroundFloorRetail: true,
+				mapsUrl: 'https://maps.google.com/?cid=3'
+			}
+		]
+	});
+
+	assert.equal(ledger.isMultiSpace, true);
+	const slugs = ledger.frontages.map((f) => f.slug);
+	assert.ok(!slugs.includes('54-56th-gansevoort-st'), 'must never spawn phantom 54-56th frontage');
+	assert.deepEqual(slugs, ['52-gansevoort-st', '54-gansevoort-st', '58-gansevoort-st']);
+
+	const sp52 = ledger.spaces.find((s) => s.frontage.slug === '52-gansevoort-st');
+	const sp54 = ledger.spaces.find((s) => s.frontage.slug === '54-gansevoort-st');
+	const sp58 = ledger.spaces.find((s) => s.frontage.slug === '58-gansevoort-st');
+	assert.deepEqual(sp52?.activeTenants.map((t) => t.name), ['AP House New York']);
+	assert.deepEqual(sp54?.activeTenants.map((t) => t.name), ['Pastis']);
+	assert.deepEqual(sp54?.livePlaces.map((p) => p.name), ['Pastis'], 'Pastis Google Place reconciles onto 54 Gansevoort St');
+	assert.deepEqual(sp58?.activeTenants.map((t) => t.name), ['Bottega Veneta New York Meatpacking']);
+
+	// Focusing ?space=54-gansevoort-st&tenant=Pastis activates the Tenant Lens cleanly
+	const scope = resolveFocusedTenantScope({
+		focusedTenant: 'Pastis',
+		ledger,
+		focusedSpace: sp54,
+		latestDofTotal: 3
+	});
+	assert.equal(scope.active, true);
+	assert.equal(scope.displayName, 'Pastis');
+	assert.equal(scope.unitCount, 3);
+});

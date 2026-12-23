@@ -1152,6 +1152,37 @@ async function fetchFreshDossier(
 		) {
 			continue;
 		}
+		// Skip OATH clerk typos of the building's own street name when no storefront keyword matched
+		// (e.g. "Gansevoot St", "Ganesvoort St" on 52 Gansevoort St)
+		if (!hasStorefrontKw && /\b(?:St|Street|Ave|Avenue|Blvd|Pl|Place|Rd|Road)\s*$/i.test(cleaned)) {
+			const cleanStem = cleaned
+				.toUpperCase()
+				.replace(/\b(?:ST|STREET|AVE|AVENUE|BLVD|PL|PLACE|RD|ROAD)\s*$/i, '')
+				.replace(/[^A-Z0-9]/g, '');
+			const streetMatchesTypo = plutoStreetWords.some((sw) => {
+				if (sw.length < 5 || Math.abs(sw.length - cleanStem.length) > 2) return false;
+				let i = 0,
+					j = 0,
+					edits = 0;
+				while (i < sw.length && j < cleanStem.length && edits <= 2) {
+					if (sw[i] === cleanStem[j]) {
+						i++;
+						j++;
+					} else {
+						edits++;
+						if (sw.length > cleanStem.length) i++;
+						else if (cleanStem.length > sw.length) j++;
+						else {
+							i++;
+							j++;
+						}
+					}
+				}
+				edits += sw.length - i + (cleanStem.length - j);
+				return edits <= 2;
+			});
+			if (streetMatchesTypo) continue;
+		}
 		// Skip opaque SPE/shell LLC names when no storefront keyword matched (e.g. "Wfny I", "Abc Xyz Ii")
 		if (!hasStorefrontKw && (/\b(?:I|II|III|IV|V)\s*$/i.test(cleaned) || !/[aeiouy]{1}/i.test(cleaned.split(/\s+/)[0] || ''))) {
 			continue;

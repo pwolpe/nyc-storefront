@@ -194,9 +194,20 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 		.replace(/\s+/g, ' ')
 		.trim();
 
+	// Strip trailing directional/bay qualifiers AFTER a street suffix (e.g. "79 81 MacDougal St South",
+	// "79 81 MacDougal St N", "100 8th Ave Rear") so SLA/OATH bay descriptors never spawn phantom frontages.
+	s = s
+		.replace(
+			/\b(ST|STR|STREET|AVE|AV|AVENUE|BLVD|BOULEVARD|PL|PLACE|RD|ROAD|PKWY|LN|DR|SQ|BROADWAY|BWAY)\b\.?\s+(?:NORTH|SOUTH|EAST|WEST|N|S|E|W|REAR|FRONT|CORNER|LEFT|RIGHT|MIDDLE|CENTER|UPPER|LOWER)\b.*$/i,
+			'$1'
+		)
+		.replace(/\s+/g, ' ')
+		.trim();
+
 	// Collapse space-separated NYC house-number ranges ("54 56 GANSEVOORT ST" -> "54-56 GANSEVOORT ST",
-	// "79 81 MACDOUGAL ST" -> "79-81 MACDOUGAL ST") without mangling numbered streets like "10 12 AVE".
-	const spaceRangeM = s.match(/^(\d{1,4})\s+(\d{1,4})\s+([A-Za-z].+)$/);
+	// "54 56th Gansevoort St" -> "54-56 Gansevoort St", "79 81 MACDOUGAL ST" -> "79-81 MACDOUGAL ST")
+	// without mangling numbered streets like "10 12 AVE" or "54 56th St".
+	const spaceRangeM = s.match(/^(\d{1,4})\s+(\d{1,4})(?:st|nd|rd|th)?\s+([A-Za-z].+)$/i);
 	if (spaceRangeM) {
 		const a = parseInt(spaceRangeM[1], 10);
 		const b = parseInt(spaceRangeM[2], 10);
@@ -529,10 +540,25 @@ export function extractBuildingFrontages(opts: {
 		}
 	}
 
+	// Track DOF/primary house-number ranges per street (e.g. "52-58 Gansevoort St") so verified
+	// active Google Places storefronts inside the building's real street range (like Bottega Veneta
+	// at 58 Gansevoort St) also get their own clean doorway frontage without admitting off-lot pins.
+	const lotRangesByStreet = new Map<string, Array<[number, number]>>();
+	for (const f of map.values()) {
+		if (f.houseRange && f.houseRange[1] > f.houseRange[0]) {
+			const arr = lotRangesByStreet.get(f.compactStreetKey) || [];
+			arr.push(f.houseRange);
+			lotRangesByStreet.set(f.compactStreetKey, arr);
+		}
+	}
+
 	// Discover additional doorway frontages from authoritative city-registered tenants (e.g. DOHMH/DCWP)
-	// when DOF filed under the main building address only. Skip upper-floor suites and ranges spanning existing bays.
+	// AND verified active Google Places storefronts whose address falls inside this lot's DOF range.
+	// Skip upper-floor suites and ranges spanning existing bays.
 	for (const t of opts.tenants || []) {
-		if (!AUTHORITATIVE_TENANT_SOURCES.has(t.source)) continue;
+		const isAuth = AUTHORITATIVE_TENANT_SOURCES.has(t.source);
+		const isInRangePlace = t.source === 'GOOGLE_PLACES' && t.status === 'active';
+		if (!isAuth && !isInRangePlace) continue;
 		const candidateAddrs = [
 			...(t.address ? [t.address] : []),
 			...(t.addresses || [])
@@ -542,6 +568,14 @@ export function extractBuildingFrontages(opts: {
 			const norm = normalizeFrontageAddress(rawAddr);
 			if (!norm) continue;
 			if (map.has(norm.compactKey)) continue;
+			if (isInRangePlace) {
+				if (!norm.houseRange || norm.houseRange[0] !== norm.houseRange[1]) continue;
+				const ranges = lotRangesByStreet.get(norm.compactStreetKey) || [];
+				const inLotRange = ranges.some(
+					([lo, hi]) => norm.houseRange![0] >= lo && norm.houseRange![0] <= hi
+				);
+				if (!inLotRange) continue;
+			}
 			// Do not create a synthetic range frontage if individual bays inside that range already exist
 			if (norm.houseRange && norm.houseRange[1] > norm.houseRange[0]) {
 				const [lo, hi] = norm.houseRange;
@@ -752,6 +786,36 @@ export function buildBuildingSpaceLedger(opts: {
 		else lotWideFormer.push(t);
 	}
 
+	// Reconcile Google Places pins filed under the building's primary lot address with tenants whose
+	// authoritative city doorway is a specific bay on the same lot (e.g. Pastis: Google Maps lists
+	// "52 Gansevoort St", while DOHMH lists "54 Gansevoort St"). Move the matching Place onto the
+	// tenant's specific doorway so ?space=54-gansevoort-st gets Pastis's rating, website, and Live Photo.
+	for (const sp of spaceMap.values()) {
+		if (sp.frontage.isPrimary || sp.activeTenants.length === 0) continue;
+		for (const t of sp.activeTenants) {
+			if (sp.livePlaces.some((p) => tenantNamesMatch(t.name, p.name))) continue;
+			let moved: BuildingLivePlace | null = null;
+			if (primaryFrontage) {
+				const primarySpace = spaceMap.get(primaryFrontage.compactKey);
+				if (primarySpace) {
+					const idx = primarySpace.livePlaces.findIndex((p) => tenantNamesMatch(t.name, p.name));
+					if (idx !== -1) {
+						moved = primarySpace.livePlaces.splice(idx, 1)[0];
+					}
+				}
+			}
+			if (!moved) {
+				const lwIdx = lotWidePlaces.findIndex((p) => tenantNamesMatch(t.name, p.name));
+				if (lwIdx !== -1) {
+					moved = lotWidePlaces.splice(lwIdx, 1)[0];
+				}
+			}
+			if (moved) {
+				sp.livePlaces.push(moved);
+			}
+		}
+	}
+
 	const latestLotDofYear = (opts.dofHistory || [])[0]?.year ?? null;
 	const spaces = [...spaceMap.values()].map((sp) => {
 		const inLatestDof =
@@ -907,15 +971,26 @@ export function resolveFocusedTenantScope(opts: {
 	}
 
 	const coTenants = uniqueActive.filter((t) => !tenantNamesMatch(t.name, raw));
+	const lotWideActiveCount = new Set(
+		[
+			...opts.ledger.spaces.flatMap((s) => s.activeTenants),
+			...opts.ledger.lotWideActive
+		].map((t) => foldTenantName(t.name))
+	).size;
 	const doorwayDofTotal = opts.focusedSpace
 		? (opts.focusedSpace.dofHistory[0]?.total ?? 0)
 		: (opts.latestDofTotal ?? 0);
-	const unitCount = Math.max(doorwayDofTotal, uniqueActive.length);
+	const unitCount = Math.max(
+		doorwayDofTotal,
+		opts.latestDofTotal ?? 0,
+		uniqueActive.length,
+		lotWideActiveCount
+	);
 
 	// Activate the Tenant Lens when this doorway shares space with another active business
-	// (e.g. Dante + Somssi both at 79 MacDougal St) OR when a multi-doorway building lets the user
-	// click the primary doorway's active tenant tab (e.g. Gourmet Deli on a corner lot whose side door was evicted).
-	const hasOtherDoorways = !opts.focusedSpace && opts.ledger.spaces.length >= 2;
+	// (e.g. Dante + Somssi both at 79 MacDougal St) OR when a multi-doorway / multi-unit building
+	// explicitly focuses a matched tenant via ?tenant= (including ?space=54-gansevoort-st&tenant=Pastis).
+	const hasOtherDoorways = opts.ledger.spaces.length >= 2 || opts.ledger.isMultiSpace;
 	const isSharedAddressMultiBay =
 		(coTenants.length >= 1 && (uniqueActive.length >= 2 || unitCount >= 2)) ||
 		(hasOtherDoorways && Boolean(matchedTenant));

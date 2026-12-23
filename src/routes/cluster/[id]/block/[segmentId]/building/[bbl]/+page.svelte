@@ -70,12 +70,14 @@
 		buildBuildingSpaceLedger,
 		extractBuildingFrontages,
 		findSpaceForTenant,
+		matchAddressToFrontage,
 		normalizeFrontageAddress,
 		resolveFocusedFrontage,
 		resolveFocusedTenantScope
 	} from '$lib/buildingSpaces';
 	import {
 		areTenantsEquivalent,
+		cleanPlaceDisplayName,
 		effectiveTenantStatus,
 		isAwaitingInspectionDohmh,
 		isPlaceVerifiedGroundFloor,
@@ -1016,9 +1018,36 @@
 			tenants: ssrDossier.tenants
 		});
 	});
+
+	// Pre-Places city-only ledger (depends ONLY on ssrDossier + signals, never on livePlaces)
+	// so ?tenant=Pastis or ?tenant=Dame resolves its doorway synchronously on frame 0 without
+	// any mid-load URL rewrite or aborted Field Note stream.
+	const prePlacesCityLedger = $derived.by(() => {
+		if (!ssrDossier) return null;
+		const cityTenants = ssrDossier.tenants.map((t) => ({
+			...t,
+			status: effectiveTenantStatus(t)
+		}));
+		return buildBuildingSpaceLedger({
+			primaryAddress: ssrDossier.address,
+			dofHistory: ssrDossier.dofHistory,
+			activeTenants: cityTenants.filter((t) => t.status === 'active'),
+			recentTenants: cityTenants.filter((t) => t.status === 'recent'),
+			formerTenants: cityTenants.filter((t) => t.status === 'former'),
+			closingSignal,
+			openingSignal
+		});
+	});
+
 	const focusedFrontage = $derived.by(() => {
 		const resolved = resolveFocusedFrontage(buildingFrontages, rawSpaceParam);
 		if (resolved) return resolved;
+		// When landing from a business search (?tenant=Pastis, ?tenant=Dame) without ?space=,
+		// resolve its exact non-primary doorway synchronously so both search entry paths match.
+		if (!rawSpaceParam && focusedTenant && prePlacesCityLedger?.isMultiSpace) {
+			const autoSpace = findSpaceForTenant(prePlacesCityLedger, focusedTenant);
+			if (autoSpace) return autoSpace.frontage;
+		}
 		if (!rawSpaceParam || !ssrDossier) return null;
 		const cleanSlug = rawSpaceParam.trim().toLowerCase();
 		// If ?space= matches the building's primary frontage slug (including Queens hyphenated house numbers
@@ -1045,6 +1074,13 @@
 			};
 		}
 		return null;
+	});
+
+	const isFocusedCornerDifferentStreet = $derived.by(() => {
+		if (!focusedFrontage || !ssrDossier) return false;
+		const primary =
+			buildingFrontages.find((f) => f.isPrimary) ?? normalizeFrontageAddress(ssrDossier.address);
+		return Boolean(primary && focusedFrontage.compactStreetKey !== primary.compactStreetKey);
 	});
 
 	function selectSpaceFrontage(slug: string | null) {
@@ -1081,22 +1117,9 @@
 	// Pre-Places tenant scope (depends ONLY on ssrDossier + URL params, NEVER on aiFieldNote/livePlaces)
 	// so SSR title/meta and the Field Note $effect get a stable scope without reactive loops.
 	const prePlacesTenantScope = $derived.by(() => {
-		if (!ssrDossier || !focusedTenant) return null;
-		const cityTenants = ssrDossier.tenants.map((t) => ({
-			...t,
-			status: effectiveTenantStatus(t)
-		}));
-		const cityLedger = buildBuildingSpaceLedger({
-			primaryAddress: ssrDossier.address,
-			dofHistory: ssrDossier.dofHistory,
-			activeTenants: cityTenants.filter((t) => t.status === 'active'),
-			recentTenants: cityTenants.filter((t) => t.status === 'recent'),
-			formerTenants: cityTenants.filter((t) => t.status === 'former'),
-			closingSignal,
-			openingSignal
-		});
+		if (!ssrDossier || !focusedTenant || !prePlacesCityLedger) return null;
 		const cityFocusedSpace = focusedFrontage
-			? cityLedger.spaces.find(
+			? prePlacesCityLedger.spaces.find(
 					(s) =>
 						s.frontage.compactKey === focusedFrontage.compactKey ||
 						s.frontage.slug === focusedFrontage.slug
@@ -1104,7 +1127,7 @@
 			: null;
 		return resolveFocusedTenantScope({
 			focusedTenant,
-			ledger: cityLedger,
+			ledger: prePlacesCityLedger,
 			focusedSpace: cityFocusedSpace,
 			latestDofTotal: ssrDossier.dofHistory[0]?.total ?? 0
 		});
@@ -1153,7 +1176,8 @@
 		const boro = ssrDossier?.borough || cluster.borough;
 		const blockCtx = `${seg.streetName} (${seg.between}), ${boro}`;
 		if (focusedFrontage && ssrDossier?.address) {
-			return `${focusedFrontage.fullDisplay} (corner of ${ssrDossier.address}) · ${blockCtx} · Storefront history, former tenants, permits & live status.`;
+			const relLabel = isFocusedCornerDifferentStreet ? 'corner of' : 'part of';
+			return `${focusedFrontage.fullDisplay} (${relLabel} ${ssrDossier.address}) · ${blockCtx} · Storefront history, former tenants, permits & live status.`;
 		}
 		if (latest && latest.total > 0) {
 			const statusBit =
@@ -1663,31 +1687,52 @@
 		return rec;
 	});
 
+	const liveOperationalRetail = $derived.by(() =>
+		activeLivePlaces.filter((p) =>
+			isPlaceVerifiedGroundFloor(p, activeTenantResolution, isRealGroundFloorPlace)
+		)
+	);
+
+	// Detect an operational storefront operating directly at the Marshal-evicted doorway (e.g. Compadre Flower Shop
+	// at 262 W 15th St) so the eviction badge reconciles immediately when Places arrive, without letting an
+	// unrelated corner tenant (e.g. Gourmet Deli at 100 8th Ave) falsely clear a still-empty evicted side door.
+	const evictedFrontage = $derived(
+		buildingFrontages.find((f) => f.hasMarshalEviction) ??
+			(focusedFrontage?.hasMarshalEviction ? focusedFrontage : null)
+	);
+
+	const liveTenantAtEvictedDoor = $derived.by(() => {
+		if (!evictedFrontage || buildingFrontages.length === 0) return null;
+		const hit = liveOperationalRetail.find((p) => {
+			if (!p.formattedAddress) return false;
+			const m = matchAddressToFrontage(p.formattedAddress, buildingFrontages);
+			return m?.compactKey === evictedFrontage.compactKey;
+		});
+		return hit ? cleanPlaceDisplayName(hit.name) || hit.name : null;
+	});
+
 	const isEvictionReopened = $derived(
 		Boolean(
 			(focusedFrontage?.hasMarshalEviction || closingSignal?.kind === 'evicted') &&
-				(aiVerdictSaysOpen || liveReconciliation?.status === 'reopened')
+				(Boolean(liveTenantAtEvictedDoor) ||
+					liveReconciliation?.status === 'reopened' ||
+					(Boolean(focusedFrontage?.hasMarshalEviction) && aiVerdictSaysOpen))
 		)
 	);
 
 	const reopenedSpaceBizName = $derived.by(() => {
 		if (!isEvictionReopened) return '';
+		if (liveTenantAtEvictedDoor) return liveTenantAtEvictedDoor;
 		const name = (liveReconciliation?.businessName || '').trim();
 		if (
 			liveReconciliation?.status === 'reopened' &&
 			name &&
 			!/^(?:re-?leased|open)\s+storefront$/i.test(name)
 		) {
-			return name;
+			return cleanPlaceDisplayName(name) || name;
 		}
 		return '';
 	});
-
-	const liveOperationalRetail = $derived.by(() =>
-		activeLivePlaces.filter((p) =>
-			isPlaceVerifiedGroundFloor(p, activeTenantResolution, isRealGroundFloorPlace)
-		)
-	);
 
 	const partialEvictionInfo = $derived.by(() =>
 		detectPartialMarshalEviction({
@@ -1768,6 +1813,19 @@
 				sub = 'Redev.';
 				ratio = 'Work';
 				liveDetail = openingSignal?.label || 'Active redevelopment filing since DOF 2025.';
+			} else if (isEvictionReopened || liveReconciliation?.status === 'reopened') {
+				state = 'live-open';
+				const biz =
+					reopenedSpaceBizName ||
+					(liveReconciliation?.businessName && !/^(?:re-?leased|open)\s+storefront$/i.test(liveReconciliation.businessName)
+						? cleanPlaceDisplayName(liveReconciliation.businessName)
+						: '') ||
+					'Re-leased';
+				sub = biz;
+				ratio = 'Open';
+				liveDetail = isEvictionReopened
+					? `${biz} confirmed operating after the prior City Marshal lockout.`
+					: `${biz} verified open since DOF ${liveReconciliation?.dofYear || latestDofYear}.`;
 			} else if (closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial) {
 				state = 'live-mixed';
 				sub = 'Unit evicted';
@@ -1778,16 +1836,11 @@
 				sub = closingSignal?.kind === 'evicted' ? 'Evicted' : 'Closed';
 				ratio = closingSignal?.kind === 'evicted' ? 'Evicted' : 'Closed';
 				liveDetail = closingSignal?.detail || 'Confirmed closed since DOF 2025.';
-			} else if (liveReconciliation?.status === 'reopened') {
-				state = 'live-open';
-				sub = liveReconciliation.businessName || 'Reopened';
-				ratio = 'Open';
-				liveDetail = `${liveReconciliation.businessName || 'New tenant'} verified open since DOF ${liveReconciliation.dofYear}.`;
 			} else if (liveOperationalRetail.length > 0) {
 				state = 'live-open';
-				sub = liveOperationalRetail[0].name;
+				sub = cleanPlaceDisplayName(liveOperationalRetail[0].name) || liveOperationalRetail[0].name;
 				ratio = `${liveOperationalRetail.length} live`;
-				liveDetail = `Live ground-floor businesses on Google Places: ${liveOperationalRetail.map((p) => p.name).join(', ')}.`;
+				liveDetail = `Live ground-floor businesses on Google Places: ${liveOperationalRetail.map((p) => cleanPlaceDisplayName(p.name) || p.name).join(', ')}.`;
 			} else if (openingSignal) {
 				state = 'live-open';
 				sub = openingSignal.label || 'Activity';
@@ -1921,25 +1974,6 @@
 				(s.hasStorefrontSignal && !s.frontage.isPrimary)
 			);
 		});
-	});
-
-	// When a user searches a restaurant by name (?tenant=Dame) without ?space=, automatically
-	// focus its exact doorway on a multi-storefront lot so they never see a neighboring bay's data mixed in.
-	let lastAutoFocusedTenantKey = '';
-	$effect(() => {
-		const targetBbl = dossier?.bbl;
-		const tenant = focusedTenant;
-		const hasSpace = Boolean(rawSpaceParam);
-		const ledger = spaceLedger;
-		if (!targetBbl || targetBbl !== bbl || !tenant || hasSpace || !ledger?.isMultiSpace) return;
-		const autoKey = `${targetBbl}:${tenant.toLowerCase()}`;
-		if (lastAutoFocusedTenantKey === autoKey) return;
-		const matchedSpace = findSpaceForTenant(ledger, tenant);
-		if (!matchedSpace) return;
-		lastAutoFocusedTenantKey = autoKey;
-		const url = new URL(page.url);
-		url.searchParams.set('space', matchedSpace.frontage.slug);
-		goto(`${url.pathname}${url.search}`, { replaceState: true, noScroll: true, keepFocus: true });
 	});
 
 	function spaceLabelForFrontage(slug: string): string | null {
@@ -2170,9 +2204,8 @@
 			}
 		}
 
-		if (tabs.length < 2) return null;
-
 		const isWholeBuildingActive = !isTenantScopedView && !focusedFrontage;
+		if (tabs.length === 0 || (tabs.length < 2 && isWholeBuildingActive)) return null;
 		let visibleTabs = tabs.slice(0, 6);
 		if (tabs.length > 6 && !visibleTabs.some((tb) => tb.isActive)) {
 			const activeTab = tabs.find((tb) => tb.isActive);
@@ -2299,18 +2332,33 @@
 		isTenantScopedView && focusedTenantScope ? focusedTenantScope.coTenants.slice(0, 4) : []
 	);
 
-	// Live restaurant quick-facts for the focused restaurant lens (website, Google rating/open-now)
+	// When focused on a doorway (?space=54-gansevoort-st) that houses a single active storefront (e.g. Pastis),
+	// surface the exact same live facts (rating, open-now, website, photo) as searching by restaurant name.
+	const soleSpaceTenant = $derived.by(() => {
+		if (isTenantScopedView || !isSpaceScopedView || !focusedSpace) return null;
+		return focusedSpace.activeTenants.length === 1 ? focusedSpace.activeTenants[0] : null;
+	});
+
+	const heroFeaturedTenantName = $derived(
+		isTenantScopedView && focusedTenantScope
+			? focusedTenantScope.displayName
+			: soleSpaceTenant?.name ?? null
+	);
+
+	// Live restaurant quick-facts for the focused restaurant or single-tenant doorway lens
 	const focusedRestaurantPlace = $derived.by(() => {
-		if (!isTenantScopedView || !focusedTenantScope) return null;
+		if (!heroFeaturedTenantName) return null;
 		return (
-			activeLivePlaces.find((p) => tenantNamesMatch(p.name, focusedTenantScope.displayName)) ?? null
+			activeLivePlaces.find((p) =>
+				areTenantsEquivalent(p.name, heroFeaturedTenantName, activeTenantResolution)
+			) ?? null
 		);
 	});
 
 	const focusedRestaurantLink = $derived.by(() => {
-		if (!isTenantScopedView || !focusedTenantScope) return null;
+		if (!heroFeaturedTenantName) return null;
 		return resolveBusinessLink(
-			focusedTenantScope.displayName,
+			heroFeaturedTenantName,
 			activeLivePlaces,
 			aiFieldNote?.bbl === dossier?.bbl ? aiFieldNote?.citations ?? [] : []
 		);
@@ -3559,6 +3607,18 @@
 			<!-- 1. Editorial 2-Column Hero: Building Story + Live Street View / Parcel / Aerial Visual -->
 			<section class="hero-split">
 				<div class="hero-header">
+					{#if isTenantScopedView || Boolean(focusedFrontage)}
+						<div class="space-back-row">
+							<button
+								type="button"
+								class="space-back-btn"
+								onclick={() => selectStorefrontTarget(null, null)}
+								title="View the entire building lot and all storefronts at {dossier.address}"
+							>
+								← Whole building · {dossier.address}
+							</button>
+						</div>
+					{/if}
 					<div class="title-row">
 						<h1>{heroTitle}</h1>
 						{#if isTenantScopedView && focusedTenantScope}
@@ -3609,7 +3669,7 @@
 							>
 								Prior eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
 							</span>
-							{#if dossier.address}
+							{#if dossier.address && isFocusedCornerDifferentStreet}
 								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if focusedFrontage?.hasMarshalEviction}
@@ -3619,11 +3679,11 @@
 							>
 								Commercial eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
 							</span>
-							{#if dossier.address}
+							{#if dossier.address && isFocusedCornerDifferentStreet}
 								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if focusedFrontage}
-							{#if dossier.address}
+							{#if dossier.address && isFocusedCornerDifferentStreet}
 								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'reopened'}
@@ -3790,12 +3850,32 @@
 						{/if}
 					</div>
 
-					{#if isTenantScopedView && focusedTenantScope}
-						<div class="restaurant-facts-line" aria-label="Live restaurant details">
+					{#if (isTenantScopedView && focusedTenantScope) || soleSpaceTenant}
+						{@const activeUnitCount = Math.max(
+							focusedTenantScope?.unitCount ?? 0,
+							dossier.dofHistory[0]?.total ?? 0,
+							activeTenantsList.length
+						)}
+						{@const featuredName = heroFeaturedTenantName || ''}
+						<div class="restaurant-facts-line" aria-label="Live storefront details">
+							{#if soleSpaceTenant}
+								<span class="rf-item rf-biz">
+									<strong>{soleSpaceTenant.name}</strong>
+									{#if soleSpaceTenant.healthGrade}
+										<NycGradePlacard
+											kind="food"
+											grade={soleSpaceTenant.healthGrade}
+											date={soleSpaceTenant.healthGradeDate}
+											label={soleSpaceTenant.name}
+										/>
+									{/if}
+								</span>
+								<span class="rf-sep" aria-hidden="true">·</span>
+							{/if}
 							<span class="rf-item rf-addr">
 								{focusedFrontage?.display || dossier.address}
-								{#if focusedTenantScope.unitCount >= 2}
-									<span class="rf-unit-note">· 1 of {focusedTenantScope.unitCount} storefronts</span>
+								{#if activeUnitCount >= 2}
+									<span class="rf-unit-note">· 1 of {activeUnitCount} storefronts</span>
 								{/if}
 							</span>
 							{#if focusedRestaurantPlace?.rating}
@@ -3821,7 +3901,7 @@
 									target="_blank"
 									rel="noopener noreferrer"
 									class="rf-link"
-									title="Visit {focusedTenantScope.displayName} official website"
+									title="Visit {featuredName} official website"
 								>
 									{focusedRestaurantLink.label} ↗
 								</a>
@@ -3833,7 +3913,7 @@
 									target="_blank"
 									rel="noopener noreferrer"
 									class="rf-link muted"
-									title="Open {focusedTenantScope.displayName} on Google Maps"
+									title="Open {featuredName} on Google Maps"
 								>
 									Maps ↗
 								</a>
@@ -4736,10 +4816,10 @@
 						{dossier}
 						aliases={data.initialAliases || []}
 						liveReconciliation={closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial ? null : liveReconciliation}
-						livePlaces={activeLivePlaces}
+						livePlaces={isSpaceScopedView && focusedSpace?.livePlaces.length ? focusedSpace.livePlaces : activeLivePlaces}
 						tenantResolution={activeTenantResolution}
 						{visionAudit}
-						focusedTenant={focusedTenant || null}
+						focusedTenant={heroFeaturedTenantName || focusedTenant || null}
 						{focusHistoricNonce}
 						onHistoricAvailability={(info) => {
 							heroHistoricAvailable = info.available;
@@ -6272,6 +6352,40 @@
 
 	.htb-all.inline {
 		margin-left: 0;
+	}
+
+	.space-back-row {
+		display: flex;
+		align-items: center;
+		margin-bottom: -2px;
+	}
+
+	.space-back-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 3px 9px;
+		border: 1px solid var(--rule);
+		border-radius: 999px;
+		background: var(--surface);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: var(--ink-soft);
+		cursor: pointer;
+		transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+	}
+
+	.space-back-btn:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+		background: var(--paper-2, #f5f3ee);
+	}
+
+	.rf-biz {
+		color: var(--ink);
+		gap: 6px;
+		align-items: center;
 	}
 
 	.restaurant-facts-line {
