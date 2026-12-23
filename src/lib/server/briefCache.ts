@@ -2,7 +2,8 @@ import type {
 	BuildingListingSignal,
 	BuildingLivePlace,
 	BuildingStoryBeat,
-	LiveReconciliation
+	LiveReconciliation,
+	TenantResolutionResult
 } from '$lib/types';
 import type { ParsedFormerTenant } from '$lib/historicalTenants';
 import { PersistentCache } from './cache';
@@ -18,6 +19,7 @@ export interface BuildingBriefResponse {
 	webGrounded: boolean;
 	liveReconciliation?: LiveReconciliation | null;
 	livePlaces?: BuildingLivePlace[];
+	tenantResolution?: TenantResolutionResult | null;
 	listing?: BuildingListingSignal | null;
 	generatedAt?: number;
 	error?: string;
@@ -27,7 +29,7 @@ export const STABLE_BRIEF_TTL_MS = 1000 * 60 * 60 * 72; // 72h for steady storef
 export const FAST_BRIEF_TTL_MS = 1000 * 60 * 60 * 24; // 24h for buildouts / planned openings
 
 export const buildingBriefCache = new PersistentCache<BuildingBriefResponse>(
-	'ai-building-brief-v27',
+	'ai-building-brief-v28',
 	STABLE_BRIEF_TTL_MS,
 	1200
 );

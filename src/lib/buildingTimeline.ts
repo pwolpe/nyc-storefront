@@ -1,6 +1,14 @@
 import { explainPermitType, formatMonthYear } from './nycGlossary.ts';
 import { isRealGroundFloorPlace } from './stackingPlan.ts';
-import { effectiveTenantStatus, isAwaitingInspectionDohmh, tenantNamesMatch } from './tenantStatus.js';
+import {
+	areTenantsEquivalent,
+	cleanPlaceDisplayName,
+	effectiveTenantStatus,
+	isAwaitingInspectionDohmh,
+	isPlaceVerifiedGroundFloor,
+	isPlaceholderBusinessName,
+	tenantNamesMatch
+} from './tenantStatus.js';
 export { isRealGroundFloorPlace };
 import type {
 	BuildingAcrisItem,
@@ -9,7 +17,8 @@ import type {
 	BuildingTenantItem,
 	LiveReconciliation,
 	ResidentialProfile,
-	TenantRelocationLink
+	TenantRelocationLink,
+	TenantResolutionResult
 } from './types';
 
 export type TimelineEventKind = 'live' | 'tenant' | 'permit' | 'sale' | 'dof';
@@ -98,13 +107,14 @@ export function buildTenantEras(
 		category: string;
 		firstDate: string | null;
 		lastDate: string | null;
-	}> = []
+	}> = [],
+	resolution: TenantResolutionResult | null = null
 ): TenantEraBar[] {
 	if (chartYears.length === 0) return [];
 	const minYr = chartYears[0];
 	const maxYr = chartYears[chartYears.length - 1];
 	const historicalFloor = 1980; // surface multi-decade former storefronts (SLA Archive 1981+, Sidewalk Café, Web, OATH)
-	const seen: string[] = [];
+	const seenNames: string[] = [];
 	const bars: TenantEraBar[] = [];
 
 	const addBar = (
@@ -117,23 +127,20 @@ export function buildTenantEras(
 		healthGrade: TenantEraBar['healthGrade'] = null,
 		healthGradeDate: string | null = null
 	) => {
-		const norm = normTenantKey(name);
-		if (!norm) return;
-		const isDup = seen.some(
-			(existing) =>
-				existing === norm ||
-				(norm.length >= 4 && existing.length >= 4 && (existing.includes(norm) || norm.includes(existing)))
-		);
+		const cleanName = cleanPlaceDisplayName(name) || name;
+		const norm = normTenantKey(cleanName);
+		if (!norm || isPlaceholderBusinessName(cleanName)) return;
+		const isDup = seenNames.some((existing) => areTenantsEquivalent(existing, cleanName, resolution));
 		if (isDup) return;
 		if (rawEnd < historicalFloor) return; // too far in the past
 		const clampedStart = Math.max(minYr, Math.min(maxYr, rawStart));
 		const clampedEnd = Math.max(clampedStart, Math.min(maxYr, rawEnd));
-		seen.push(norm);
+		seenNames.push(cleanName);
 		const startCol = Math.max(1, chartYears.indexOf(clampedStart) + 1);
 		const endCol = Math.max(startCol + 1, chartYears.indexOf(clampedEnd) + 2);
 		bars.push({
 			id: `${norm}:${rawStart}-${rawEnd}`,
-			name,
+			name: cleanName,
 			category,
 			status,
 			startYear: rawStart,
@@ -146,24 +153,47 @@ export function buildTenantEras(
 	};
 
 	const findDossierTenantMatch = (bizName: string) => {
-		const pNorm = normTenantKey(bizName);
-		if (!pNorm) return undefined;
-		return dossier.tenants.find((t) => {
-			const tNorm = normTenantKey(t.name);
-			return tNorm === pNorm || tNorm.includes(pNorm) || pNorm.includes(tNorm);
-		});
+		const matches = dossier.tenants.filter((t) => areTenantsEquivalent(t.name, bizName, resolution));
+		if (matches.length === 0) return undefined;
+		// Combine earliest start year & latest health grade across all matching city records for this business
+		let earliestFirst: string | null = null;
+		let latestLast: string | null = null;
+		let bestGrade: BuildingTenantItem['healthGrade'] = null;
+		let bestGradeDate: string | null = null;
+		for (const m of matches) {
+			if (m.firstDate && (!earliestFirst || m.firstDate < earliestFirst)) earliestFirst = m.firstDate;
+			if (m.lastDate && (!latestLast || m.lastDate > latestLast)) latestLast = m.lastDate;
+			if (m.healthGrade && (!bestGrade || (m.healthGradeDate || '') > (bestGradeDate || ''))) {
+				bestGrade = m.healthGrade;
+				bestGradeDate = m.healthGradeDate ?? null;
+			}
+		}
+		return {
+			...matches[0],
+			firstDate: earliestFirst ?? matches[0].firstDate,
+			lastDate: latestLast ?? matches[0].lastDate,
+			healthGrade: bestGrade,
+			healthGradeDate: bestGradeDate
+		};
 	};
 
 	// 1. Live verified reopening or operational ground-floor Google Places first
-	const liveOpPlaces = livePlaces.filter(isRealGroundFloorPlace);
-	if (liveReconciliation?.status === 'reopened' && liveReconciliation.businessName) {
-		const match = findDossierTenantMatch(liveReconciliation.businessName);
+	const liveOpPlaces = livePlaces.filter((p) =>
+		isPlaceVerifiedGroundFloor(p, resolution, isRealGroundFloorPlace)
+	);
+	if (
+		liveReconciliation?.status === 'reopened' &&
+		liveReconciliation.businessName &&
+		!isPlaceholderBusinessName(liveReconciliation.businessName)
+	) {
+		const recName = cleanPlaceDisplayName(liveReconciliation.businessName);
+		const match = findDossierTenantMatch(recName);
 		const recYr =
 			(match ? parseYearFromDate(match.firstDate || match.lastDate) : null) ||
 			parseYearFromDate(liveReconciliation.verifiedAt) ||
 			maxYr;
 		addBar(
-			liveReconciliation.businessName,
+			recName,
 			'Verified live opening',
 			'live',
 			recYr,
@@ -174,11 +204,12 @@ export function buildTenantEras(
 		);
 	}
 	for (const p of liveOpPlaces.slice(0, 5)) {
+		const placeName = cleanPlaceDisplayName(p.name);
 		// Check if this place also exists in dossier.tenants so we get its full start year & DOHMH grade!
-		const match = findDossierTenantMatch(p.name);
+		const match = findDossierTenantMatch(placeName);
 		const startYr = match ? parseYearFromDate(match.firstDate || match.lastDate) || maxYr : maxYr;
 		addBar(
-			p.name,
+			placeName,
 			p.primaryType || 'Live business',
 			'live',
 			startYr,
@@ -508,9 +539,15 @@ export function buildUnifiedTimeline(params: {
 	if (liveReconciliation) {
 		const iso = normalizeIsoDate(liveReconciliation.verifiedAt, 2026);
 		const yr = parseYearFromDate(iso) || 2026;
+		const cleanRecBiz =
+			liveReconciliation.businessName && !isPlaceholderBusinessName(liveReconciliation.businessName)
+				? cleanPlaceDisplayName(liveReconciliation.businessName)
+				: '';
 		const statusTitle =
 			liveReconciliation.status === 'reopened'
-				? `${liveReconciliation.businessName || 'New business'} verified open`
+				? cleanRecBiz
+					? `${cleanRecBiz} verified open`
+					: 'Storefront verified reopened'
 				: liveReconciliation.status === 'demolished'
 					? 'Site demolished / cleared for redevelopment'
 					: liveReconciliation.status === 'redevelopment'
@@ -805,20 +842,22 @@ export function buildUnifiedTimeline(params: {
 	if (livePlaces.length > 0) {
 		const opPlaces = livePlaces.filter(isRealGroundFloorPlace).slice(0, 4);
 		for (const op of opPlaces) {
+			const opName = cleanPlaceDisplayName(op.name);
 			if (
 				liveReconciliation?.businessName &&
-				tenantNamesMatch(liveReconciliation.businessName, op.name)
+				!isPlaceholderBusinessName(liveReconciliation.businessName) &&
+				tenantNamesMatch(liveReconciliation.businessName, opName)
 			) {
 				continue;
 			}
 			events.push({
-				id: `live-place-${normTenantKey(op.name)}`,
+				id: `live-place-${normTenantKey(opName)}`,
 				date: `${currentYear}-11-01`,
 				dateLabel: `Live ${currentYear}`,
 				year: currentYear,
 				kind: 'live',
 				tone: 'positive',
-				title: `${op.name} operating at ground floor`,
+				title: `${opName} operating at ground floor`,
 				detail: op.rating
 					? `Google Places: ${op.rating.toFixed(1)}★ (${op.reviewCount || 0} reviews)${op.openNow === true ? ' · Open now' : ''}`
 					: 'Verified active on Google Places',

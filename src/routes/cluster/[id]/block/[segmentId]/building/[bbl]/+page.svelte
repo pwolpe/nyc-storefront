@@ -75,8 +75,10 @@
 		resolveFocusedTenantScope
 	} from '$lib/buildingSpaces';
 	import {
+		areTenantsEquivalent,
 		effectiveTenantStatus,
 		isAwaitingInspectionDohmh,
+		isPlaceVerifiedGroundFloor,
 		partitionBuildingTenants,
 		tenantNamesMatch
 	} from '$lib/tenantStatus';
@@ -157,6 +159,7 @@
 		webGrounded: boolean;
 		liveReconciliation?: LiveReconciliation | null;
 		livePlaces?: BuildingLivePlace[];
+		tenantResolution?: import('$lib/types').TenantResolutionResult | null;
 		listing?: BuildingListingSignal | null;
 	}
 
@@ -164,7 +167,12 @@
 	let aiFieldLoading = $state(false);
 	let aiFieldStreaming = $state(false);
 	let aiFieldVerifying = $state(false);
-	let earlyPlaces = $state<{ bbl: string; places: BuildingLivePlace[]; rec: LiveReconciliation | null } | null>(null);
+	let earlyPlaces = $state<{
+		bbl: string;
+		places: BuildingLivePlace[];
+		rec: LiveReconciliation | null;
+		resolution?: import('$lib/types').TenantResolutionResult | null;
+	} | null>(null);
 	let aiConfigured = $state(true);
 
 	// 🔬 AI "Why Is This Storefront Empty?" Diagnosis (structured archetype + plain-English verdict for vacant storefronts)
@@ -480,7 +488,16 @@
 					...(t.address ? { address: t.address } : {}),
 					...(t.addresses && t.addresses.length > 0 ? { addresses: t.addresses } : {}),
 					...(isAwaitingInspectionDohmh(t) ? { awaitingInspection: true } : {}),
-					...(t.healthGrade ? { healthGrade: t.healthGrade, healthGradeDate: t.healthGradeDate } : {})
+					...(t.healthGrade ? { healthGrade: t.healthGrade, healthGradeDate: t.healthGradeDate } : {}),
+					...(t.relocatedTo
+						? {
+								relocatedTo: {
+									address: t.relocatedTo.address,
+									distanceM: t.relocatedTo.distanceM,
+									kind: t.relocatedTo.kind
+								}
+							}
+						: {})
 				})),
 			permits: d.permits.slice(0, 4).map((p) => ({
 				date: p.date,
@@ -571,9 +588,15 @@
 			aiFieldLoading = false;
 			aiFieldStreaming = false;
 			aiFieldVerifying = false;
-			earlyPlaces = cachedFn.livePlaces?.length
-				? { bbl: targetBbl, places: cachedFn.livePlaces, rec: cachedFn.liveReconciliation ?? null }
-				: null;
+			earlyPlaces =
+				cachedFn.livePlaces?.length || cachedFn.tenantResolution
+					? {
+							bbl: targetBbl,
+							places: cachedFn.livePlaces || [],
+							rec: cachedFn.liveReconciliation ?? null,
+							resolution: cachedFn.tenantResolution ?? null
+						}
+					: null;
 			return;
 		}
 
@@ -604,7 +627,9 @@
 			if (type === 'places') {
 				const places = Array.isArray(evt.livePlaces) ? (evt.livePlaces as BuildingLivePlace[]) : [];
 				const rec = (evt.preliminaryReconciliation as LiveReconciliation | null | undefined) ?? null;
-				earlyPlaces = { bbl: targetBbl, places, rec };
+				const resolution =
+					(evt.tenantResolution as import('$lib/types').TenantResolutionResult | null | undefined) ?? null;
+				earlyPlaces = { bbl: targetBbl, places, rec, resolution };
 			} else if (type === 'draft') {
 				const summary = typeof evt.summary === 'string' ? evt.summary : '';
 				const verdictTag = typeof evt.verdictTag === 'string' ? evt.verdictTag : undefined;
@@ -617,7 +642,8 @@
 						citations: [],
 						webGrounded: true,
 						liveReconciliation: untrack(() => (earlyPlaces?.bbl === targetBbl ? earlyPlaces.rec : null)),
-						livePlaces: untrack(() => (earlyPlaces?.bbl === targetBbl ? earlyPlaces.places : undefined))
+						livePlaces: untrack(() => (earlyPlaces?.bbl === targetBbl ? earlyPlaces.places : undefined)),
+						tenantResolution: untrack(() => (earlyPlaces?.bbl === targetBbl ? earlyPlaces.resolution ?? null : null))
 					};
 				}
 			} else if (type === 'verifying') {
@@ -633,6 +659,7 @@
 					webGrounded?: boolean;
 					liveReconciliation?: LiveReconciliation | null;
 					livePlaces?: BuildingLivePlace[];
+					tenantResolution?: import('$lib/types').TenantResolutionResult | null;
 					listing?: BuildingListingSignal | null;
 				};
 				aiFieldStreaming = false;
@@ -641,11 +668,12 @@
 					aiConfigured = false;
 					return;
 				}
-				if (res.livePlaces?.length) {
+				if (res.livePlaces?.length || res.tenantResolution) {
 					earlyPlaces = {
 						bbl: targetBbl,
-						places: res.livePlaces,
-						rec: res.liveReconciliation ?? null
+						places: res.livePlaces || [],
+						rec: res.liveReconciliation ?? null,
+						resolution: res.tenantResolution ?? null
 					};
 				}
 				if (res.summary) {
@@ -659,6 +687,7 @@
 						webGrounded: Boolean(res.webGrounded),
 						liveReconciliation: res.liveReconciliation ?? null,
 						livePlaces: res.livePlaces,
+						tenantResolution: res.tenantResolution ?? null,
 						listing: res.listing ?? null
 					};
 					fieldNoteClientCache.set(cacheKey, note);
@@ -1527,6 +1556,16 @@
 		return [];
 	});
 
+	const activeTenantResolution = $derived.by<import('$lib/types').TenantResolutionResult | null>(() => {
+		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.tenantResolution) {
+			return aiFieldNote.tenantResolution;
+		}
+		if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl && earlyPlaces.resolution) {
+			return earlyPlaces.resolution;
+		}
+		return null;
+	});
+
 	const aiVerdictSaysOpen = $derived(
 		Boolean(
 			aiFieldNote &&
@@ -1645,7 +1684,9 @@
 	});
 
 	const liveOperationalRetail = $derived.by(() =>
-		activeLivePlaces.filter(isRealGroundFloorPlace)
+		activeLivePlaces.filter((p) =>
+			isPlaceVerifiedGroundFloor(p, activeTenantResolution, isRealGroundFloorPlace)
+		)
 	);
 
 	const partialEvictionInfo = $derived.by(() =>
@@ -1832,6 +1873,7 @@
 			tenants: mergedTenants,
 			livePlaces: activeLivePlaces,
 			isGroundFloorPlace: isRealGroundFloorPlace,
+			resolution: activeTenantResolution,
 			latestDofVacant: latest?.vacant ?? 0,
 			latestDofOccupied: latest?.occupied ?? 0,
 			consecutiveVacantYears: dossier?.consecutiveVacantYears ?? 0,
@@ -1986,7 +2028,7 @@
 		if (!ssrDossier || !spaceLedger) return null;
 		const isMultiDoor = buildingFrontages.length >= 2 || Boolean(focusedFrontage);
 		const tabs: UnifiedStorefrontTab[] = [];
-		const seenTenant = new Set<string>();
+		const seenTenants: string[] = [];
 
 		const gradeOrCat = (t: BuildingTenantItem): string => {
 			if (t.healthGrade) return t.healthGrade === 'Pending' ? 'Grade Pending' : `Grade ${t.healthGrade}`;
@@ -2001,13 +2043,12 @@
 			// 1. Include active lot-wide tenants (e.g. Pastis spanning 52–54 Gansevoort St) first so they
 			//    never disappear from the switcher when their records span two door numbers on the lot!
 			for (const t of spaceLedger.lotWideActive) {
-				const k = t.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-				if (seenTenant.has(k)) continue;
-				seenTenant.add(k);
+				if (seenTenants.some((s) => areTenantsEquivalent(s, t.name, activeTenantResolution))) continue;
+				seenTenants.push(t.name);
 				const isActive = Boolean(
 					isTenantScopedView &&
 						focusedTenantScope &&
-						tenantNamesMatch(t.name, focusedTenantScope.displayName)
+						areTenantsEquivalent(t.name, focusedTenantScope.displayName, activeTenantResolution)
 				);
 				const gradeBit = t.healthGrade
 					? t.healthGrade === 'Pending'
@@ -2030,9 +2071,8 @@
 			for (const sp of spaceLedger.spaces) {
 				const slug = sp.frontage.isPrimary ? null : sp.frontage.slug;
 				const activeHere = sp.activeTenants.filter((t) => {
-					const k = t.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-					if (seenTenant.has(k)) return false;
-					seenTenant.add(k);
+					if (seenTenants.some((s) => areTenantsEquivalent(s, t.name, activeTenantResolution))) return false;
+					seenTenants.push(t.name);
 					return true;
 				});
 				if (activeHere.length > 0) {
@@ -2496,7 +2536,8 @@
 			activeLivePlaces,
 			liveReconciliation,
 			chartYearList,
-			webFormerTenants
+			webFormerTenants,
+			activeTenantResolution
 		);
 	});
 
@@ -4696,6 +4737,7 @@
 						aliases={data.initialAliases || []}
 						liveReconciliation={closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial ? null : liveReconciliation}
 						livePlaces={activeLivePlaces}
+						tenantResolution={activeTenantResolution}
 						{visionAudit}
 						focusedTenant={focusedTenant || null}
 						{focusHistoricNonce}

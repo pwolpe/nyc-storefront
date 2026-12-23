@@ -1,7 +1,5 @@
 import type { BuildingLivePlace, ResidentialUnit, StackingPlanFloor } from './types';
-
-const EXPLICIT_STOREFRONT_TYPE_RE =
-	/\b(restaurant|cafe|coffee|bakery|bar|pub|tavern|lounge|brewery|winery|bistro|diner|pizzeria|steakhouse|deli|bagel|donut|ice\s+cream|dessert|juice|tea|sandwich|burger|sushi|ramen|taco|noodle|food|store|shop|market|supermarket|grocery|convenience|boutique|pharmacy|drugstore|salon|barber|spa|nail|beauty|gym|fitness|yoga|pilates|bank|credit\s+union|dry\s+clean|laundr|florist|flower|bookstore|book\s+store|clothing|shoe|jewelry|optician|eyewear|hardware|pet\s+store|veterinar|dentist|dental|clinic|urgent\s+care|medical|doctor|chiropractor|gallery|art\s+gallery|museum|theater|cinema|hotel|inn|hostel|club|liquor|wine|thrift|vintage|tailor|shoe\s+repair|locksmith|print\s+shop|shipping|post\s+office|auto\s+repair|car\s+wash|gas\s+station)\b/i;
+import { EXPLICIT_STOREFRONT_TYPE_RE } from './tenantStatus.js';
 
 const RETAIL_NAME_KW =
 	/\b(restaurant|cafe|café|coffee|espresso|bakery|bake|bagel|donut|bar|pub|tavern|lounge|bistro|diner|kitchen|grill|pizza|pizzeria|sushi|ramen|taco|burger|deli|bodega|market|supermarket|grocery|shop|store|boutique|salon|barber|spa|nails?|cleaners?|laundry|laundromat|pharmacy|drugs|dental|optician|eyewear|bank|gym|fitness|pilates|yoga|florist|flower|wine|liquor|thrift|vintage|tailor|hardware|pet|vet|clinic|urgent\s+care|gallery|books?|bookstore|comics|tea|boba|gelato|ice\s+cream|hotel|theater|cinema|steakhouse|noodle|sichuan|thai|indian|mexican|italian|seafood|chicken)\b/i;

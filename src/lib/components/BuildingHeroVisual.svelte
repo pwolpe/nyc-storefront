@@ -8,14 +8,19 @@
 		LiveReconciliation,
 		StreetViewAlternate,
 		StreetViewAlternatesResponse,
-		StreetViewAuditResult
+		StreetViewAuditResult,
+		TenantResolutionResult
 	} from '$lib/types';
 	import {
 		historicPhotoClientCache,
 		streetViewAlternatesClientCache
 	} from '$lib/clientCache';
 	import { isRealGroundFloorPlace } from '$lib/stackingPlan';
-	import { tenantNamesMatch } from '$lib/tenantStatus';
+	import {
+		areTenantsEquivalent,
+		cleanPlaceDisplayName,
+		isPlaceVerifiedGroundFloor
+	} from '$lib/tenantStatus';
 	import { formatStreetViewAddress } from '$lib/streetView';
 	import { streetViewUrl } from '$lib/format';
 	import { BASEMAP_STYLE } from '$lib/mapStyle';
@@ -25,6 +30,7 @@
 		aliases?: string[];
 		liveReconciliation?: LiveReconciliation | null;
 		livePlaces?: BuildingLivePlace[];
+		tenantResolution?: TenantResolutionResult | null;
 		visionAudit?: StreetViewAuditResult | null;
 		focusedTenant?: string | null;
 		focusHistoricNonce?: number;
@@ -36,6 +42,7 @@
 		aliases = [],
 		liveReconciliation = null,
 		livePlaces = [],
+		tenantResolution = null,
 		visionAudit = null,
 		focusedTenant = null,
 		focusHistoricNonce = 0,
@@ -239,16 +246,13 @@
 	const primaryLivePlace = $derived.by(() => {
 		// Require verified ground-floor retail with real public foot-traffic (or matched reconciliation)
 		// so 0-review upper-floor B2B showrooms / corporate headshots never hijack Live Photo.
-		const retail = livePlaces.filter(
-			(p) =>
-				isRealGroundFloorPlace(p) &&
-				((p.reviewCount ?? 0) >= 3 ||
-					/\b(restaurant|cafe|coffee|bakery|bar|pub|bistro|pizza|deli|market|grocery|store|shop|boutique|pharmacy|salon|barber|gym|fitness|hotel|gallery)\b/i.test(
-						p.primaryType || ''
-					))
+		const retail = livePlaces.filter((p) =>
+			isPlaceVerifiedGroundFloor(p, tenantResolution, isRealGroundFloorPlace)
 		);
 		if (focusedTenant) {
-			const focusedMatch = retail.find((p) => tenantNamesMatch(p.name, focusedTenant));
+			const focusedMatch = retail.find((p) =>
+				areTenantsEquivalent(p.name, focusedTenant, tenantResolution)
+			);
 			if (focusedMatch) return focusedMatch;
 		}
 		if (liveReconciliation?.businessName) {
@@ -276,7 +280,7 @@
 
 	const livePhotoCaption = $derived.by(() => {
 		if (!primaryLivePlace) return 'LIVE STOREFRONT PHOTO';
-		const bits = ['GOOGLE PLACES', primaryLivePlace.name.toUpperCase()];
+		const bits = ['GOOGLE PLACES', (cleanPlaceDisplayName(primaryLivePlace.name) || primaryLivePlace.name).toUpperCase()];
 		if (primaryLivePlace.rating) {
 			bits.push(
 				`${primaryLivePlace.rating.toFixed(1)}★${primaryLivePlace.reviewCount ? ` (${primaryLivePlace.reviewCount})` : ''}`

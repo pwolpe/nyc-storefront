@@ -955,6 +955,26 @@ export interface BuildingStoryBeat {
 	tone?: 'positive' | 'negative' | 'warning' | 'accent' | 'neutral';
 }
 
+export interface TenantResolutionResult {
+	/**
+	 * Pairs of business names on this building confirmed by Decision 2 to be the SAME establishment
+	 * (e.g. ["8th Ave Food Corp", "Gourmet Deli & Pizza"]). Applied symmetrically & transitively.
+	 */
+	sameBusinessPairs: Array<[string, string]>;
+	/**
+	 * Live Google Places names classified by Decision 2 as real walk-in ground-floor storefronts (true)
+	 * vs. upstairs offices, apartments, lodging, kiosks, or spam pins (false).
+	 */
+	placeStorefrontVerdicts: Record<string, boolean>;
+	/**
+	 * Former-tenant names whose cross-neighborhood relocation links were evaluated by Decision 2:
+	 * false suppresses bogus generic-name links; true keeps distinctive brand links.
+	 */
+	relocationVerdicts?: Record<string, boolean>;
+	/** Model ID used (e.g. "google/gemini-decision-2") */
+	model?: string;
+}
+
 export interface BuildingLivePlace {
 	name: string;
 	businessStatus: 'OPERATIONAL' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY' | 'UNKNOWN';

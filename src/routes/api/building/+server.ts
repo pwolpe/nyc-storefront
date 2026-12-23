@@ -100,10 +100,16 @@ function titleCase(s: string): string {
 function cleanBusinessName(raw: string): string {
 	let s = (raw || '').trim().replace(/\s+/g, ' ');
 	if (!s) return '';
-	s = s
-		.replace(/[,.]?\s+\b(INC\.?|L\.?L\.?C\.?|CORP\.?|CORPORATION|LTD\.?|LIMITED|L\.?P\.?|CO\.?|N\.?Y\.?)\s*$/i, '')
-		.replace(/[,.]?\s+\b(INC\.?|L\.?L\.?C\.?|CORP\.?|LTD\.?)\s*$/i, '')
-		.trim();
+	for (let i = 0; i < 2; i++) {
+		const next = s
+			.replace(
+				/[,.]?\s+\b(INC\.?|INCORPORATED|L\.?L\.?C\.?|CORP\.?|CORPORATION|LTD\.?|LIMITED|L\.?P\.?|CO\.?|N\.?Y\.?)\b(?:\s+(?:I|II|III|IV|V|\d{1,2}))?\s*$/i,
+				''
+			)
+			.trim();
+		if (next.length >= 2 && next !== s) s = next;
+		else break;
+	}
 	if (!s) return '';
 	return s
 		.toLowerCase()
@@ -228,7 +234,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v32:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v33:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -724,7 +730,13 @@ async function fetchFreshDossier(
 	const addTenant = (item: BuildingTenantItem) => {
 		const cleanNm = (item.name || '').trim();
 		if (!cleanNm || /^(?:null|none|n\/a|unknown|undefined)$/i.test(cleanNm)) return;
-		const key = cleanNm.toLowerCase().replace(/[^a-z0-9]/g, '');
+		const key = cleanNm
+			.normalize('NFD')
+			.replace(/[\u0300-\u036f]/g, '')
+			.toLowerCase()
+			.replace(/&/g, ' ')
+			.replace(/\band\b/g, ' ')
+			.replace(/[^a-z0-9]/g, '');
 		if (!key) return;
 		const itemAddrInfo = mergeTenantAddresses([item.address, ...(item.addresses || [])], []);
 		const normalizedItem: BuildingTenantItem = {
@@ -1132,14 +1144,26 @@ async function fetchFreshDossier(
 			.replace(/\b24$/i, '')
 			.trim();
 		if (!cleaned || cleaned.length < 4) continue;
+		// Skip brandless generic category-only OATH stubs (e.g. "Deli And Grocery", "Pizza Shop")
+		if (
+			/^(?:(?:the\s+)?(?:deli|delicatessen|grocery|grocer|bodega|market|supermarket|pizza|pizzeria|restaurant|cafe|coffee|bakery|bagel|bar|pub|lounge|grill|kitchen|cleaners?|laundry|laundromat|salon|barber|nails?|spa|pharmacy|smoke|vape|wine|liquor|flower|florist|shop|store|food|foods)(?:\s+(?:&|and)\s+|\s+)?){1,3}$/i.test(
+				cleaned
+			)
+		) {
+			continue;
+		}
 		// Skip opaque SPE/shell LLC names when no storefront keyword matched (e.g. "Wfny I", "Abc Xyz Ii")
 		if (!hasStorefrontKw && (/\b(?:I|II|III|IV|V)\s*$/i.test(cleaned) || !/[aeiouy]{1}/i.test(cleaned.split(/\s+/)[0] || ''))) {
 			continue;
 		}
 
-		// Collapse variants ignoring spaces/apostrophes (e.g. "Billy Mark's West" == "Billymarks West")
+		// Collapse variants ignoring spaces/apostrophes/connectors ("&" / "and", e.g. "Gourmet Deli Pizza" == "Gourmet Deli And Pizza")
 		// and also collapse first-2-word stems with 1-2 char clerk typos ("Sichnan"/"Sichuan")
-		const compactStem = cleaned.toLowerCase().replace(/[^a-z0-9]/g, '');
+		const compactStem = cleaned
+			.toLowerCase()
+			.replace(/&/g, ' ')
+			.replace(/\band\b/g, ' ')
+			.replace(/[^a-z0-9]/g, '');
 		const words = cleaned
 			.toLowerCase()
 			.replace(/[^a-z0-9\s]/g, '')

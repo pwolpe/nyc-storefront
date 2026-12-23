@@ -1,9 +1,32 @@
-import type { BuildingLivePlace, BuildingTenantItem } from './types';
+import type { BuildingLivePlace, BuildingTenantItem, TenantResolutionResult } from './types';
 
+export const EXPLICIT_STOREFRONT_TYPE_RE: RegExp;
+export function hasExplicitStorefrontType(primaryType: string | null | undefined): boolean;
+export function isPlaceholderBusinessName(name: string | null | undefined): boolean;
+export function isGenericStorefrontName(name: string | null | undefined): boolean;
+export function cleanPlaceDisplayName(raw: string | null | undefined): string;
 export function foldTenantName(name: string | null | undefined): string;
 export function tenantNamesMatch(
 	a: string | null | undefined,
 	b: string | null | undefined
+): boolean;
+export function areTenantsEquivalent(
+	a: string | null | undefined,
+	b: string | null | undefined,
+	resolution?: TenantResolutionResult | null
+): boolean;
+export function lookupPlaceStorefrontVerdict(
+	place: { name?: string | null },
+	resolution?: TenantResolutionResult | null
+): boolean | null;
+export function isPlaceVerifiedGroundFloor(
+	place: BuildingLivePlace,
+	resolution?: TenantResolutionResult | null,
+	fallbackCheck?: (p: BuildingLivePlace) => boolean
+): boolean;
+export function isRelocationSuppressedByResolution(
+	tenantName: string | null | undefined,
+	resolution?: TenantResolutionResult | null
 ): boolean;
 export function isDohmhPlaceholderDate(raw: string | null | undefined): boolean;
 export function parseRealDohmhDate(raw: string | null | undefined): string | null;
@@ -64,6 +87,7 @@ export function partitionBuildingTenants(opts: {
 	tenants: BuildingTenantItem[];
 	livePlaces?: BuildingLivePlace[];
 	isGroundFloorPlace?: (p: BuildingLivePlace) => boolean;
+	resolution?: TenantResolutionResult | null;
 	latestDofVacant?: number;
 	latestDofOccupied?: number;
 	consecutiveVacantYears?: number;

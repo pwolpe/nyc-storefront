@@ -16,6 +16,116 @@
  * awaiting-inspection, recent, and former tenants stay 100% consistent.
  */
 
+export const EXPLICIT_STOREFRONT_TYPE_RE =
+	/\b(restaurant|cafe|coffee|bakery|bar|pub|tavern|lounge|brewery|winery|bistro|diner|pizzeria|pizza|steakhouse|deli|bagel|donut|ice\s+cream|dessert|juice|tea|sandwich|burger|sushi|ramen|taco|noodle|food|store|shop|market|supermarket|grocery|convenience|bodega|boutique|pharmacy|drugstore|salon|barber|spa|nail|beauty|gym|fitness|yoga|pilates|bank|credit\s+union|dry\s+clean|laundr|florist|flower|bookstore|book\s+store|clothing|shoe|jewelry|optician|eyewear|hardware|pet\s+store|veterinar|dentist|dental|clinic|urgent\s+care|medical|doctor|chiropractor|gallery|art\s+gallery|museum|theater|theatre|cinema|hotel|inn|hostel|club|liquor|wine|thrift|vintage|tailor|shoe\s+repair|locksmith|print\s+shop|shipping|post\s+office|auto\s+repair|car\s+wash|gas\s+station|dispensary|cannabis|smoke|vape)\b/i;
+
+/**
+ * Returns true if a Google Places `primaryType` explicitly identifies a ground-floor retail/service storefront.
+ * @param {string | null | undefined} primaryType
+ * @returns {boolean}
+ */
+export function hasExplicitStorefrontType(primaryType) {
+	return EXPLICIT_STOREFRONT_TYPE_RE.test(String(primaryType || '').trim());
+}
+
+const TRAILING_LEGAL_SUFFIX_RE =
+	/[,.]?\s+\b(?:inc\.?|incorporated|l\.?l\.?c\.?|corp\.?|corporation|ltd\.?|limited|l\.?p\.?|co\.?|n\.?y\.?)\b(?:\s+(?:i|ii|iii|iv|v|\d{1,2}))?\s*$/i;
+
+const TRAILING_NYC_LOCATION_RE =
+	/\s+\b(?:on|at|of)\s+(?:\d+[a-z]?\s+)?(?:[ewns]\.?\s+)?(?:\d+(?:st|nd|rd|th)?\s+|(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)\s+)?(?:ave(?:nue)?|st(?:reet)?|blvd|boulevard|pl(?:ace)?|rd|road|broadway|bway|pkwy|sq(?:uare)?)\b.*$/i;
+
+const SINGLE_GENERIC_WORD_RE =
+	/^(?:deli|delicatessen|pizza|pizzeria|bakery|cafe|coffee|restaurant|bar|grill|kitchen|market|grocery|bodega|cleaners|laundry|laundromat|pharmacy|salon|barber|spa|nails|wine|liquor|store|shop|florist|flower|bank|gym|hotel|gallery)$/i;
+
+const GENERIC_STOREFRONT_TOKENS = new Set([
+	'the', 'and', 'of', 'on', 'at', 'in', 'by', 'for', 'to', 'a', 'an', 'n',
+	'ny', 'nyc', 'new', 'york', 'manhattan', 'brooklyn', 'queens', 'bronx', 'staten', 'island', 'city',
+	'best', 'fine', 'fresh', 'organic', 'natural', 'gourmet', 'express', 'super', 'mini', 'corner',
+	'famous', 'original', 'royal', 'classic', 'quality', 'prime', 'choice', 'daily', 'local', 'neighborhood',
+	'east', 'west', 'north', 'south', 'e', 'w', 's',
+	'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eight', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth',
+	'ave', 'avenue', 'st', 'street', 'pl', 'place', 'rd', 'road', 'blvd', 'boulevard', 'broadway', 'bway',
+	'food', 'foods', 'corp', 'inc', 'llc', 'ltd', 'co', 'company', 'i', 'ii', 'iii', 'iv', 'v',
+	'shop', 'store', 'market', 'mart', 'spot', 'house', 'place', 'center', 'corp',
+	'deli', 'delicatessen', 'bodega', 'grocery', 'grocer', 'supermarket', 'convenience',
+	'pizza', 'pizzeria', 'cafe', 'coffee', 'bakery', 'bagel', 'bagels', 'grill', 'kitchen',
+	'bar', 'pub', 'lounge', 'restaurant', 'diner', 'bistro', 'sushi', 'thai', 'chinese', 'mexican',
+	'taco', 'tacos', 'burger', 'burgers', 'chicken', 'seafood', 'wine', 'liquor', 'spirits',
+	'smoke', 'vape', 'tobacco', 'candy', 'flower', 'flowers', 'florist',
+	'cleaners', 'cleaner', 'laundry', 'laundromat', 'tailor', 'salon', 'barber', 'barbershop',
+	'nails', 'nail', 'spa', 'massage', 'pharmacy', 'drugs', 'hardware', 'optical', 'eyewear',
+	'dental', 'pet', 'pets', 'gift', 'gifts', 'dollar', 'cents', 'discount', 'station', 'stop'
+]);
+
+const PLACEHOLDER_BIZ_NAME_RE =
+	/^(?:re-?leased\s+storefront|open\s+storefront|new\s+tenant|redevelopment\s+site|demolished(?:\s*·.*)?)$/i;
+
+/**
+ * Returns true if a string is a generic system placeholder rather than a real business name.
+ * @param {string | null | undefined} name
+ * @returns {boolean}
+ */
+export function isPlaceholderBusinessName(name) {
+	return PLACEHOLDER_BIZ_NAME_RE.test(String(name || '').trim());
+}
+
+/**
+ * Returns true if a business name contains ONLY generic NYC storefront/category/location words
+ * (e.g. "Gourmet Deli Pizza", "Deli And Grocery", "100 Eight Avenue Deli Grocer") with no distinctive brand token.
+ * Used to block bogus cross-borough relocation links and brandless OATH respondent stubs.
+ * @param {string | null | undefined} name
+ * @returns {boolean}
+ */
+export function isGenericStorefrontName(name) {
+	const raw = String(name || '').trim();
+	if (!raw) return true;
+	const tokens = raw
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+	if (tokens.length === 0) return true;
+	const distinctive = tokens.filter((t) => {
+		if (/^\d+(?:st|nd|rd|th)?$/.test(t)) return false;
+		if (GENERIC_STOREFRONT_TOKENS.has(t)) return false;
+		return true;
+	});
+	return distinctive.length === 0;
+}
+
+/**
+ * Tidy a live Google Places display name by stripping trailing legal suffixes (LLC, Inc., Corp.)
+ * and normalizing shouting ALL-CAPS multi-word names (e.g. "COMPADRE FLOWER SHOP LLC" -> "Compadre Flower Shop")
+ * while preserving genuine mixed-case names and short acronyms (CVS, B&H, KFC).
+ * @param {string | null | undefined} raw
+ * @returns {string}
+ */
+export function cleanPlaceDisplayName(raw) {
+	let s = String(raw || '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!s) return '';
+	for (let i = 0; i < 2; i++) {
+		const next = s.replace(TRAILING_LEGAL_SUFFIX_RE, '').trim();
+		if (next.length >= 2 && next !== s) s = next;
+		else break;
+	}
+	const letters = s.replace(/[^A-Za-z]/g, '');
+	const hasLower = /[a-z]/.test(s);
+	const words = s.split(/\s+/).filter(Boolean);
+	if (!hasLower && letters.length >= 8 && words.length >= 2) {
+		s = s
+			.toLowerCase()
+			.replace(/(^|[\s\-/&(])([a-z])/g, (_, sep, ch) => `${sep}${ch.toUpperCase()}`)
+			.replace(/\b(Nyc|Bbq|Cvs|Atm|Usa|Dba|Pj|Ii|Iii)\b/g, (m) => m.toUpperCase())
+			.replace(/(?<=\s)\b(Of|And|For|On|At|The)\b(?=\s)/g, (m) => m.toLowerCase());
+	}
+	return s;
+}
+
 /**
  * Fold a business name for accent- and punctuation-insensitive deduplication/matching.
  * @param {string | null | undefined} name
@@ -29,8 +139,45 @@ export function foldTenantName(name) {
 		.replace(/[^a-z0-9]/g, '');
 }
 
+function normalizeForTenantMatch(name) {
+	let s = String(name || '')
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	for (let i = 0; i < 2; i++) {
+		const next = s.replace(TRAILING_LEGAL_SUFFIX_RE, '').trim();
+		if (next.length >= 2 && next !== s) s = next;
+		else break;
+	}
+	const withoutAnd = s
+		.toLowerCase()
+		.replace(/&/g, ' ')
+		.replace(/\band\b/g, ' ')
+		.replace(/[^a-z0-9]+/g, '');
+	const locStripped = s.replace(TRAILING_NYC_LOCATION_RE, '').trim();
+	const locWords = locStripped
+		.toLowerCase()
+		.replace(/&/g, ' ')
+		.replace(/\band\b/g, ' ')
+		.replace(/[^a-z0-9\s]+/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+	const locCore =
+		locStripped !== s &&
+		locWords.length > 0 &&
+		(locWords.length >= 2 ||
+			(locWords[0].length >= 6 && !SINGLE_GENERIC_WORD_RE.test(locWords[0])))
+			? locWords.join('')
+			: '';
+	return { full: withoutAnd, locCore };
+}
+
 /**
  * Returns true if two business names refer to the same establishment.
+ * Handles `&` vs `and`, trailing corporate suffixes (including `Corp. I`), and
+ * DCWP/DOHMH street-location suffixes (e.g. "Gourmet Deli On 8th Ave" <-> "Gourmet Deli & Pizza").
  * @param {string | null | undefined} a
  * @param {string | null | undefined} b
  * @returns {boolean}
@@ -40,7 +187,131 @@ export function tenantNamesMatch(a, b) {
 	const kb = foldTenantName(b);
 	if (!ka || !kb) return false;
 	if (ka === kb) return true;
-	return ka.length >= 4 && kb.length >= 4 && (ka.includes(kb) || kb.includes(ka));
+	if (ka.length >= 4 && kb.length >= 4 && (ka.includes(kb) || kb.includes(ka))) return true;
+
+	const na = normalizeForTenantMatch(a);
+	const nb = normalizeForTenantMatch(b);
+	if (na.full && nb.full) {
+		if (na.full === nb.full) return true;
+		if (na.full.length >= 4 && nb.full.length >= 4 && (na.full.includes(nb.full) || nb.full.includes(na.full))) {
+			return true;
+		}
+	}
+	const ca = na.locCore || na.full;
+	const cb = nb.locCore || nb.full;
+	if ((na.locCore || nb.locCore) && ca.length >= 6 && cb.length >= 6) {
+		if (ca === cb || ca.includes(cb) || cb.includes(ca)) return true;
+	}
+	return false;
+}
+
+/**
+ * Returns true if two business names refer to the same establishment, combining
+ * deterministic normalization (`tenantNamesMatch`) with transitive equivalence pairs
+ * confirmed by Decision 2 (`resolution.sameBusinessPairs`).
+ * @param {string | null | undefined} a
+ * @param {string | null | undefined} b
+ * @param {{ sameBusinessPairs?: Array<[string, string]> } | null | undefined} [resolution]
+ * @returns {boolean}
+ */
+export function areTenantsEquivalent(a, b, resolution) {
+	if (tenantNamesMatch(a, b)) return true;
+	const pairs = resolution?.sameBusinessPairs;
+	if (!Array.isArray(pairs) || pairs.length === 0) return false;
+	const ka = foldTenantName(a);
+	const kb = foldTenantName(b);
+	if (!ka || !kb) return false;
+
+	// Small BFS over confirmed equivalence pairs (at most ~10 pairs per building)
+	const visited = new Set([ka]);
+	const queue = [String(a || '')];
+	while (queue.length > 0) {
+		const cur = queue.shift();
+		for (const pair of pairs) {
+			if (!Array.isArray(pair) || pair.length < 2) continue;
+			const [p1, p2] = pair;
+			if (!p1 || !p2) continue;
+			let next = null;
+			if (tenantNamesMatch(cur, p1)) next = p2;
+			else if (tenantNamesMatch(cur, p2)) next = p1;
+			if (!next) continue;
+			if (tenantNamesMatch(next, b)) return true;
+			const kn = foldTenantName(next);
+			if (kn && !visited.has(kn)) {
+				visited.add(kn);
+				queue.push(next);
+			}
+		}
+	}
+	return false;
+}
+
+const HARD_NON_STOREFRONT_PLACE_RE =
+	/\b(citi\s*bike|citibike|atm|bitcoin\s*atm|coinstar|redbox|keyme|minute\s*key|amazon\s+locker|amazon\s+hub|ups\s+drop|fedex\s+drop|usps\s+collection|mail\s*box|bus\s*stop|bus\s*station|subway\s*station|ev\s*charging|parking\s*meter|bathroom|bathrooms|restroom|restrooms|toilet|toilets|washroom)\b/i;
+
+/**
+ * Lookup a Decision 2 ground-floor storefront verdict for a live Google Place, if evaluated.
+ * @param {{ name?: string | null }} place
+ * @param {{ placeStorefrontVerdicts?: Record<string, boolean> } | null | undefined} [resolution]
+ * @returns {boolean | null}
+ */
+export function lookupPlaceStorefrontVerdict(place, resolution) {
+	const verdicts = resolution?.placeStorefrontVerdicts;
+	if (!verdicts || typeof verdicts !== 'object') return null;
+	const rawName = String(place?.name || '').trim();
+	if (!rawName) return null;
+	if (typeof verdicts[rawName] === 'boolean') return verdicts[rawName];
+	const cleanName = cleanPlaceDisplayName(rawName);
+	if (cleanName && typeof verdicts[cleanName] === 'boolean') return verdicts[cleanName];
+	const targetKey = foldTenantName(rawName);
+	for (const [k, v] of Object.entries(verdicts)) {
+		if (typeof v === 'boolean' && foldTenantName(k) === targetKey) return v;
+	}
+	return null;
+}
+
+/**
+ * Determines whether a live Google Place should be treated as a real walk-in ground-floor storefront.
+ * When Decision 2 has explicitly evaluated the place (`resolution.placeStorefrontVerdicts`), its
+ * calibrated verdict is authoritative (subject to OPERATIONAL status and hard infrastructure blocks);
+ * otherwise falls back cleanly to the deterministic check + explicit storefront type regex.
+ * @param {any} place
+ * @param {{ placeStorefrontVerdicts?: Record<string, boolean> } | null | undefined} [resolution]
+ * @param {(p: any) => boolean} [fallbackCheck]
+ * @returns {boolean}
+ */
+export function isPlaceVerifiedGroundFloor(place, resolution, fallbackCheck) {
+	if (!place || place.businessStatus !== 'OPERATIONAL') return false;
+	const rawName = String(place.name || '').trim();
+	if (!rawName || HARD_NON_STOREFRONT_PLACE_RE.test(rawName)) return false;
+
+	const verdict = lookupPlaceStorefrontVerdict(place, resolution);
+	if (verdict !== null) return verdict;
+
+	const check =
+		fallbackCheck || ((p) => p?.businessStatus === 'OPERATIONAL' && Boolean(p?.isGroundFloorRetail));
+	if (!check(place)) return false;
+	return (place.reviewCount ?? 0) >= 3 || hasExplicitStorefrontType(place.primaryType);
+}
+
+/**
+ * Returns true if Decision 2 explicitly rejected a former tenant's cross-neighborhood relocation link
+ * (e.g. generic NYC bodega name matched across boroughs).
+ * @param {string | null | undefined} tenantName
+ * @param {{ relocationVerdicts?: Record<string, boolean> } | null | undefined} [resolution]
+ * @returns {boolean}
+ */
+export function isRelocationSuppressedByResolution(tenantName, resolution) {
+	const verdicts = resolution?.relocationVerdicts;
+	if (!verdicts || typeof verdicts !== 'object') return false;
+	const raw = String(tenantName || '').trim();
+	if (!raw) return false;
+	if (verdicts[raw] === false) return true;
+	const targetKey = foldTenantName(raw);
+	for (const [k, v] of Object.entries(verdicts)) {
+		if (v === false && foldTenantName(k) === targetKey) return true;
+	}
+	return false;
 }
 
 /**
@@ -226,6 +497,39 @@ export function selectPlacesCandidateNames(opts) {
 	return out;
 }
 
+const ANCILLARY_DCWP_CATEGORY_RE =
+	/\b(electronic\s+cigarette|tobacco|stoop\s+line|newsstand|games\s+cafe|sidewalk\s+cafe)\b/i;
+
+const CORPORATE_ENTITY_NAME_RE =
+	/\b(corp\.?|corporation|l\.?l\.?c\.?|inc\.?|ltd\.?|holdings|hospitality|management|mgmt|enterprises?|ventures|group|associates|partners)\b/i;
+
+const CITY_SOURCE_AUTHORITY = {
+	DOHMH: 0,
+	DINING_OUT: 1,
+	OCM: 1,
+	NYS_AG: 2,
+	DCWP: 3,
+	SLA_ACTIVE: 4,
+	GOOGLE_PLACES: 5,
+	OATH: 6
+};
+
+function mergeTenantDates(a, b) {
+	const firstDate =
+		a.firstDate && b.firstDate
+			? a.firstDate < b.firstDate
+				? a.firstDate
+				: b.firstDate
+			: b.firstDate || a.firstDate || null;
+	const lastDate =
+		a.lastDate && b.lastDate
+			? a.lastDate > b.lastDate
+				? a.lastDate
+				: b.lastDate
+			: b.lastDate || a.lastDate || null;
+	return { firstDate, lastDate };
+}
+
 /**
  * Partition & enrich a building's tenants for UI display:
  * - `active`: active city-registered businesses (including awaiting-inspection DOHMH!)
@@ -234,7 +538,10 @@ export function selectPlacesCandidateNames(opts) {
  * - `recent`: recent non-active city records (e.g. recent OATH citations or older DOHMH permits)
  *   — kept strictly separate from `former` so they never receive a false "former" badge.
  * - `former`: genuinely historical/closed tenants (SLA Archive, Open Restaurants, Sidewalk Café,
- *   inactive DCWP, older OATH, web archive).
+ *   inactive DCWP, older OATH, web archive), deduplicated against active tenants and spelling variants.
+ *
+ * When `resolution` (from Decision 2) is provided, its confirmed `sameBusinessPairs`,
+ * `placeStorefrontVerdicts`, and `relocationVerdicts` override regex-only heuristics.
  *
  * @template {Record<string, any>} T
  * @template {Record<string, any>} P
@@ -242,6 +549,11 @@ export function selectPlacesCandidateNames(opts) {
  *   tenants: T[];
  *   livePlaces?: P[];
  *   isGroundFloorPlace?: (p: P) => boolean;
+ *   resolution?: {
+ *     sameBusinessPairs?: Array<[string, string]>;
+ *     placeStorefrontVerdicts?: Record<string, boolean>;
+ *     relocationVerdicts?: Record<string, boolean>;
+ *   } | null;
  *   latestDofVacant?: number;
  *   latestDofOccupied?: number;
  *   consecutiveVacantYears?: number;
@@ -251,25 +563,49 @@ export function selectPlacesCandidateNames(opts) {
 export function partitionBuildingTenants(opts) {
 	const tenants = opts.tenants || [];
 	const livePlaces = opts.livePlaces || [];
+	const resolution = opts.resolution || null;
 	const checkGroundFloor =
 		opts.isGroundFloorPlace || ((p) => p?.businessStatus === 'OPERATIONAL' && Boolean(p?.isGroundFloorRetail));
 
 	const active = [];
 	const recent = [];
-	const former = [];
+	const rawFormer = [];
 
-	// Normalize each tenant once
+	// Normalize each tenant once and collapse active duplicates (preferring higher-authority registries)
 	for (const raw of tenants) {
 		const awaiting = isAwaitingInspectionDohmh(raw);
 		const status = effectiveTenantStatus(raw);
-		const normalized = awaiting ? { ...raw, status: 'active', awaitingInspection: true } : raw;
+		const normalized = awaiting ? { ...raw, status: 'active', awaitingInspection: true } : { ...raw };
 
 		if (status === 'active') {
-			active.push(normalized);
+			const dupIdx = active.findIndex((t) => areTenantsEquivalent(t.name, normalized.name, resolution));
+			if (dupIdx !== -1) {
+				const dup = active[dupIdx];
+				const { firstDate, lastDate } = mergeTenantDates(dup, normalized);
+				const dupRank = CITY_SOURCE_AUTHORITY[dup.source] ?? 9;
+				const normRank = CITY_SOURCE_AUTHORITY[normalized.source] ?? 9;
+				const primary = normRank < dupRank ? { ...normalized } : { ...dup };
+				const secondary = normRank < dupRank ? dup : normalized;
+				primary.firstDate = firstDate;
+				primary.lastDate = lastDate;
+				if (!primary.healthGrade && secondary.healthGrade) {
+					primary.healthGrade = secondary.healthGrade;
+					primary.healthGradeDate = secondary.healthGradeDate ?? null;
+				}
+				if (!primary.address && secondary.address) primary.address = secondary.address;
+				const mergedAddrs = [
+					...(Array.isArray(primary.addresses) ? primary.addresses : primary.address ? [primary.address] : []),
+					...(Array.isArray(secondary.addresses) ? secondary.addresses : secondary.address ? [secondary.address] : [])
+				].filter(Boolean);
+				if (mergedAddrs.length > 0) primary.addresses = [...new Set(mergedAddrs)];
+				active[dupIdx] = primary;
+			} else {
+				active.push(normalized);
+			}
 		} else if (status === 'recent') {
 			recent.push(normalized);
 		} else {
-			former.push(normalized);
+			rawFormer.push(normalized);
 		}
 	}
 
@@ -283,22 +619,40 @@ export function partitionBuildingTenants(opts) {
 
 	if (!isMultiYearAllVacant && livePlaces.length > 0) {
 		for (const p of livePlaces) {
-			if (!checkGroundFloor(p)) continue;
-			const name = String(p.name || '').trim();
+			const rawName = String(p.name || '').trim();
+			const name = cleanPlaceDisplayName(rawName);
 			if (!name) continue;
-			const hasRealSignal =
-				(p.reviewCount ?? 0) >= 3 ||
-				/\b(restaurant|cafe|coffee|bakery|bar|pub|bistro|pizza|deli|market|grocery|store|shop|boutique|pharmacy|salon|barber|gym|fitness|hotel|gallery|wine|liquor|tea|diner|grill|kitchen|sushi|ramen|taco|bakery)\b/i.test(
-					p.primaryType || ''
-				);
-			if (!hasRealSignal) continue;
 
-			const existingActive = active.find((t) => tenantNamesMatch(t.name, name));
+			// Always allow matching an already-active city tenant (e.g. enriching rating/reviews),
+			// even if the Place itself has <3 reviews; for adding a NEW standalone Place, require
+			// verified ground-floor storefront status (Decision 2 verdict or deterministic fallback).
+			const existingActive = active.find(
+				(t) =>
+					areTenantsEquivalent(t.name, name, resolution) ||
+					areTenantsEquivalent(t.name, rawName, resolution)
+			);
+			const placeVerified = isPlaceVerifiedGroundFloor(p, resolution, checkGroundFloor);
+
 			if (existingActive) {
+				if (p.businessStatus !== 'OPERATIONAL') continue;
 				// Enrich existing active city tenant with live rating/reviews and doorway address if missing
 				if (p.rating != null && existingActive.rating == null) {
 					existingActive.rating = p.rating;
 					existingActive.reviewCount = p.reviewCount ?? null;
+				}
+				// Upgrade display name & category to the consumer-facing storefront sign when the city
+				// record is an ancillary DCWP license (e.g. "Gourmet Deli On 8th Ave" · Electronic Cigarette
+				// Dealer) or an opaque corporate/holding name resolved via Decision 2 ("8th Ave Food Corp").
+				const isAncillaryDcwp =
+					existingActive.source === 'DCWP' && ANCILLARY_DCWP_CATEGORY_RE.test(existingActive.category || '');
+				const isResolvedCorporateAlias =
+					!tenantNamesMatch(existingActive.name, name) &&
+					(existingActive.source === 'DCWP' ||
+						existingActive.source === 'SLA_ACTIVE' ||
+						CORPORATE_ENTITY_NAME_RE.test(existingActive.name || ''));
+				if ((isAncillaryDcwp || isResolvedCorporateAlias) && (placeVerified || hasExplicitStorefrontType(p.primaryType))) {
+					existingActive.name = name;
+					if (p.primaryType) existingActive.category = p.primaryType;
 				}
 				if (p.formattedAddress) {
 					const shortAddr = String(p.formattedAddress).split(',')[0].trim();
@@ -315,8 +669,14 @@ export function partitionBuildingTenants(opts) {
 				continue;
 			}
 
+			if (!placeVerified) continue;
+
 			// If a Google Place matches a 'recent' record, promote it to active!
-			const recentIdx = recent.findIndex((t) => tenantNamesMatch(t.name, name));
+			const recentIdx = recent.findIndex(
+				(t) =>
+					areTenantsEquivalent(t.name, name, resolution) ||
+					areTenantsEquivalent(t.name, rawName, resolution)
+			);
 			if (recentIdx !== -1) {
 				const promoted = recent.splice(recentIdx, 1)[0];
 				const shortAddr = p.formattedAddress ? String(p.formattedAddress).split(',')[0].trim() : '';
@@ -324,6 +684,8 @@ export function partitionBuildingTenants(opts) {
 				if (shortAddr && !mergedAddrs.includes(shortAddr)) mergedAddrs.push(shortAddr);
 				active.push({
 					...promoted,
+					name: !tenantNamesMatch(promoted.name, name) ? name : promoted.name,
+					category: p.primaryType || promoted.category,
 					status: 'active',
 					rating: p.rating ?? null,
 					reviewCount: p.reviewCount ?? null,
@@ -333,7 +695,7 @@ export function partitionBuildingTenants(opts) {
 				continue;
 			}
 
-			// Skip if it duplicates an already-confirmed former tenant unless it has strong live operational proof
+			// Add as active live storefront (avoid duplicates if two Places map to the same entity)
 			const shortAddr = p.formattedAddress ? String(p.formattedAddress).split(',')[0].trim() : '';
 			active.push({
 				name,
@@ -352,13 +714,41 @@ export function partitionBuildingTenants(opts) {
 		}
 	}
 
-	// Sort active: DOHMH graded first, then awaiting-inspection DOHMH, then other active registries, then live Google Places
+	// Prune former records that are merely older OATH/expired-license/corporate variants of a currently
+	// active business, inheriting their earlier start date onto the active record; also collapse former
+	// spelling variants and suppress Decision-2-rejected generic relocation links.
+	const former = [];
+	for (const rawF of rawFormer) {
+		const f =
+			rawF.relocatedTo && isRelocationSuppressedByResolution(rawF.name, resolution)
+				? { ...rawF, relocatedTo: null }
+				: rawF;
+		const activeHit = active.find((a) => areTenantsEquivalent(a.name, f.name, resolution));
+		if (activeHit) {
+			if (f.firstDate && (!activeHit.firstDate || f.firstDate < activeHit.firstDate)) {
+				activeHit.firstDate = f.firstDate;
+			}
+			continue;
+		}
+		const dupFormer = former.find((existing) => areTenantsEquivalent(existing.name, f.name, resolution));
+		if (dupFormer) {
+			const { firstDate, lastDate } = mergeTenantDates(dupFormer, f);
+			dupFormer.firstDate = firstDate;
+			dupFormer.lastDate = lastDate;
+			if (!dupFormer.address && f.address) dupFormer.address = f.address;
+			if (!dupFormer.relocatedTo && f.relocatedTo) dupFormer.relocatedTo = f.relocatedTo;
+			continue;
+		}
+		former.push(f);
+	}
+
+	// Sort active: DOHMH graded first, then awaiting-inspection DOHMH, then other active registries, then Google Places / DCWP-verified
 	const activeRank = (t) => {
 		if (t.source === 'DOHMH' && t.healthGrade) return 0;
 		if (t.source === 'DOHMH' && t.awaitingInspection) return 1;
 		if (t.source === 'DOHMH') return 2;
 		if (t.source === 'DINING_OUT' || t.source === 'OCM' || t.source === 'NYS_AG') return 3;
-		if (t.source === 'GOOGLE_PLACES') return 4;
+		if (t.source === 'GOOGLE_PLACES' || t.rating != null || (t.reviewCount ?? 0) > 0) return 4;
 		return 5;
 	};
 	active.sort(

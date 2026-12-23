@@ -7,7 +7,8 @@ import type {
 	BuildingLivePlace,
 	BuildingStoryBeat,
 	BuildingTenantItem,
-	LiveReconciliation
+	LiveReconciliation,
+	TenantResolutionResult
 } from '$lib/types';
 import {
 	buildBriefCacheKey,
@@ -48,12 +49,19 @@ import {
 } from '$lib/server/openrouter';
 import { isRealGroundFloorPlace } from '$lib/stackingPlan';
 import {
+	areTenantsEquivalent,
+	cleanPlaceDisplayName,
 	effectiveTenantStatus,
 	evaluateBriefWebSearchNeed,
+	hasExplicitStorefrontType,
 	isAwaitingInspectionDohmh,
+	isPlaceVerifiedGroundFloor,
+	lookupPlaceStorefrontVerdict,
+	partitionBuildingTenants,
 	selectPlacesCandidateNames,
 	tenantNamesMatch
 } from '$lib/tenantStatus';
+import { resolveBuildingEntitiesWithDecision } from '$lib/server/tenantResolution';
 import { parseFormerTenantLines, type ParsedFormerTenant } from '$lib/historicalTenants';
 import { lookupBuildingPlaces, type LivePlaceSignal } from '$lib/server/places';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
@@ -99,9 +107,17 @@ function parseListingLine(
 	return null;
 }
 
-function toClientPlaces(places: LivePlaceSignal[]): BuildingLivePlace[] {
+function toClientPlaces(
+	places: LivePlaceSignal[],
+	resolution?: TenantResolutionResult | null
+): BuildingLivePlace[] {
 	return places
-		.filter((p) => p.businessStatus !== 'OPERATIONAL' || !p.isGroundFloorRetail || isRealGroundFloorPlace(p))
+		.filter((p) => {
+			if (p.businessStatus !== 'OPERATIONAL') return true;
+			const verdict = lookupPlaceStorefrontVerdict(p, resolution);
+			if (verdict !== null) return verdict;
+			return !p.isGroundFloorRetail || isRealGroundFloorPlace(p);
+		})
 		.slice(0, 6)
 		.map((p) => ({
 			name: p.name,
@@ -109,7 +125,8 @@ function toClientPlaces(places: LivePlaceSignal[]): BuildingLivePlace[] {
 			rating: p.rating,
 			reviewCount: p.reviewCount,
 			primaryType: p.primaryType,
-			isGroundFloorRetail: p.isGroundFloorRetail,
+			isGroundFloorRetail:
+				lookupPlaceStorefrontVerdict(p, resolution) === true ? true : p.isGroundFloorRetail,
 			mapsUrl: p.mapsUrl,
 			websiteUrl: p.websiteUrl,
 			openNow: p.openNow,
@@ -296,6 +313,7 @@ function deriveLiveReconciliation(opts: {
 	tenants?: Array<{ name: string; status: string }>;
 	permits?: Array<{ date: string; jobType: string; workType: string; description: string }>;
 	livePlaces: LivePlaceSignal[];
+	tenantResolution?: TenantResolutionResult | null;
 	verdictTag?: string;
 	summary: string;
 	hasPostDofClosing?: boolean;
@@ -313,7 +331,14 @@ function deriveLiveReconciliation(opts: {
 		);
 
 	const operationalPlaces = opts.livePlaces.filter(
-		(p) => isRealGroundFloorPlace(p) && (p.reviewCount ?? 0) >= 1
+		(p) =>
+			isPlaceVerifiedGroundFloor(p, opts.tenantResolution, isRealGroundFloorPlace) &&
+			(p.reviewCount ?? 0) >= 1
+	);
+	// Newly opened storefronts (e.g. a new florist replacing an evicted unit) may have 0/null Google reviews
+	// yet still be confirmed by Decision 2 or an explicit ground-floor storefront type.
+	const allVerifiedOperationalPlaces = opts.livePlaces.filter((p) =>
+		isPlaceVerifiedGroundFloor(p, opts.tenantResolution, isRealGroundFloorPlace)
 	);
 	const closedPlaces = opts.livePlaces.filter(
 		(p) => p.businessStatus === 'CLOSED_PERMANENTLY' && p.isGroundFloorRetail
@@ -418,22 +443,17 @@ function deriveLiveReconciliation(opts: {
 
 	// Case 1.5: Post-DOF commercial eviction or closing recorded, but live web / Places confirms a new tenant is NOW OPEN
 	if (opts.hasPostDofClosing && verdictSaysOpen && !verdictSaysNotOpen) {
-		const foldName = (s: string) =>
-			s
-				.normalize('NFD')
-				.replace(/[\u0300-\u036f]/g, '')
-				.toLowerCase()
-				.replace(/[^a-z0-9]/g, '');
-		const existingTenantNames = new Set((opts.tenants || []).map((t) => foldName(t.name)));
-		const newOp = operationalPlaces.find((p) => {
-			const norm = foldName(p.name);
-			return norm.length >= 3 && !existingTenantNames.has(norm);
-		});
-		const summaryCandidate = extractCandidateNamesFromText(summary).find((n) => {
-			const norm = foldName(n);
-			return norm.length >= 3 && !existingTenantNames.has(norm);
-		});
-		const businessName = newOp?.name || summaryCandidate || 'Re-leased storefront';
+		const existingTenants = opts.tenants || [];
+		const matchesExisting = (candidate: string) =>
+			existingTenants.some((t) => areTenantsEquivalent(t.name, candidate, opts.tenantResolution));
+		const newOp =
+			operationalPlaces.find((p) => p.name.trim().length >= 3 && !matchesExisting(p.name)) ||
+			allVerifiedOperationalPlaces.find((p) => p.name.trim().length >= 3 && !matchesExisting(p.name));
+		const summaryCandidate = extractCandidateNamesFromText(summary).find(
+			(n) => n.trim().length >= 3 && !matchesExisting(n)
+		);
+		const businessName =
+			cleanPlaceDisplayName(newOp?.name || summaryCandidate || '') || 'Re-leased storefront';
 		return {
 			bbl: opts.bbl,
 			status: 'reopened',
@@ -556,6 +576,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			awaitingInspection?: boolean;
 			healthGrade?: 'A' | 'B' | 'C' | 'Pending' | null;
 			healthGradeDate?: string | null;
+			relocatedTo?: { address?: string; distanceM?: number | null; kind?: string } | null;
 		}>;
 		permits?: Array<{ date: string; jobType: string; workType: string; description: string }>;
 		oathTop?: Array<{ respondent: string; count: number; latestDate: string; sample: string }>;
@@ -880,22 +901,44 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					})
 				: [];
 
-		// Emit ~250ms ground-truth Places signal immediately so the hero pill & photo tab appear before the LLM starts!
-		if (emit && !isResidentialOnly && livePlaces.length > 0) {
+		// 3b. Run one fast (~150-300ms) batched Decision 2 Entity & Storefront Resolver pass when
+		// there is genuine ambiguity (unmatched city/Places pairs, 0-review Places, or cross-borough relocations).
+		// Skips the network call completely (returns null in 0ms) on clean, unambiguous buildings.
+		const tenantResolution = !isResidentialOnly
+			? await resolveBuildingEntitiesWithDecision({
+					apiKey,
+					platform,
+					address: targetAddress || payload.address,
+					borough: payload.borough,
+					floors: payload.floors,
+					landUseLabel: payload.landUseLabel,
+					frontages: allFrontageAddrs,
+					tenants: payload.tenants || [],
+					livePlaces
+				})
+			: null;
+
+		const clientPlaces = toClientPlaces(livePlaces, tenantResolution);
+
+		// Emit ~250-450ms ground-truth Places + Decision 2 entity resolution immediately so the
+		// Storefront Switcher, hero pill, Live Photo, and Tenants tab reconcile before the LLM streams!
+		if (emit && !isResidentialOnly && (clientPlaces.length > 0 || tenantResolution)) {
 			const preliminaryReconciliation = deriveLiveReconciliation({
 				bbl,
 				dofYears: payload.dofYears,
 				tenants: payload.tenants,
 				permits: payload.permits,
 				livePlaces,
+				tenantResolution,
 				verdictTag: undefined,
 				summary: '',
 				hasPostDofClosing: Boolean(postDofClosing)
 			});
 			emit({
 				type: 'places',
-				livePlaces: toClientPlaces(livePlaces),
-				preliminaryReconciliation
+				livePlaces: clientPlaces,
+				preliminaryReconciliation,
+				tenantResolution
 			});
 		}
 
@@ -907,14 +950,23 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 		const temporal = getTemporalContext();
 
-		// Build final post-Places Space Ledger so the LLM receives strictly partitioned facts per doorway
-		const clientPlaces = toClientPlaces(livePlaces);
+		// Build final post-Places Space Ledger using the EXACT same Decision-2-resolved partition as the UI
+		const latestDofForPart = structuredDofForLedger[0];
+		const resolvedPart = partitionBuildingTenants({
+			tenants: normalizedPayloadTenants,
+			livePlaces: clientPlaces,
+			isGroundFloorPlace: isRealGroundFloorPlace,
+			resolution: tenantResolution,
+			latestDofVacant: latestDofForPart?.vacant ?? 0,
+			latestDofOccupied: latestDofForPart?.occupied ?? 0,
+			consecutiveVacantYears: payload.consecutiveVacantYears ?? 0
+		});
 		const spaceLedger = buildBuildingSpaceLedger({
 			primaryAddress: payload.address,
 			dofHistory: structuredDofForLedger,
-			activeTenants: normalizedPayloadTenants.filter((t) => t.status === 'active'),
-			recentTenants: normalizedPayloadTenants.filter((t) => t.status === 'recent'),
-			formerTenants: normalizedPayloadTenants.filter((t) => t.status === 'former'),
+			activeTenants: resolvedPart.active,
+			recentTenants: resolvedPart.recent,
+			formerTenants: resolvedPart.former,
 			livePlaces: clientPlaces,
 			closingSignal: postDofClosing,
 			openingSignal: postDofFiling
@@ -1430,6 +1482,7 @@ ${parsed.summary}`;
 						tenants: payload.tenants,
 						permits: payload.permits,
 						livePlaces,
+						tenantResolution,
 						verdictTag: parsed.verdictTag,
 						summary: parsed.summary,
 						hasPostDofClosing: Boolean(postDofClosing)
@@ -1445,7 +1498,8 @@ ${parsed.summary}`;
 				citations,
 				webGrounded,
 				liveReconciliation,
-				livePlaces: toClientPlaces(livePlaces),
+				livePlaces: clientPlaces,
+				tenantResolution,
 				listing:
 					!isResidentialOnly && liveReconciliation?.status !== 'reopened' && liveReconciliation?.status !== 'demolished'
 						? (parsed.listing ?? null)
@@ -1472,6 +1526,7 @@ ${parsed.summary}`;
 						tenants: payload.tenants,
 						permits: payload.permits,
 						livePlaces,
+						tenantResolution,
 						verdictTag: parsed.verdictTag,
 						summary: parsed.summary,
 						hasPostDofClosing: Boolean(postDofClosing)
@@ -1486,7 +1541,8 @@ ${parsed.summary}`;
 				citations: [],
 				webGrounded: false,
 				liveReconciliation,
-				livePlaces: toClientPlaces(livePlaces),
+				livePlaces: clientPlaces,
+				tenantResolution,
 				generatedAt: Date.now()
 			};
 		}

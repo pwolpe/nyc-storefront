@@ -23,6 +23,7 @@ export interface CachedFieldNote {
 	webGrounded: boolean;
 	liveReconciliation?: LiveReconciliation | null;
 	livePlaces?: import('$lib/types').BuildingLivePlace[];
+	tenantResolution?: import('$lib/types').TenantResolutionResult | null;
 	listing?: import('$lib/types').BuildingListingSignal | null;
 }
 

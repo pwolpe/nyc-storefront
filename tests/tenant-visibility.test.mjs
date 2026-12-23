@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
 	classifyDohmhTenant,
+	cleanPlaceDisplayName,
 	compactDohmhStatusCode,
 	evaluateBriefWebSearchNeed,
+	isGenericStorefrontName,
+	isPlaceholderBusinessName,
 	partitionBuildingTenants,
-	selectPlacesCandidateNames
+	selectPlacesCandidateNames,
+	tenantNamesMatch
 } from '../src/lib/tenantStatus.js';
 import { buildTenantEras, buildUnifiedTimeline } from '../src/lib/buildingTimeline.ts';
 import { isRealGroundFloorPlace } from '../src/lib/stackingPlan.ts';
@@ -367,4 +371,170 @@ test('static nyc-tenants-index.json classifies all awaiting-inspection DOHMH row
 	const dante = macdougal.find((r) => r[0] === 'Dante');
 	assert.ok(dante && dante[3] === 'a', 'Dante should be active on 1005260028');
 	assert.ok(somssi && somssi[3] === 'a', 'Somssi should be active on 1005260028');
+});
+
+test('100 8th Ave / 262 W 15th St corner-lot edge cases: merges Gourmet Deli variants, keeps 0-review florist, drops placeholder era', () => {
+	// Name matching handles "&" vs "And", trailing "Corp. I", and DCWP street-location suffixes ("On 8th Ave")
+	assert.equal(tenantNamesMatch('Gourmet Deli & Pizza', 'Gourmet Deli And Pizza'), true);
+	assert.equal(tenantNamesMatch('Gourmet Deli & Pizza', 'Gourmet Deli Pizza'), true);
+	assert.equal(tenantNamesMatch('Gourmet Deli On 8th Ave', 'Gourmet Deli & Pizza'), true);
+	assert.equal(tenantNamesMatch('Gourmet Deli On 8th Ave Corp. I', 'Gourmet Deli & Pizza'), true);
+	assert.equal(tenantNamesMatch('COMPADRE FLOWER SHOP LLC', 'Compadre Flower Shop'), true);
+	// Must NOT false-match distinct businesses
+	assert.equal(tenantNamesMatch("Joe's Deli On 8th Ave", "Mike's Deli & Pizza"), false);
+	assert.equal(tenantNamesMatch('The Grill', 'The Pool'), false);
+
+	assert.equal(cleanPlaceDisplayName('COMPADRE FLOWER SHOP LLC'), 'Compadre Flower Shop');
+	assert.equal(cleanPlaceDisplayName('Gourmet Deli & Pizza'), 'Gourmet Deli & Pizza');
+	assert.equal(cleanPlaceDisplayName('CVS'), 'CVS');
+
+	assert.equal(isPlaceholderBusinessName('Re-leased storefront'), true);
+	assert.equal(isPlaceholderBusinessName('Compadre Flower Shop'), false);
+
+	// Generic NYC storefront names must not trigger cross-borough relocation false positives
+	assert.equal(isGenericStorefrontName('Gourmet Deli Pizza'), true);
+	assert.equal(isGenericStorefrontName('Deli And Grocery'), true);
+	assert.equal(isGenericStorefrontName('100 Eight Avenue Deli Grocer'), true);
+	assert.equal(isGenericStorefrontName('Mermaid Oyster Bar'), false);
+	assert.equal(isGenericStorefrontName('JG Melon'), false);
+	assert.equal(isGenericStorefrontName('Compadre Flower Shop'), false);
+
+	const tenants = [
+		{
+			name: 'Gourmet Deli On 8th Ave',
+			category: 'Electronic Cigarette Dealer',
+			source: 'DCWP',
+			status: 'active',
+			firstDate: '2018-10-03',
+			lastDate: '2028-11-30',
+			inspections: 0,
+			address: '100 8th Ave'
+		},
+		{
+			name: 'Gourmet Deli Pizza',
+			category: 'Restaurant',
+			source: 'OATH',
+			status: 'former',
+			firstDate: '2024-05-09',
+			lastDate: '2024-05-09',
+			inspections: 0
+		},
+		{
+			name: 'Gourmet Deli On 8th Ave Corp. I',
+			category: 'Stoop Line Stand',
+			source: 'DCWP',
+			status: 'former',
+			firstDate: '2012-03-21',
+			lastDate: '2024-03-31',
+			inspections: 0,
+			address: '100 8th Ave'
+		},
+		{
+			name: 'Gourmet Deli And Pizza',
+			category: 'Restaurant',
+			source: 'OATH',
+			status: 'former',
+			firstDate: '2023-05-25',
+			lastDate: '2023-05-25',
+			inspections: 0
+		}
+	];
+
+	const livePlaces = [
+		{
+			name: 'Gourmet Deli & Pizza',
+			formattedAddress: '100 8th Ave, New York, NY 10011, USA',
+			businessStatus: 'OPERATIONAL',
+			rating: 4.2,
+			reviewCount: 81,
+			primaryType: 'Deli',
+			isGroundFloorRetail: true,
+			mapsUrl: 'https://maps.google.com/?cid=10482308938043063099'
+		},
+		{
+			name: 'COMPADRE FLOWER SHOP LLC',
+			formattedAddress: '262 W 15th St, New York, NY 10011, USA',
+			businessStatus: 'OPERATIONAL',
+			rating: null,
+			reviewCount: null,
+			primaryType: 'Florist',
+			isGroundFloorRetail: true,
+			mapsUrl: 'https://maps.google.com/?cid=3085705500429815659'
+		}
+	];
+
+	const { active, former } = partitionBuildingTenants({
+		tenants,
+		livePlaces,
+		isGroundFloorPlace: isRealGroundFloorPlace,
+		latestDofOccupied: 1,
+		latestDofVacant: 0
+	});
+
+	assert.deepEqual(
+		active.map((t) => t.name),
+		['Gourmet Deli & Pizza', 'Compadre Flower Shop'],
+		'must collapse DCWP + Google Places into one Gourmet Deli & Pizza and retain 0-review Florist'
+	);
+	assert.equal(active[0].category, 'Deli');
+	assert.equal(active[0].firstDate, '2012-03-21', 'inherits earliest DCWP license start date');
+	assert.equal(active[0].rating, 4.2);
+	assert.equal(active[1].address, '262 W 15th St');
+	assert.equal(former.length, 0, 'must not list active deli variants as former tenants');
+
+	const eras = buildTenantEras(
+		{
+			bbl: '1007640071',
+			borough: 'Manhattan',
+			block: '764',
+			lot: '71',
+			address: '100 8 Avenue',
+			ownerName: '100 and 8th LLC',
+			zipcode: '10011',
+			zoning: 'C1-6A',
+			bldgClass: 'S2',
+			landUseLabel: 'Mixed Residential & Commercial',
+			yearBuilt: 1915,
+			floors: 3,
+			lotFrontFt: 25,
+			lotDepthFt: 80,
+			bldgAreaSqft: 4500,
+			retailAreaSqft: 1500,
+			resAreaSqft: 3000,
+			unitsRes: 2,
+			unitsTotal: 4,
+			assessedTotal: 1000000,
+			assessedLand: 300000,
+			councilDistrict: '3',
+			lat: 40.7404,
+			lng: -74.0016,
+			parcelGeometry: null,
+			streetViewAvailable: true,
+			streetViewDate: '2025-10',
+			tenants,
+			dofHistory: [{ year: 2025, total: 1, vacant: 0, occupied: 1, units: [] }],
+			droppedSignal: null,
+			consecutiveVacantYears: 0,
+			oathCases: [],
+			complaints311: [],
+			permits: []
+		},
+		livePlaces,
+		{
+			bbl: '1007640071',
+			status: 'reopened',
+			businessName: 'Re-leased storefront',
+			source: 'live_web',
+			verifiedAt: '2026-12-22T23:35:11.753Z',
+			dofYear: 2025
+		},
+		[2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
+	);
+
+	assert.deepEqual(
+		eras.map((e) => e.name),
+		['Gourmet Deli & Pizza', 'Compadre Flower Shop'],
+		'era strip must drop placeholder "Re-leased storefront" and deduplicate all Gourmet Deli variants'
+	);
+	assert.equal(eras[0].rangeLabel, '2012–present');
 });

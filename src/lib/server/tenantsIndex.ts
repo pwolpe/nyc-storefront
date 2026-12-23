@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BlockTenantInfo, TenantRecord, TenantRelocationLink } from '$lib/types';
-import { foldTenantName } from '$lib/tenantStatus';
+import { foldTenantName, isGenericStorefrontName } from '$lib/tenantStatus';
 import { getBblLocationMap } from './pulseIndex';
 
 type CompactTenantSource = 'R' | 'L' | 'D' | 'G' | 'C';
@@ -97,7 +97,9 @@ export function findActiveRelocationForTenant(opts: {
 	lng?: number | null;
 }): TenantRelocationLink | null {
 	const rawName = (opts.name || '').trim();
-	if (rawName.length < 5 || GENERIC_RELOCATION_NAME_RE.test(rawName)) return null;
+	if (rawName.length < 5 || GENERIC_RELOCATION_NAME_RE.test(rawName) || isGenericStorefrontName(rawName)) {
+		return null;
+	}
 	const k = foldTenantName(rawName);
 	if (k.length < 5) return null;
 
