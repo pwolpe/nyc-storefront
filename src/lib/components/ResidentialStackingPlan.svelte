@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import type { ResidentialProfile, ResidentialUnit, StackingPlanFloor } from '$lib/types';
 	import { managingAgentHref } from '$lib/managingAgent';
 	import { architectHref } from '$lib/architect';
@@ -23,7 +24,23 @@
 	let viewMode = $state<ViewMode>('stack');
 	let lens = $state<ColorLens>('price');
 	let selectedUnitId = $state<string | null>(null);
+	let unitInspectorEl = $state<HTMLDivElement | null>(null);
 	let tableQuery = $state('');
+
+	async function selectUnit(id: string) {
+		const next = selectedUnitId === id ? null : id;
+		selectedUnitId = next;
+		if (!next) return;
+		await tick();
+		unitInspectorEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+	}
+
+	function findUnitIdByNumber(unitNum: string | null | undefined): string | null {
+		if (!profile || !unitNum) return null;
+		const norm = unitNum.trim().toUpperCase();
+		const hit = profile.units.find((u) => u.unitNumber.trim().toUpperCase() === norm);
+		return hit?.id ?? null;
+	}
 	let stackQuery = $state('');
 	let showAllFloors = $state(false);
 	let sortCol = $state<SortCol>('unit');
@@ -752,6 +769,7 @@
 						<!-- Floor Rows (Top-Down) -->
 						<div class="stack-floors">
 							{#each visibleStackFloors as fl (fl.floorKey)}
+								{@const floorSelectedUnit = selectedUnit && fl.units.some((u) => u.id === selectedUnit.id) ? selectedUnit : null}
 								<div class="fl-row" class:com-row={fl.isCommercialRow}>
 									<span class="fl-label">{fl.floorLabel}</span>
 									{#if isFlexFloor(fl)}
@@ -761,7 +779,7 @@
 													type="button"
 													class="unit-cell {unitTone(u)}"
 													class:selected={selectedUnitId === u.id}
-													onclick={() => (selectedUnitId = selectedUnitId === u.id ? null : u.id)}
+													onclick={() => selectUnit(u.id)}
 													title="Unit {u.unitNumber}{u.sqft ? ` · ${u.sqft.toLocaleString()} sf` : ''}{u.lastSalePrice ? ` · Last sold ${fullMoney(u.lastSalePrice)}` : ''}"
 												>
 													<span class="uc-top">
@@ -787,7 +805,7 @@
 														type="button"
 														class="unit-cell {unitTone(u)}"
 														class:selected={selectedUnitId === u.id}
-														onclick={() => (selectedUnitId = selectedUnitId === u.id ? null : u.id)}
+														onclick={() => selectUnit(u.id)}
 														title="Unit {u.unitNumber}{u.sqft ? ` · ${u.sqft.toLocaleString()} sf` : ''}{u.lastSalePrice ? ` · Last sold ${fullMoney(u.lastSalePrice)}` : ''}"
 													>
 														<span class="uc-top">
@@ -805,12 +823,16 @@
 										</div>
 									{/if}
 								</div>
+								{#if floorSelectedUnit}
+									{@render unitInspector(floorSelectedUnit)}
+								{/if}
 							{/each}
 						</div>
 					{:else}
 						<!-- Boutique / Proportional Stack (when DOF doesn't assign numbered floor-lines, e.g. 158 8th Ave) -->
 						<div class="stack-floors">
 							{#each visibleStackFloors as fl (fl.floorKey)}
+								{@const floorSelectedUnit = selectedUnit && fl.units.some((u) => u.id === selectedUnit.id) ? selectedUnit : null}
 								<div class="fl-row" class:com-row={fl.isCommercialRow}>
 									<span class="fl-label">{fl.floorLabel}</span>
 									<div class="fl-flex-strip">
@@ -821,7 +843,7 @@
 												class:boutique={!isMegaStack}
 												class:selected={selectedUnitId === u.id}
 												style={!isMegaStack ? `flex-grow: ${Math.max(1, Math.round(u.commonInterestPct || (u.sqft ? u.sqft / 300 : 1)))}` : ''}
-												onclick={() => (selectedUnitId = selectedUnitId === u.id ? null : u.id)}
+												onclick={() => selectUnit(u.id)}
 											>
 												<span class="uc-top">
 													<strong>{u.unitNumber}</strong>
@@ -840,6 +862,9 @@
 										{/each}
 									</div>
 								</div>
+								{#if floorSelectedUnit}
+									{@render unitInspector(floorSelectedUnit)}
+								{/if}
 							{/each}
 						</div>
 					{/if}
@@ -890,6 +915,9 @@
 					</span>
 				</div>
 			{:else if viewMode === 'table'}
+				{#if selectedUnit}
+					{@render unitInspector(selectedUnit)}
+				{/if}
 				<div class="table-toolbar">
 					<input
 						type="search"
@@ -923,7 +951,7 @@
 							{#each filteredSortedUnits as u (u.id)}
 								<tr
 									class:selected={selectedUnitId === u.id}
-									onclick={() => (selectedUnitId = selectedUnitId === u.id ? null : u.id)}
+									onclick={() => selectUnit(u.id)}
 								>
 									<td class="mono strong">{u.unitNumber}</td>
 									<td class="cap">{u.category}</td>
@@ -958,18 +986,41 @@
 					</table>
 				</div>
 			{:else if viewMode === 'sales'}
+				{#if selectedUnit}
+					{@render unitInspector(selectedUnit)}
+				{/if}
 				{@const visibleSales = showAllSales ? profile.sales : profile.sales.slice(0, 12)}
 				<ul class="sales-tape">
 					{#each visibleSales as s}
-						<li class="st-row">
-							<span class="st-date">{formatShortDate(s.date)}</span>
-							<span class="st-unit">{s.unit ? `Unit ${s.unit}` : 'Building'}</span>
-							<strong class="st-price">{fullMoney(s.price)}</strong>
-							<span class="st-meta">
-								{#if s.pricePerSqft}${s.pricePerSqft.toLocaleString()}/sf{/if}
-								{#if s.sqft}{s.pricePerSqft ? ' · ' : ''}{s.sqft.toLocaleString()} sf{/if}
-							</span>
-						</li>
+						{@const matchedId = findUnitIdByNumber(s.unit)}
+						{#if matchedId}
+							<li class="st-item">
+								<button
+									type="button"
+									class="st-row clickable"
+									class:selected={selectedUnitId === matchedId}
+									onclick={() => selectUnit(matchedId)}
+								>
+									<span class="st-date">{formatShortDate(s.date)}</span>
+									<span class="st-unit">{s.unit ? `Unit ${s.unit}` : 'Building'}</span>
+									<strong class="st-price">{fullMoney(s.price)}</strong>
+									<span class="st-meta">
+										{#if s.pricePerSqft}${s.pricePerSqft.toLocaleString()}/sf{/if}
+										{#if s.sqft}{s.pricePerSqft ? ' · ' : ''}{s.sqft.toLocaleString()} sf{/if}
+									</span>
+								</button>
+							</li>
+						{:else}
+							<li class="st-row">
+								<span class="st-date">{formatShortDate(s.date)}</span>
+								<span class="st-unit">{s.unit ? `Unit ${s.unit}` : 'Building'}</span>
+								<strong class="st-price">{fullMoney(s.price)}</strong>
+								<span class="st-meta">
+									{#if s.pricePerSqft}${s.pricePerSqft.toLocaleString()}/sf{/if}
+									{#if s.sqft}{s.pricePerSqft ? ' · ' : ''}{s.sqft.toLocaleString()} sf{/if}
+								</span>
+							</li>
+						{/if}
 					{/each}
 				</ul>
 				{#if profile.sales.length > 12}
@@ -979,30 +1030,44 @@
 				{/if}
 			{/if}
 
-			<!-- Inline Unit Inspector Drawer -->
-			{#if selectedUnit}
-				{@const pctChg = unitResaleChangePct(selectedUnit)}
-				<div class="unit-inspector" role="region" aria-label="Unit {selectedUnit.unitNumber} details">
+			{#snippet unitInspector(u: ResidentialUnit)}
+				{@const pctChg = unitResaleChangePct(u)}
+				<div
+					class="unit-inspector"
+					bind:this={unitInspectorEl}
+					role="region"
+					aria-label="Unit {u.unitNumber} details"
+				>
 					<div class="ui-head">
 						<div class="ui-title-wrap">
 							<span class="ui-kicker">UNIT INSPECTOR</span>
 							<h3 class="ui-title">
-								Unit {selectedUnit.unitNumber}
-								<span class="ui-cat">{selectedUnit.category}</span>
-								{#if selectedUnit.unitBbl}
-									<span class="ui-bbl">BBL {selectedUnit.unitBbl}</span>
+								Unit {u.unitNumber}
+								<span class="ui-cat">{u.category}</span>
+								{#if u.unitBbl}
+									<span class="ui-bbl">BBL {u.unitBbl}</span>
 								{/if}
 							</h3>
 						</div>
 						<div class="ui-actions">
-							{#if selectedUnit.unitBbl}
+							{#if u.unitBbl}
 								<a
-									href={acrisUnitUrl(selectedUnit.unitBbl)}
+									href={acrisUnitUrl(u.unitBbl)}
 									target="_blank"
 									rel="noopener noreferrer"
 									class="ui-acris-link"
 								>
 									Unit ACRIS Deeds ↗
+								</a>
+							{:else if profile?.bbl}
+								<a
+									href={acrisUnitUrl(profile.bbl)}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="ui-acris-link"
+									title="Co-op apartments share the building BBL on NYC ACRIS (UCC-1 share loans & transfers)"
+								>
+									Building ACRIS Filings ↗
 								</a>
 							{/if}
 							<button
@@ -1017,54 +1082,56 @@
 					</div>
 
 					<div class="ui-facts">
-						{#if selectedUnit.sqft}
-							<div class="uif"><span>Interior / Gross Area</span><strong>{selectedUnit.sqft.toLocaleString()} sq ft</strong></div>
+						{#if u.sqft}
+							<div class="uif"><span>Interior / Gross Area</span><strong>{u.sqft.toLocaleString()} sq ft</strong></div>
 						{/if}
-						{#if selectedUnit.commonInterestPct}
-							<div class="uif"><span>Common Interest</span><strong>{selectedUnit.commonInterestPct}%</strong></div>
+						{#if u.commonInterestPct}
+							<div class="uif"><span>Common Interest</span><strong>{u.commonInterestPct}%</strong></div>
 						{/if}
-						{#if selectedUnit.estMonthlyTax}
+						{#if u.estMonthlyTax}
 							<div class="uif">
 								<span>Est. Property Tax</span>
-								<strong>{fullMoney(selectedUnit.estMonthlyTax)}/mo <small>({fullMoney(selectedUnit.estAnnualTax)}/yr)</small></strong>
+								<strong>{fullMoney(u.estMonthlyTax)}/mo <small>({fullMoney(u.estAnnualTax)}/yr)</small></strong>
 							</div>
 						{/if}
-						{#if selectedUnit.marketValue}
-							<div class="uif"><span>2027 DOF Market Value</span><strong>{fullMoney(selectedUnit.marketValue)}</strong></div>
+						{#if u.marketValue}
+							<div class="uif"><span>2027 DOF Market Value</span><strong>{fullMoney(u.marketValue)}</strong></div>
 						{/if}
-						{#if selectedUnit.owner}
+						{#if u.owner}
 							<div class="uif wide">
-								<span>{profile.ownershipKind === 'coop' ? 'Recorded Shareholder (ACRIS)' : 'Recorded Owner (DOF Roll)'}</span>
+								<span>{profile?.ownershipKind === 'coop' ? 'Recorded Shareholder (ACRIS)' : 'Recorded Owner (DOF Roll)'}</span>
 								<strong>
-									{selectedUnit.owner}
-									{#if isTopHolder(selectedUnit)}
-										<em class="owner-pill bulk">{profile.ownershipKind === 'coop' ? 'Sponsor / Bulk' : 'Bulk holder'}</em>
-									{:else if selectedUnit.isEntityOwner}
+									{u.owner}
+									{#if isTopHolder(u)}
+										<em class="owner-pill bulk">{profile?.ownershipKind === 'coop' ? 'Sponsor / Bulk' : 'Bulk holder'}</em>
+									{:else if u.isEntityOwner}
 										<em class="owner-pill entity">Entity / LLC</em>
 									{/if}
 								</strong>
 							</div>
 						{/if}
-						{#if selectedUnit.lender}
+						{#if u.lender}
 							<div class="uif wide">
 								<span>Co-op Share Loan Lender (UCC-1)</span>
-								<strong>{selectedUnit.lender}</strong>
+								<strong>
+									{u.lender}{#if u.lenderDate} <small>· Filed {formatShortDate(u.lenderDate)}</small>{/if}
+								</strong>
 							</div>
 						{/if}
-						{#if selectedUnit.lastReno}
+						{#if u.lastReno}
 							<div class="uif wide">
 								<span>DOB Apartment Renovation</span>
 								<strong>
-									{selectedUnit.lastReno.year} · {selectedUnit.lastReno.scope}{#if selectedUnit.lastReno.cost} · Est. {compactMoney(selectedUnit.lastReno.cost)}{/if}
+									{u.lastReno.year} · {u.lastReno.scope}{#if u.lastReno.cost} · Est. {compactMoney(u.lastReno.cost)}{/if}
 								</strong>
 							</div>
 						{/if}
 					</div>
 
-					{#if selectedUnit.sales.length > 0}
+					{#if u.sales.length > 0}
 						<div class="ui-sales">
 							<div class="uis-head">
-								<span>Recorded Sales History ({selectedUnit.sales.length})</span>
+								<span>Recorded Sales History ({u.sales.length})</span>
 								{#if pctChg !== null}
 									<span class="resale-delta" class:pos={pctChg > 0} class:neg={pctChg < 0}>
 										{pctChg > 0 ? `+${pctChg}%` : `${pctChg}%`} vs prior sale
@@ -1072,7 +1139,7 @@
 								{/if}
 							</div>
 							<ul class="uis-list">
-								{#each selectedUnit.sales as s}
+								{#each u.sales as s}
 									<li>
 										<span class="mono">{formatShortDate(s.date)}</span>
 										<strong>{fullMoney(s.price)}</strong>
@@ -1088,7 +1155,7 @@
 						<p class="ui-nosales">No arms-length DOF closing recorded since 2016 for this unit.</p>
 					{/if}
 				</div>
-			{/if}
+			{/snippet}
 		{:else if profile.sales.length > 0}
 			<!-- Whole-building sales tape for Townhouses / Multi-family rentals -->
 			<div class="bldg-sales-block">
@@ -2106,6 +2173,10 @@
 		gap: 5px;
 	}
 
+	.st-item {
+		list-style: none;
+	}
+
 	.st-row {
 		display: flex;
 		align-items: center;
@@ -2116,6 +2187,31 @@
 		border: 1px solid var(--rule);
 		font-size: 0.8rem;
 		flex-wrap: wrap;
+		width: 100%;
+		text-align: left;
+	}
+
+	.st-row.clickable {
+		cursor: pointer;
+		font-family: inherit;
+		color: inherit;
+		transition: border-color 0.12s ease, background 0.12s ease;
+	}
+
+	.st-row.clickable:hover {
+		border-color: var(--ink-soft);
+		background: var(--panel);
+	}
+
+	.st-row.clickable.selected {
+		border-color: var(--ink);
+		background: var(--panel);
+	}
+
+	.stack-floors .unit-inspector {
+		margin: 4px 0 8px 46px;
+		scroll-margin-top: 24px;
+		scroll-margin-bottom: 24px;
 	}
 
 	.st-date {

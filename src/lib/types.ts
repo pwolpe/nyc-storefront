@@ -1357,6 +1357,7 @@ export interface ResidentialUnit {
 	owner: string | null;
 	isEntityOwner: boolean;
 	lender?: string | null;
+	lenderDate?: string | null;
 	lastReno?: UnitRenovationInfo | null;
 	unitSource?: 'dof' | 'sales' | 'acris_transfer' | 'acris_ucc' | 'dob_permit';
 	marketValue: number | null;

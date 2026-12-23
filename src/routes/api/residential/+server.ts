@@ -49,7 +49,7 @@ import type {
 } from '$lib/types';
 
 const residentialCache = new PersistentCache<ResidentialProfile>(
-	'residential-v2',
+	'residential-v4',
 	1000 * 60 * 60 * 24 * 7, // 7 days fresh
 	2500,
 	1000 * 60 * 60 * 24 * 30 // 30 days SWR
@@ -920,6 +920,7 @@ async function fetchFreshResidential(
 		{
 			owner: string | null;
 			lender: string | null;
+			lenderDate: string | null;
 			sales: UnitSaleRecord[];
 			hasUcc: boolean;
 		}
@@ -928,9 +929,17 @@ async function fetchFreshResidential(
 	let coopHasGroundLease = false;
 
 	if (ownershipKind === 'coop' && (coopRpLegals.length > 0 || coopPpLegals.length > 0)) {
+		const sortModernDocIds = (ids: string[]) =>
+			[...ids].sort((a, b) => {
+				const aNum = /^\d/.test(a) ? 1 : 0;
+				const bNum = /^\d/.test(b) ? 1 : 0;
+				if (aNum !== bNum) return bNum - aNum;
+				return b.localeCompare(a);
+			});
+
 		const rpDocToUnit = new Map<string, string>();
-		const rpBldgDocIds: string[] = [];
-		const rpUnitDocIds: string[] = [];
+		const rpBldgRaw: string[] = [];
+		const rpUnitRaw: string[] = [];
 		for (const r of coopRpLegals) {
 			const id = (r.document_id || '').trim();
 			if (!id) continue;
@@ -938,22 +947,25 @@ async function fetchFreshResidential(
 			if (u) {
 				if (!rpDocToUnit.has(id)) {
 					rpDocToUnit.set(id, u);
-					if (rpUnitDocIds.length < 90) rpUnitDocIds.push(id);
+					rpUnitRaw.push(id);
 				}
-			} else if (rpBldgDocIds.length < 30 && !rpBldgDocIds.includes(id)) {
-				rpBldgDocIds.push(id);
+			} else if (!rpBldgRaw.includes(id)) {
+				rpBldgRaw.push(id);
 			}
 		}
+		const rpBldgDocIds = sortModernDocIds(rpBldgRaw).slice(0, 30);
+		const rpUnitDocIds = sortModernDocIds(rpUnitRaw).slice(0, 90);
 
 		const ppDocToUnit = new Map<string, string>();
-		const ppUnitDocIds: string[] = [];
+		const ppUnitRaw: string[] = [];
 		for (const r of coopPpLegals) {
 			const id = (r.document_id || '').trim();
 			const u = normalizeUnitNumber(r.addr_unit);
 			if (!id || !u || ppDocToUnit.has(id)) continue;
 			ppDocToUnit.set(id, u);
-			if (ppUnitDocIds.length < 85) ppUnitDocIds.push(id);
+			ppUnitRaw.push(id);
 		}
+		const ppUnitDocIds = sortModernDocIds(ppUnitRaw).slice(0, 100);
 
 		const allRpIds = [...new Set([...rpBldgDocIds, ...rpUnitDocIds])].slice(0, 100);
 		const rpIn = allRpIds.map((id) => `'${id.replace(/'/g, '')}'`).join(',');
@@ -989,8 +1001,8 @@ async function fetchFreshResidential(
 						'https://data.cityofnewyork.us/resource/sv7x-dduq.json?' +
 							new URLSearchParams({
 								$select: 'document_id,doc_type,recorded_datetime',
-								$where: `document_id in (${ppIn}) AND doc_type in ('UCC1','UCC3')`,
-								$limit: '100'
+								$where: `document_id in (${ppIn}) AND doc_type in ('INIT','INIC','CONT','ASGN','AMND','TERM')`,
+								$limit: '140'
 							}).toString(),
 						5000,
 						0
@@ -1056,7 +1068,7 @@ async function fetchFreshResidential(
 				const buyer = rpPartyByDoc.get(id) || null;
 				let entry = coopAcrisUnitData.get(u);
 				if (!entry) {
-					entry = { owner: null, lender: null, sales: [], hasUcc: false };
+					entry = { owner: null, lender: null, lenderDate: null, sales: [], hasUcc: false };
 					coopAcrisUnitData.set(u, entry);
 				}
 				if (!entry.owner && buyer) entry.owner = buyer;
@@ -1076,30 +1088,106 @@ async function fetchFreshResidential(
 			}
 		}
 
-		// Process Personal Property UCC-1 / UCC-3 co-op share loans
-		const ppValidDocs = new Set(ppMasters.map((m) => (m.document_id || '').trim()).filter(Boolean));
+		// Process Personal Property UCC-1 / UCC-3 co-op share loans (newest first; exclude terminated & superseded loans)
+		ppMasters.sort((a, b) =>
+			String(b.recorded_datetime || '').localeCompare(String(a.recorded_datetime || ''))
+		);
+		const cleanLenderName = (raw: string | null | undefined): string | null => {
+			const nm = cleanOwnerName(raw);
+			if (!nm) return null;
+			return nm
+				.replace(/,?\s*\b(?:isaoa|atima|as\s+nominee|as\s+agent)\b.*$/i, '')
+				.replace(/\s+\bas$/i, '')
+				.replace(/[,\s]+$/g, '')
+				.trim() || null;
+		};
+		const ppMetaByDoc = new Map<string, { docType: string; date: string }>();
+		for (const m of ppMasters) {
+			const id = (m.document_id || '').trim();
+			if (!id) continue;
+			ppMetaByDoc.set(id, {
+				docType: (m.doc_type || '').trim().toUpperCase(),
+				date: String(m.recorded_datetime || '').slice(0, 10)
+			});
+		}
 		const ppDebtorByDoc = new Map<string, string>();
 		const ppLenderByDoc = new Map<string, string>();
 		for (const p of ppParties) {
 			const id = (p.document_id || '').trim();
-			if (!id || (ppValidDocs.size > 0 && !ppValidDocs.has(id))) continue;
-			const nm = cleanOwnerName(p.name);
-			if (!nm) continue;
-			if (p.party_type === '1' && !ppDebtorByDoc.has(id)) ppDebtorByDoc.set(id, nm);
-			if (p.party_type === '2' && !ppLenderByDoc.has(id)) ppLenderByDoc.set(id, nm);
+			if (!id || (ppMetaByDoc.size > 0 && !ppMetaByDoc.has(id))) continue;
+			if (p.party_type === '1' && !ppDebtorByDoc.has(id)) {
+				const nm = cleanOwnerName(p.name);
+				if (nm) ppDebtorByDoc.set(id, nm);
+			}
+			if (p.party_type === '2' && !ppLenderByDoc.has(id)) {
+				const nm = cleanLenderName(p.name);
+				if (nm) ppLenderByDoc.set(id, nm);
+			}
 		}
-		for (const id of ppUnitDocIds) {
-			if (ppValidDocs.size > 0 && !ppValidDocs.has(id)) continue;
+
+		// Group newest-first UCC filings per unit so TERM filings cancel prior loans for the same debtor
+		const ppDocsByUnit = new Map<string, Array<{ id: string; docType: string; date: string }>>();
+		for (const m of ppMasters) {
+			const id = (m.document_id || '').trim();
 			const u = ppDocToUnit.get(id);
-			if (!u) continue;
+			const meta = ppMetaByDoc.get(id);
+			if (!id || !u || !meta) continue;
+			let list = ppDocsByUnit.get(u);
+			if (!list) {
+				list = [];
+				ppDocsByUnit.set(u, list);
+			}
+			list.push({ id, docType: meta.docType, date: meta.date });
+		}
+		const debtorLastName = (nm: string | null | undefined) =>
+			(nm || '').toUpperCase().split(/[,\s]+/)[0].replace(/[^A-Z]/g, '');
+
+		for (const [u, filings] of ppDocsByUnit.entries()) {
 			let entry = coopAcrisUnitData.get(u);
 			if (!entry) {
-				entry = { owner: null, lender: null, sales: [], hasUcc: false };
+				entry = { owner: null, lender: null, lenderDate: null, sales: [], hasUcc: false };
 				coopAcrisUnitData.set(u, entry);
 			}
 			entry.hasUcc = true;
-			if (!entry.owner && ppDebtorByDoc.has(id)) entry.owner = ppDebtorByDoc.get(id) || null;
-			if (!entry.lender && ppLenderByDoc.has(id)) entry.lender = ppLenderByDoc.get(id) || null;
+
+			// Latest recorded transfer date for this unit (if any) so we don't attach a prior seller's loan to a new buyer
+			const latestSaleDate = entry.sales
+				.map((s) => s.date)
+				.filter(Boolean)
+				.sort()
+				.pop() || null;
+
+			// Collect termination dates per debtor surname
+			const latestTermByDebtor = new Map<string, string>();
+			for (const f of filings) {
+				if (f.docType !== 'TERM') continue;
+				const key = debtorLastName(ppDebtorByDoc.get(f.id));
+				if (key && (!latestTermByDebtor.has(key) || f.date > latestTermByDebtor.get(key)!)) {
+					latestTermByDebtor.set(key, f.date);
+				}
+			}
+
+			for (const f of filings) {
+				if (f.docType === 'TERM') continue;
+				const debtor = ppDebtorByDoc.get(f.id) || null;
+				const lender = ppLenderByDoc.get(f.id) || null;
+				const key = debtorLastName(debtor);
+				// Skip loans already terminated by a later TERM filing for the same debtor
+				const termDt = key ? latestTermByDebtor.get(key) : null;
+				if (termDt && f.date && termDt > f.date) continue;
+				// If the unit sold more than 45 days AFTER this loan filing, this loan belonged to a previous owner
+				if (latestSaleDate && f.date) {
+					const diffDays =
+						(Date.parse(latestSaleDate) - Date.parse(f.date)) / (1000 * 60 * 60 * 24);
+					if (Number.isFinite(diffDays) && diffDays > 45) continue;
+				}
+				if (!entry.owner && debtor) entry.owner = debtor;
+				if (!entry.lender && lender) {
+					entry.lender = lender;
+					entry.lenderDate = f.date || null;
+				}
+				if (entry.owner && entry.lender) break;
+			}
 		}
 	}
 
@@ -1293,6 +1381,7 @@ async function fetchFreshResidential(
 				owner,
 				isEntityOwner: isEntityOwnerName(owner),
 				lender: ac?.lender || null,
+				lenderDate: ac?.lenderDate || null,
 				lastReno: reno,
 				unitSource,
 				marketValue: null,
