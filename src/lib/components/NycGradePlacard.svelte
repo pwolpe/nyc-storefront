@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { cite } from '$lib/cite';
+
 	/**
 	 * Restrained inline NYC official-style letter-grade micro-placards:
 	 * - kind="food": NYC DOHMH Restaurant Sanitary Inspection Grade (A / B / C / Pending)
@@ -38,6 +40,12 @@
 	<span
 		class="nyc-placard-wrap"
 		aria-label={foodTitle}
+		use:cite={{
+			source: 'dohmh_inspections',
+			field: 'grade & grade_date',
+			detail: foodTitle,
+			asOf: date ? `Graded ${date.slice(0, 7)}` : undefined
+		}}
 	>
 		<span class="nyc-food-sign g-{grade.toLowerCase()}">
 			{#if grade === 'Pending'}
@@ -46,12 +54,17 @@
 				<span class="fs-letter">{grade}</span>
 			{/if}
 		</span>
-		<span class="nyc-tooltip" role="tooltip">{foodTitle}</span>
 	</span>
 {:else}
 	<span
 		class="nyc-placard-wrap"
 		aria-label={energyTitle}
+		use:cite={{
+			source: 'll84_energy',
+			field: 'energy_star_score & letter_grade',
+			detail: energyTitle,
+			asOf: date ? `${date.slice(0, 4)} filing` : undefined
+		}}
 	>
 		<span class="nyc-energy-sign g-{grade.toLowerCase()}">
 			<span class="es-head">ENERGY</span>
@@ -60,7 +73,6 @@
 				<span class="es-score">{score}</span>
 			{/if}
 		</span>
-		<span class="nyc-tooltip" role="tooltip">{energyTitle}</span>
 	</span>
 {/if}
 

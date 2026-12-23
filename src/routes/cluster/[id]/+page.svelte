@@ -847,15 +847,15 @@
 					<h1>{cluster.name}</h1>
 
 					<div class="stat-row">
-						<div class="stat-cell">
+						<div class="stat-cell" data-cite="dining_honors" data-cite-field="Michelin Guide NYC & James Beard Awards">
 							<b class="big" style="color:#a16207">{activeClusterHonors.length}</b>
 							<span>Michelin / Beard</span>
 						</div>
-						<div class="stat-cell">
+						<div class="stat-cell" data-cite="dining_radar" data-cite-field="New DOHMH permits & active SLA licenses">
 							<b class="big" style="color:#059669">{openedList.length}</b>
 							<span>just opened</span>
 						</div>
-						<div class="stat-cell">
+						<div class="stat-cell" data-cite="sla" data-cite-field="Pending NYS SLA liquor applications">
 							<b class="big" style="color:#b45309">{pendingList.length}</b>
 							<span>liquor pending</span>
 						</div>
@@ -966,20 +966,20 @@
 					</div>
 					<h1>{cluster.name}</h1>
 
-					<div class="stat-row">
-						<div class="stat-cell">
+					<div class="stat-row" data-cite-scope="nypd_collisions">
+						<div class="stat-cell" data-cite data-cite-field="number_of_pedestrians_injured (24 mo)">
 							<b class="big" style="color:#be123c">
 								{activeSafetyCluster ? activeSafetyCluster.pedInjured : '…'}
 							</b>
 							<span>pedestrians injured</span>
 						</div>
-						<div class="stat-cell">
+						<div class="stat-cell" data-cite data-cite-field="number_of_cyclist_injured (24 mo)">
 							<b class="big" style="color:#e11d48">
 								{activeSafetyCluster ? activeSafetyCluster.cycInjured : '…'}
 							</b>
 							<span>cyclists injured</span>
 						</div>
-						<div class="stat-cell">
+						<div class="stat-cell" data-cite data-cite-field="number_of_persons_killed (24 mo)">
 							<b class="big" style="color:{activeSafetyCluster && activeSafetyCluster.killed > 0 ? '#111111' : 'var(--muted)'}">
 								{activeSafetyCluster ? activeSafetyCluster.killed : '…'}
 							</b>
@@ -988,7 +988,7 @@
 					</div>
 
 					{#if corridorCtx?.visionZero}
-						<p class="safety-vz-line">
+						<p class="safety-vz-line" data-cite="vision_zero">
 							<strong>Vision Zero 2029:</strong> {corridorCtx.visionZero.storefrontPct}% of storefronts on priority corridors{safetyCorridorNames.length > 0 ? ` (${safetyCorridorNames.slice(0, 3).join(', ')})` : ''}.
 						</p>
 					{/if}
@@ -1076,18 +1076,20 @@
 				<div class="stat-row">
 					<div
 						class="stat-cell"
-						title={clusterHasLiveAdjustment
-							? `Current view combining DOF ${dofYear} baseline (${pct(cluster.vacancy_rate, 1)}, ${cluster.vacant_storefronts}/${cluster.total_storefronts}) with ${clusterLiveSummary.reopened} reopened & ${clusterLiveSummary.closed} closed in 2026 (citywide DOF avg: ${pct(cityRate, 1)})`
-							: `Deduplicated NYC DOF ${dofYear} storefront filings (citywide DOF avg: ${pct(cityRate, 1)})`}
+						data-cite={clusterHasLiveAdjustment ? 'live_vacancy_model' : 'dof_storefronts'}
+						data-cite-asof={clusterHasLiveAdjustment ? `DOF ${dofYear} + ${liveLabels.shortRange} live` : `DOF ${dofYear}`}
+						data-cite-detail={clusterHasLiveAdjustment
+							? `DOF ${dofYear} baseline (${pct(cluster.vacancy_rate, 1)}, ${cluster.vacant_storefronts}/${cluster.total_storefronts}) adjusted with ${clusterLiveSummary.reopened} reopened & ${clusterLiveSummary.closed} closed`
+							: `Deduplicated NYC DOF ${dofYear} storefront filings (citywide avg: ${pct(cityRate, 1)})`}
 					>
 						<b class="big {rateTone(currentClusterRate)}">{pct(currentClusterRate, 1)}</b>
 						<span>Vacancy ({ptsDiff(currentClusterRate, cityRate)})</span>
 					</div>
-					<div class="stat-cell">
+					<div class="stat-cell" data-cite={clusterHasLiveAdjustment ? 'live_vacancy_model' : 'dof_storefronts'}>
 						<b class="big">{numFmt(currentClusterVacant)}</b>
 						<span>of {numFmt(cluster.total_storefronts)} empty</span>
 					</div>
-					<div class="stat-cell">
+					<div class="stat-cell" data-cite="cscl" data-cite-field="Walkable street-centerline block segments">
 						<b class="big">{cluster.segment_count}</b>
 						<span>blocks</span>
 					</div>

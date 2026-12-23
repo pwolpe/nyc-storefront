@@ -4,6 +4,7 @@
 	import { computeCurrentCityState } from '$lib/currentCityState';
 	import { getLivePeriodLabels } from '$lib/currentVacancy';
 	import { liveSignals } from '$lib/liveSignals.svelte';
+	import { getAboutDatasetGroups } from '$lib/dataSources';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
@@ -14,76 +15,7 @@
 	const liveLabels = $derived(getLivePeriodLabels(dofYear));
 	const hl = $derived(data.comptroller?.headline ?? null);
 
-	const datasetGroups = $derived<Array<{ label: string; items: string[] }>>([
-		{
-			label: 'Vacancy & Live Turnover',
-			items: [
-				`NYC DOF Storefront Registry (2019–${dofYear}, deduplicated)`,
-				'NYC Comptroller / Live XYZ Quarterly Census',
-				'NYS Liquor Authority (SLA)',
-				'DOB NOW Buildout, Sign & Demo Permits',
-				'LPC Historic District & Storefront Permits',
-				'DOI City Marshal Commercial Evictions',
-				'NYC Sheriff / OATH Cannabis Enforcement',
-				'Google Places Live Status & Websites',
-				'Community Photo Check-Ins (Vision AI-verified)'
-			]
-		},
-		{
-			label: 'Blocks, Transit & Safety',
-			items: [
-				'NYC Planning MapPLUTO & Air Rights (FAR)',
-				'CSCL Street Centerlines',
-				'LPC Historic Districts, Landmarks & Architect Portfolios',
-				'NYC SBS Business Improvement Districts',
-				'MTA Subway Station Ridership',
-				'NYC DOT Bi-Annual Pedestrian Foot Traffic',
-				'NYC Planning Housing Pipeline (2020–2026)',
-				'NYC Flood Vulnerability Index',
-				'NYPD Motor Vehicle Collisions (Pedestrian & Cyclist Injuries)',
-				'DOT Vision Zero 2029 Corridors, Corners & SIPs'
-			]
-		},
-		{
-			label: 'Tenants & Street Activity',
-			items: [
-				'DOHMH Restaurant Inspections, Letter Grades & Daily History Archive',
-				'DCWP Operating Businesses',
-				'NYS SLA Active, Pending & Inactive Licenses (1981–present)',
-				'NYC Dining Opening Radar (New Permits + Pending Liquor)',
-				'Michelin Guide NYC & James Beard Awards (Public Honors)',
-				'NYC Historical Sidewalk Cafés',
-				'Dining Out NYC & Open Restaurants Archive',
-				'NYS Retail Food & OCM Cannabis Licenses',
-				'OATH Enforcement & 311 Service Requests'
-			]
-		},
-		{
-			label: 'Ownership, Co-ops, Finance & Health',
-			items: [
-				'NYC ACRIS Deeds, Mortgages, Leases & Co-op Transfers',
-				'ACRIS Personal Property UCC-1 Co-op Share Loans',
-				'HPD Registrations, Managing Agent Portfolios & Litigation',
-				'NYS Dept. of State Corporations & LLCs',
-				'DOF FY2027 Assessment Roll & Rolling Sales',
-				'DOF Co-op/Condo Comparable NOI',
-				'Rent Stabilization (NYCDB / JustFix)',
-				'Tax Abatements (421-a, J-51, ICAP, Co-op) & Lien Lists',
-				'DOB Certificates of Occupancy, Elevators & Boilers',
-				'LL84/33 Energy Grades, LL97 Carbon Fines & LL11 Façade',
-				'DOB Sidewalk Sheds (Age & Renewals), Complaints, HPD Violations & Bedbugs'
-			]
-		},
-		{
-			label: 'Street & Archival Imagery',
-			items: [
-				'Google Street View (parcel-targeted)',
-				'Mapillary Street-Level Imagery',
-				'NYC Municipal Archives 1980s Tax Photos (80s.nyc)',
-				'NYC Municipal Archives 1940s Tax Photos (1940s.nyc)'
-			]
-		}
-	]);
+	const datasetGroups = $derived(getAboutDatasetGroups(dofYear));
 </script>
 
 <svelte:head>
@@ -120,15 +52,15 @@
 				</p>
 
 				<div class="hero-stats">
-					<div class="hs-cell">
+					<div class="hs-cell" data-cite="cscl" data-cite-field="Street-aligned neighborhood clusters">
 						<strong>{numFmt(meta.clusterCount)}</strong>
 						<span>Street-aligned clusters</span>
 					</div>
-					<div class="hs-cell">
+					<div class="hs-cell" data-cite="cscl" data-cite-field="Walkable street-centerline block segments">
 						<strong>{numFmt(meta.segmentCount)}</strong>
 						<span>Walkable blocks</span>
 					</div>
-					<div class="hs-cell">
+					<div class="hs-cell" data-cite={cityState.adjusted ? 'live_vacancy_model' : 'dof_storefronts'}>
 						<strong>{numFmt(cityState.totalStorefronts)}</strong>
 						<span>
 							Tracked storefronts · {pct(cityState.currentRate, 1)} empty{cityState.adjusted
@@ -235,15 +167,26 @@
 			</section>
 
 			<!-- 4. Concise Categorized Dataset Index -->
-			<section class="sec">
+			<section class="sec" id="sources">
 				<span class="kicker">Public Data &amp; Imagery Sources</span>
+				<p class="ds-hint">Long-hover or double-click any number or badge on the site to inspect its underlying dataset.</p>
 				<div class="ds-groups">
 					{#each datasetGroups as g}
 						<div class="ds-row">
 							<span class="ds-cat">{g.label}</span>
 							<div class="ds-chips">
 								{#each g.items as item}
-									<span class="ds-chip">{item}</span>
+									{#if item.url}
+										<a
+											id="source-{item.id}"
+											class="ds-chip ds-chip-link"
+											href={item.url}
+											target="_blank"
+											rel="noopener noreferrer"
+										>{item.label}</a>
+									{:else}
+										<span id="source-{item.id}" class="ds-chip">{item.label}</span>
+									{/if}
 								{/each}
 							</div>
 						</div>
@@ -453,6 +396,29 @@
 		background: var(--page);
 		border: 1px solid var(--rule);
 		color: var(--ink-soft);
+	}
+
+	.ds-chip-link {
+		text-decoration: none;
+		transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+	}
+
+	.ds-chip-link:hover {
+		border-color: var(--line);
+		background: var(--quiet);
+		color: var(--ink);
+	}
+
+	.ds-chip:target {
+		border-color: var(--accent);
+		background: var(--accent-soft);
+		color: var(--ink);
+	}
+
+	.ds-hint {
+		margin: 0 0 6px;
+		font-size: 12px;
+		color: var(--muted);
 	}
 
 	.foot-row {

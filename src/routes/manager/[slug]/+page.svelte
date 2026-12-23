@@ -274,7 +274,7 @@
 				</div>
 
 				<div class="kpis">
-					<div class="kpi">
+					<div class="kpi" data-cite="hpd_registrations" data-cite-field="Active & historical managing agent registrations">
 						<strong>{numFmt(s.totalBuildings)}</strong>
 						<span>
 							HPD-registered buildings
@@ -283,7 +283,7 @@
 							{/if}
 						</span>
 					</div>
-					<div class="kpi">
+					<div class="kpi" data-cite="mappluto,hpd_registrations" data-cite-field="unitsres across managed portfolio">
 						<strong>{numFmt(s.totalResidentialUnits)}</strong>
 						<span>
 							Apartments managed
@@ -299,7 +299,7 @@
 							{/if}
 						</span>
 					</div>
-					<div class="kpi">
+					<div class="kpi" data-cite="hpd_violations" data-cite-field="Open HPD Class C (immediately hazardous) & total violations">
 						<strong class:hot={s.openHpdClassC > 0}>
 							{numFmt(s.openHpdClassC)} hazardous
 						</strong>
@@ -307,7 +307,7 @@
 							Open HPD Class C ({numFmt(s.openHpdTotal)} open total · {avgHpdPerBldg}/bldg)
 						</span>
 					</div>
-					<div class="kpi">
+					<div class="kpi" data-cite="hpd_litigation" data-cite-field="Open & historical Housing Court cases">
 						<strong class:hot={s.hpdLitigationOpen > 0}>
 							{numFmt(s.hpdLitigationOpen)} open
 						</strong>
@@ -316,7 +316,7 @@
 						</span>
 					</div>
 					{#if s.storefrontsTotal > 0}
-						<div class="kpi">
+						<div class="kpi" data-cite="dof_storefronts" data-cite-field="Ground-floor storefront occupancy across portfolio">
 							<strong class:hot={storefrontVacRate >= 0.16}>
 								{numFmt(s.storefrontsVacant)} / {numFmt(s.storefrontsTotal)}
 							</strong>

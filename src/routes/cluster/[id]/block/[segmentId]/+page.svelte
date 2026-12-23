@@ -825,16 +825,18 @@
 				</h1>
 				<span
 					class="rate-pill {rateTone(blockCurrentStats.rate)}"
-					title={blockCurrentStats.adjusted
-						? `Current view incorporating ${blockReopenedCount} reopened & ${blockClosedCount} closed since DOF ${dofYear} (DOF ${dofYear} baseline: ${blockCurrentStats.dofVacant}/${blockCurrentStats.total} vacant)`
-						: `NYC DOF ${dofYear} storefront vacancy`}
+					data-cite={blockCurrentStats.adjusted ? 'live_vacancy_model' : 'dof_storefronts'}
+					data-cite-asof={blockCurrentStats.adjusted ? `DOF ${dofYear} + ${liveLabels.shortRange} live` : `DOF ${dofYear}`}
+					data-cite-detail={blockCurrentStats.adjusted
+						? `Incorporates ${blockReopenedCount} reopened & ${blockClosedCount} closed since DOF ${dofYear} (baseline: ${blockCurrentStats.dofVacant}/${blockCurrentStats.total} vacant)`
+						: `Deduplicated NYC DOF ${dofYear} storefront filings on this block`}
 				>
 					{pct(blockCurrentStats.rate, 1)} · {blockCurrentStats.vacant}/{blockCurrentStats.total} vacant
 				</span>
 
 				<div class="hero-signals">
 					{#if blockCurrentStats.adjusted}
-						<span class="sig-baseline">
+						<span class="sig-baseline" data-cite="dof_storefronts" data-cite-asof="DOF {dofYear}">
 							'{String(dofYear).slice(-2)} DOF: {blockCurrentStats.dofVacant}/{blockCurrentStats.total}
 						</span>
 					{:else if seg.vacantDelta !== null && seg.vacantDelta !== undefined && seg.vacantDelta !== 0}
@@ -842,7 +844,8 @@
 							class="sub-chip delta"
 							class:worse={seg.vacantDelta > 0}
 							class:better={seg.vacantDelta < 0}
-							title="2024 baseline: {seg.prevVacant ?? 0}/{seg.prevTotal ?? 0} vacant"
+							data-cite="dof_storefronts"
+							data-cite-detail="2024 baseline: {seg.prevVacant ?? 0}/{seg.prevTotal ?? 0} vacant"
 						>
 							{seg.vacantDelta > 0
 								? `↑ ${signedNum(seg.vacantDelta)} vs '24`
@@ -852,7 +855,8 @@
 					{#if blockReopenedCount > 0}
 						<span
 							class="sub-chip reopened"
-							title="{blockReopenedCount} storefront{blockReopenedCount === 1 ? '' : 's'} filed vacant in DOF {dofYear} {blockReopenedCount === 1 ? 'has' : 'have'} since been verified open"
+							data-cite="live_vacancy_model"
+							data-cite-detail="{blockReopenedCount} storefront{blockReopenedCount === 1 ? '' : 's'} filed vacant in DOF {dofYear} verified open since"
 						>
 							{blockReopenedCount} reopened {liveLabels.shortRange}
 						</span>
@@ -860,24 +864,26 @@
 					{#if blockClosedCount > 0}
 						<span
 							class="sub-chip closed"
-							title="{blockClosedCount} storefront{blockClosedCount === 1 ? '' : 's'} filed occupied in DOF {dofYear} {blockClosedCount === 1 ? 'has' : 'have'} a post-{dofYear} commercial eviction or closure"
+							data-cite={blockEvictedCount === blockClosedCount ? 'marshal_evictions' : 'live_vacancy_model'}
+							data-cite-detail="{blockClosedCount} storefront{blockClosedCount === 1 ? '' : 's'} filed occupied in DOF {dofYear} with post-{dofYear} eviction or closure"
 						>
 							{blockClosedCount} {blockEvictedCount === blockClosedCount ? 'evicted' : 'closed'} {liveLabels.shortRange}
 						</span>
 					{/if}
 					{#if blockRedevCount > 0}
-						<span class="sub-chip redev">{blockRedevCount} demo/redev</span>
+						<span class="sub-chip redev" data-cite="dob_permits">{blockRedevCount} demo/redev</span>
 					{/if}
 					{#if blockFilingCount > 0}
 						<span
 							class="sub-chip filing"
-							title="{blockFilingCount} vacant storefront{blockFilingCount === 1 ? '' : 's'} on this block {blockFilingCount === 1 ? 'has' : 'have'} verified post-{dofYear} commercial filings"
+							data-cite="dob_permits,sla"
+							data-cite-detail="{blockFilingCount} vacant storefront{blockFilingCount === 1 ? '' : 's'} with verified post-{dofYear} commercial filings"
 						>
 							{blockFilingCount} {blockFilingCount === 1 ? 'filing' : 'filings'}
 						</span>
 					{/if}
 					{#if vzCorridorName || vzPriorityCorner}
-						<a href="/trends#safety-corridors" class="sub-chip safety" title={vzTooltip}>
+						<a href="/trends#safety-corridors" class="sub-chip safety" data-cite="vision_zero" data-cite-detail={vzTooltip}>
 							<span class="sp-bar" aria-hidden="true"></span>
 							{#if vzCorridorName && vzPriorityCorner}
 								DOT 2029 Safety + Corner

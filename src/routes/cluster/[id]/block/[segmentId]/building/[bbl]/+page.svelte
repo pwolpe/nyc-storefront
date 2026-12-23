@@ -31,6 +31,12 @@
 		type TimelineEventKind
 	} from '$lib/buildingTimeline';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
+	import { cite } from '$lib/cite';
+	import {
+		sourceForTenantRecord,
+		sourcesForLiveSignal,
+		type SourceId
+	} from '$lib/dataSources';
 	import { managingAgentHref } from '$lib/managingAgent';
 	import { architectHref } from '$lib/architect';
 	import { formatStreetViewAddress } from '$lib/streetView';
@@ -968,6 +974,21 @@
 			cancelled = true;
 		};
 	});
+
+	function sourceForNotableSignal(key: string): SourceId {
+		if (key.includes('shed')) return 'dob_sheds';
+		if (key.includes('lien') || key.includes('abat')) return 'tax_abatements';
+		if (key.includes('ll97') || key.includes('energy') || key.includes('facade') || key.includes('ll11')) return 'll84_energy';
+		if (key.includes('litig')) return 'hpd_litigation';
+		if (key.includes('hpd')) return 'hpd_violations';
+		if (key.includes('bedbug')) return 'hpd_bedbugs';
+		if (key.includes('dob') || key.includes('swo') || key.includes('stop')) return 'dob_complaints';
+		if (key.includes('cannabis') || key.includes('sheriff')) return 'cannabis_enforcement';
+		if (key.includes('evict') || key.includes('marshal')) return 'marshal_evictions';
+		if (key.includes('safety') || key.includes('crash') || key.includes('vision')) return 'nypd_collisions';
+		if (key.includes('rent') || key.includes('stab')) return 'rent_stab';
+		return 'dob_systems';
+	}
 
 	function moneyFmt(v: number | null): string {
 		if (!v) return '—';
@@ -3692,107 +3713,141 @@
 						{:else if focusedFrontage?.hasMarshalEviction && isEvictionReopened}
 							<span
 								class="status-pill tone-reopened"
-								title="Live records confirm this doorway has re-leased since the prior City Marshal lockout"
+								use:cite={{
+									sources: ['google_places', 'marshal_evictions'],
+									detail: 'Live records confirm this doorway has re-leased since the prior City Marshal lockout'
+								}}
 							>
 								{reopenedSpaceBizName ? `Re-leased · ${reopenedSpaceBizName}` : 'Re-leased · Now open'}
 							</span>
 							<span
 								class="status-pill tone-baseline"
-								title={focusedFrontage.marshalDetail || `Prior City Marshal commercial lockout at ${focusedFrontage.fullDisplay}`}
+								use:cite={{
+									source: 'marshal_evictions',
+									detail: focusedFrontage.marshalDetail || `Prior City Marshal commercial lockout at ${focusedFrontage.fullDisplay}`,
+									asOf: focusedFrontage.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
+								}}
 							>
 								Prior eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
 							</span>
 							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
+								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier.address}` }}>Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if focusedFrontage?.hasMarshalEviction}
 							<span
 								class="status-pill tone-vacant"
-								title={focusedFrontage.marshalDetail || `City Marshal commercial lockout recorded at ${focusedFrontage.fullDisplay}`}
+								use:cite={{
+									source: 'marshal_evictions',
+									detail: focusedFrontage.marshalDetail || `City Marshal commercial lockout recorded at ${focusedFrontage.fullDisplay}`,
+									asOf: focusedFrontage.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
+								}}
 							>
 								Commercial eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
 							</span>
 							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
+								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier.address}` }}>Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if focusedFrontage}
 							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context">Corner lot · {dossier.address}</span>
+								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier.address}` }}>Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'reopened'}
 							<span
 								class="status-pill tone-reopened"
-								title="Verified open since NYC DOF {liveReconciliation.dofYear} filing{liveReconciliation.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}"
+								use:cite={{
+									sources: liveReconciliation.source === 'user_photo'
+										? ['community_checkin', 'dof_storefronts']
+										: liveReconciliation.source === 'google_places'
+											? ['google_places', 'dof_storefronts']
+											: ['live_vacancy_model', 'dof_storefronts'],
+									detail: `Verified open since NYC DOF ${liveReconciliation.dofYear} filing${liveReconciliation.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}`
+								}}
 							>
 								Reopened · {liveReconciliation.businessName}
 							</span>
 							{#if currentStatus}
-								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation.dofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'demolished'}
 							<span
 								class="status-pill tone-redev"
-								title="Demolished for new construction since DOF {liveReconciliation.dofYear}"
+								use:cite={{
+									sources: ['dob_permits', 'dof_storefronts'],
+									detail: `Demolished for new construction since DOF ${liveReconciliation.dofYear}`
+								}}
 							>
 								Demolished · New construction
 							</span>
 							{#if currentStatus}
-								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation.dofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'redevelopment'}
 							<span
 								class="status-pill tone-redev"
-								title="Slated for redevelopment since DOF {liveReconciliation.dofYear}"
+								use:cite={{
+									sources: ['dob_permits', 'dof_storefronts'],
+									detail: `Slated for redevelopment since DOF ${liveReconciliation.dofYear}`
+								}}
 							>
 								Redevelopment site
 							</span>
 							{#if currentStatus}
-								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation.dofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'closed' || liveReconciliation?.status === 'vacant'}
 							{#if closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial}
 								<span
 									class="status-pill tone-mixed"
-									title="Commercial lockout at {partialEvictionInfo.evictedSpace || 'one storefront space'} ({closingSignal.date || `post-DOF ${liveReconciliation.dofYear}`}); other ground-floor business(es) on this lot remain active"
+									use:cite={{
+										sources: ['marshal_evictions', 'dof_storefronts'],
+										detail: `Commercial lockout at ${partialEvictionInfo.evictedSpace || 'one storefront space'} (${closingSignal.date || `post-DOF ${liveReconciliation.dofYear}`}); other ground-floor business(es) on this lot remain active`
+									}}
 								>
 									Mixed · Unit evicted
 								</span>
 							{:else if closingSignal?.kind === 'evicted'}
 								<span
 									class="status-pill tone-vacant"
-									title="{closingSignal.detail || `Commercial eviction recorded since DOF ${liveReconciliation.dofYear}`}"
+									use:cite={{
+										source: 'marshal_evictions',
+										detail: closingSignal.detail || `Commercial eviction recorded since DOF ${liveReconciliation.dofYear}`,
+										asOf: closingSignal.date || undefined
+									}}
 								>
 									Commercial eviction
 								</span>
 							{:else if liveReconciliation.status === 'vacant'}
-								<span class="status-pill tone-vacant" title="Confirmed vacant since DOF {liveReconciliation.dofYear}">
+								<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed vacant since DOF ${liveReconciliation.dofYear}` }}>
 									Vacant
 								</span>
 							{:else}
 								{@const cleanClosedName = (liveReconciliation.businessName || '')
 									.replace(/\s*·\s*(Commercial eviction|Closed|License inactive)\s*$/i, '')
 									.trim()}
-								<span class="status-pill tone-vacant" title="Confirmed closed since DOF {liveReconciliation.dofYear}">
+								<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed closed since DOF ${liveReconciliation.dofYear}` }}>
 									{cleanClosedName && !/^commercial eviction/i.test(cleanClosedName)
 										? `Closed · Formerly ${cleanClosedName}`
 										: 'Closed'}
 								</span>
 							{/if}
 							{#if currentStatus}
-								<span class="status-pill tone-baseline">DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation.dofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if (vacancyDiagnosis?.bbl === dossier.bbl && vacancyDiagnosis.archetype === 'opening_soon') || (aiFieldNote?.bbl === dossier.bbl && aiFieldNote.verdictTag && /buildout|opening|coming\s+soon/i.test(aiFieldNote.verdictTag))}
 							<span
 								class="status-pill tone-reopened"
-								title="Active commercial buildout or incoming lease detected since NYC DOF {latestDofYear}"
+								use:cite={{
+									sources: ['dob_permits', 'sla', 'dof_storefronts'],
+									detail: `Active commercial buildout or incoming lease detected since NYC DOF ${latestDofYear}`
+								}}
 							>
 								Opening soon · Active buildout
 							</span>
 							{#if currentStatus}
-								<span class="status-pill tone-baseline">DOF {latestDofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>DOF {latestDofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if currentStatus}
-							<span class="status-pill tone-{currentStatus.tone}">{currentStatus.label}</span>
+							<span class="status-pill tone-{currentStatus.tone}" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>{currentStatus.label}</span>
 						{/if}
 						{#if aiFieldNote?.bbl === dossier.bbl && aiFieldNote.listing && !liveReconciliation}
 							{#if aiFieldNote.listing.status === 'for_lease'}
@@ -3831,14 +3886,14 @@
 										target="_blank"
 										rel="noopener noreferrer"
 										class="honor-badge tone-{hp.tone}"
-										title={hp.title}
+										use:cite={{ source: 'dining_honors', detail: hp.title, href: hp.href, hrefLabel: 'Open guide ↗' }}
 									>
 										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
 										<span>{hp.label}</span>
 										<span class="hb-arr" aria-hidden="true">↗</span>
 									</a>
 								{:else}
-									<span class="honor-badge tone-{hp.tone}" title={hp.title}>
+									<span class="honor-badge tone-{hp.tone}" use:cite={{ source: 'dining_honors', detail: hp.title }}>
 										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
 										<span>{hp.label}</span>
 									</span>
@@ -3847,7 +3902,7 @@
 							{#if dossier.diningOutCafe}
 								<span
 									class="status-pill tone-open"
-									title="Active NYC DOT Dining Out NYC outdoor dining license ({dossier.diningOutCafe})"
+									use:cite={{ source: 'open_restaurants', detail: `Active NYC DOT Dining Out NYC outdoor dining license (${dossier.diningOutCafe})` }}
 								>
 									Dining Out NYC · {dossier.diningOutCafe}
 								</span>
@@ -3867,7 +3922,11 @@
 							<a
 								href="/trends#oldest-sheds"
 								class="status-pill tone-shed"
-								title="Active NYC DOB Sidewalk Shed permit first issued {formatMonthYear(shed.issuedDate)}, expires {formatMonthYear(shed.expiredDate)}{shed.renewals && shed.renewals > 1 ? ` · ${shed.renewals} permit cycles` : ''} — click to see NYC's oldest active sheds"
+								use:cite={{
+									source: 'dob_sheds',
+									field: 'Sidewalk shed permit history',
+									detail: `First issued ${formatMonthYear(shed.issuedDate)}, expires ${formatMonthYear(shed.expiredDate)}${shed.renewals && shed.renewals > 1 ? ` · ${shed.renewals} permit cycles` : ''}`
+								}}
 							>
 								Sidewalk shed · {formatShedAge(shed.daysUp)}{shed.renewals && shed.renewals > 2 ? ` (${shed.renewals}× renewed)` : ''}
 							</a>
@@ -3876,7 +3935,10 @@
 							<a
 								href="/cluster/{cluster.id}/block/{seg.id}?lens=safety"
 								class="status-pill tone-safety-ctx"
-								title="24-month NYPD pedestrian & cyclist collisions on {seg.streetName} ({seg.between})"
+								use:cite={{
+									source: 'nypd_collisions',
+									detail: `24-month NYPD pedestrian & cyclist collisions on ${seg.streetName} (${seg.between})`
+								}}
 							>
 								Block safety (24 mo): {blockSafetyContext.pedInjured} ped, {blockSafetyContext.cycInjured} cyc{blockSafetyContext.killed > 0 ? `, ${blockSafetyContext.killed} fatal` : ''}
 							</a>
@@ -3908,12 +3970,23 @@
 							<span class="rf-item rf-addr">
 								{focusedFrontage?.display || dossier.address}
 								{#if activeUnitCount >= 2}
-									<span class="rf-unit-note">· 1 of {activeUnitCount} storefronts</span>
+									<span class="rf-unit-note" use:cite={{ source: 'dof_storefronts', detail: `${activeUnitCount} ground-floor commercial units tracked on this tax lot` }}>· 1 of {activeUnitCount} storefronts</span>
 								{/if}
 							</span>
 							{#if focusedRestaurantPlace?.rating}
 								<span class="rf-sep" aria-hidden="true">·</span>
-								<span class="rf-item rf-rating">
+								<span
+									class="rf-item rf-rating"
+									use:cite={{
+										source: 'google_places',
+										field: 'places.rating & userRatingCount',
+										detail: featuredName
+											? `${featuredName} · ${focusedRestaurantPlace.rating.toFixed(1)} stars across ${numFmt(focusedRestaurantPlace.reviewCount)} Google Maps reviews`
+											: undefined,
+										href: focusedRestaurantPlace.mapsUrl,
+										hrefLabel: 'Open on Google Maps ↗'
+									}}
+								>
 									<strong>{focusedRestaurantPlace.rating.toFixed(1)}★</strong>
 									{#if focusedRestaurantPlace.reviewCount}
 										<span>({numFmt(focusedRestaurantPlace.reviewCount)})</span>
@@ -3922,10 +3995,26 @@
 							{/if}
 							{#if focusedRestaurantPlace?.openNow === true}
 								<span class="rf-sep" aria-hidden="true">·</span>
-								<span class="rf-item rf-open">Open now</span>
+								<span
+									class="rf-item rf-open"
+									use:cite={{
+										source: 'google_places',
+										field: 'currentOpeningHours.openNow',
+										href: focusedRestaurantPlace.mapsUrl,
+										hrefLabel: 'Open on Google Maps ↗'
+									}}
+								>Open now</span>
 							{:else if focusedRestaurantPlace?.openNow === false}
 								<span class="rf-sep" aria-hidden="true">·</span>
-								<span class="rf-item rf-closed">Closed now</span>
+								<span
+									class="rf-item rf-closed"
+									use:cite={{
+										source: 'google_places',
+										field: 'currentOpeningHours.openNow',
+										href: focusedRestaurantPlace.mapsUrl,
+										hrefLabel: 'Open on Google Maps ↗'
+									}}
+								>Closed now</span>
 							{/if}
 							{#if focusedRestaurantLink?.isOfficialSite}
 								<span class="rf-sep" aria-hidden="true">·</span>
@@ -3955,7 +4044,7 @@
 								<span class="rf-sep" aria-hidden="true">·</span>
 								<span
 									class="rf-item rf-outdoor"
-									title="Active NYC DOT Dining Out NYC outdoor dining license ({dossier.diningOutCafe})"
+									use:cite={{ source: 'open_restaurants', detail: `Active NYC DOT Dining Out NYC outdoor dining license (${dossier.diningOutCafe})` }}
 								>
 									Outdoor dining ({dossier.diningOutCafe})
 								</span>
@@ -4023,12 +4112,12 @@
 								<a
 									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
 									class="owner-link"
-									title="Open linked NYC owner portfolio summary for {dossier.ownerName}"
+									use:cite={{ source: 'mappluto', field: 'ownername', detail: `Recorded lot owner for BBL ${dossier.bbl}` }}
 								>
 									<strong>{dossier.ownerName}</strong> ↗
 								</a>
 							{:else}
-								<strong>{dossier.ownerName}</strong>
+								<strong use:cite={{ source: 'mappluto', field: 'ownername' }}>{dossier.ownerName}</strong>
 							{/if}
 						</span>
 						{#if residentialProfile?.managingAgent?.name}
@@ -4039,7 +4128,11 @@
 								<a
 									href={managingAgentHref(ma.name, { office: ma.office, bbl: dossier.bbl })}
 									class="owner-link"
-									title="View all NYC buildings managed by {ma.name}{ma.office?.display ? ` (${ma.office.display})` : ''}"
+									use:cite={{
+										source: 'hpd_registrations',
+										field: 'Registered managing agent',
+										detail: `${ma.name}${ma.office?.display ? ` · ${ma.office.display}` : ''}`
+									}}
 								>
 									<strong>{ma.name}</strong> ↗
 								</a>
@@ -4052,7 +4145,10 @@
 								class:open={xrayOpen}
 								class:has-vac={xray.vacantStorefronts >= 2}
 								onclick={() => (xrayOpen = !xrayOpen)}
-								title="Inspect other NYC properties linked to {xray.entityName} in public records"
+								use:cite={{
+									sources: ['hpd_registrations', 'nys_dos', 'dof_storefronts'],
+									detail: `Portfolio linked to ${xray.entityName} via ${xray.matchedVia}`
+								}}
 							>
 								<span>
 									Portfolio: {xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'bldg' : 'bldgs'}
@@ -4068,20 +4164,20 @@
 						<div class="notable-strip" aria-label="Notable building signals">
 							{#each notableSignals as sig (sig.key)}
 								{#if sig.action === 'safety'}
-									<a href="/trends#safety-corridors" class="ns-pill tone-{sig.tone}" title={sig.detail}>
+									<a href="/trends#safety-corridors" class="ns-pill tone-{sig.tone}" use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}>
 										{sig.label}
 									</a>
 								{:else if sig.action}
 									<button
 										type="button"
 										class="ns-pill tone-{sig.tone} clickable"
-										title={sig.detail}
+										use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}
 										onclick={() => handleSignalClick(sig)}
 									>
 										{sig.label}
 									</button>
 								{:else}
-									<span class="ns-pill tone-{sig.tone}" title={sig.detail}>
+									<span class="ns-pill tone-{sig.tone}" use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}>
 										{sig.label}
 									</span>
 								{/if}
@@ -4181,7 +4277,14 @@
 					>
 						{#if openingSignal}
 							<details class="filing-line">
-								<summary class="fl-summary">
+								<summary
+									class="fl-summary"
+									use:cite={{
+										sources: sourcesForLiveSignal(openingSignal.sources),
+										detail: openingSignal.detail || openingSignal.label,
+										asOf: openingSignal.date || undefined
+									}}
+								>
 									<span class="fl-dot" aria-hidden="true"></span>
 									<span class="fl-src">
 										{openingSignal.sources.join('+')}{openingSignal.date ? ` ${openingSignal.date.slice(0, 7)}` : ''}
@@ -4208,7 +4311,14 @@
 
 						{#if closingSignal}
 							<details class="filing-line is-closing" class:is-historical={isEvictionReopened}>
-								<summary class="fl-summary">
+								<summary
+									class="fl-summary"
+									use:cite={{
+										sources: sourcesForLiveSignal(closingSignal.sources),
+										detail: closingSignal.detail || closingSignal.label,
+										asOf: closingSignal.date || undefined
+									}}
+								>
 									<span
 										class="fl-dot"
 										class:closing={!isEvictionReopened}
@@ -4250,15 +4360,23 @@
 							{@const diagForBbl = vacancyDiagnosis && vacancyDiagnosis.bbl === dossier.bbl ? vacancyDiagnosis : null}
 							{@const archTone = diagForBbl ? VACANCY_ARCHETYPE_META[diagForBbl.archetype]?.tone ?? 'slate' : 'slate'}
 							<div class="fn-head">
-								<span class="fn-kicker">
+								<span
+									class="fn-kicker"
+									use:cite={{
+										source: 'ai_field_note',
+										detail: aiFieldNote.webGrounded
+											? `Synthesized from NYC public records, Google Places & ${aiFieldNote.citations.length} web sources`
+											: 'Synthesized from this building’s NYC public records'
+									}}
+								>
 									✦ {isResidentialOnly ? 'Building Note' : 'Field Note'}{aiFieldNote.webGrounded ? ' · NYC Records + Live Web' : ''}
 								</span>
 								{#if aiFieldVerifying}
 									<span class="fn-verdict verifying">Verifying live status…</span>
 								{:else if diagForBbl}
-									<span class="diag-pill tone-{archTone}">{diagForBbl.archetypeLabel}</span>
+									<span class="diag-pill tone-{archTone}" use:cite={{ source: 'ai_diagnosis', detail: diagForBbl.headline }}>{diagForBbl.archetypeLabel}</span>
 								{:else if aiFieldNote.verdictTag}
-									<span class="fn-verdict">{aiFieldNote.verdictTag}</span>
+									<span class="fn-verdict" use:cite={{ source: 'ai_field_note' }}>{aiFieldNote.verdictTag}</span>
 								{/if}
 							</div>
 							<p class="fn-summary">
@@ -4758,14 +4876,14 @@
 
 					<!-- Compact 6-Metric Property Grid (Plain English + official code on hover/subtitle) -->
 					<div class="mini-specs">
-						<div class="ms-cell">
+						<div class="ms-cell" use:cite={{ source: residentialProfile?.lpcArchitecture?.dateBuilt ? 'lpc_landmarks' : 'mappluto', field: 'yearbuilt & numfloors' }}>
 							<span class="ms-k">Built / Height</span>
 							<b>{residentialProfile?.lpcArchitecture?.dateBuilt || dossier.yearBuilt || '—'} · {dossier.floors ? `${dossier.floors} ${dossier.floors === 1 ? 'floor' : 'floors'}` : '—'}</b>
 							{#if residentialProfile?.lpcArchitecture}
 								{@const la = residentialProfile.lpcArchitecture}
 								{@const styleMat = [la.style, la.material].filter(Boolean).join(' · ')}
 								{#if styleMat || la.architect}
-									<span class="ms-sub" title="Official NYC Landmarks Preservation Commission building database">
+									<span class="ms-sub" use:cite={{ source: 'lpc_landmarks', field: 'style, material & architect' }}>
 										{#if styleMat}{styleMat}{/if}{#if styleMat && la.architect}{' · '}{/if}{#if la.architect}<a
 												href={architectHref(la.architect, dossier.bbl)}
 												class="owner-link"
@@ -4775,7 +4893,7 @@
 								{/if}
 							{/if}
 						</div>
-						<div class="ms-cell">
+						<div class="ms-cell" use:cite={{ source: 'mappluto', field: isResidentialOnly ? 'bldgarea' : 'retailarea' }}>
 							<span class="ms-k">{isResidentialOnly ? 'Building Area' : 'Retail Space'}</span>
 							<b>
 								{#if isResidentialOnly}
@@ -4787,35 +4905,39 @@
 							{#if !isResidentialOnly && latestCommercialLease}
 								<span
 									class="ms-sub"
-									title="Commercial lease expiration reported in NYC Dept. of Finance storefront filings"
+									use:cite={{ source: 'dof_storefronts', field: 'lease_expiration_date', detail: 'Commercial lease expiration reported in NYC DOF storefront filings' }}
 								>
 									{latestCommercialLease.label}
 								</span>
 							{/if}
 						</div>
-						<div class="ms-cell">
+						<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'lotfront & lotdepth' }}>
 							<span class="ms-k">Lot Width</span>
 							<b>{dossier.lotFrontFt ? `${dossier.lotFrontFt} × ${dossier.lotDepthFt || '?'} ft` : '—'}</b>
 						</div>
 						<div
 							class="ms-cell"
-							title="NYC Dept. of Finance tax assessment (typically ~45% of market value) plus latest recorded NYC ACRIS sale or mortgage"
+							use:cite={{
+								sources: activeLastSale || activeLatestMortgage ? ['dof_assessment', 'acris'] : ['dof_assessment'],
+								field: 'assesstot + ACRIS latest recording',
+								detail: 'NYC DOF tax assessment (~45% of market value) plus latest recorded ACRIS sale or mortgage'
+							}}
 						>
 							<span class="ms-k">Tax Assessed</span>
 							<b>{moneyFmt(dossier.assessedTotal)}</b>
 							{#if activeLastSale}
-								<span class="ms-sub">
+								<span class="ms-sub" use:cite={{ source: 'acris', field: 'Recorded deed amount', asOf: activeLastSale.date }}>
 									Last sale {moneyFmt(activeLastSale.amount)} ({activeLastSale.date.slice(0, 4)})
 								</span>
 							{:else if activeLatestMortgage}
-								<span class="ms-sub">
+								<span class="ms-sub" use:cite={{ source: 'acris', field: 'Recorded mortgage amount', asOf: activeLatestMortgage.date }}>
 									Mortgage {moneyFmt(activeLatestMortgage.amount)} ({activeLatestMortgage.date.slice(0, 4)})
 								</span>
 							{:else if residentialProfile?.isTaxExempt || isCivicBuilding}
 								<span class="ms-sub">Tax-exempt public / institutional</span>
 							{/if}
 						</div>
-						<div class="ms-cell">
+						<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'unitsres & unitstotal' }}>
 							<span class="ms-k">Building Units</span>
 							{#if isCivicBuilding && dossier.unitsRes === 0}
 								<b>Institutional</b>
@@ -4823,17 +4945,21 @@
 								<b>{dossier.unitsRes} apt · {Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm</b>
 							{/if}
 						</div>
-						<div class="ms-cell" title="NYC Zoning: {dossier.zoning || '—'} · Building Class: {dossier.bldgClass || '—'}">
+						<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'zonedist1 & bldgclass', detail: `Zoning: ${dossier.zoning || '—'} · Building Class: ${dossier.bldgClass || '—'}` }}>
 							<span class="ms-k">Zoning &amp; Type</span>
 							<b class="ms-plain">{bldgClassPlain || zoningPlain}</b>
 							{#if dossier.historicDistrict || dossier.landmarkName}
-								<span class="ms-sub ms-flag">
+								<span class="ms-sub ms-flag" use:cite={{ source: 'lpc_landmarks', field: 'Historic district / landmark designation' }}>
 									{dossier.historicDistrict || dossier.landmarkName}
 								</span>
 							{:else if dossier.builtFar != null && dossier.maxAllowedFar != null && dossier.unusedFarRatio != null && dossier.unusedFarRatio >= 0.35 && dossier.maxAllowedFar - dossier.builtFar >= 1.5}
 								<span
 									class="ms-sub ms-air"
-									title="Floor Area Ratio: only {dossier.builtFar.toFixed(1)} of {dossier.maxAllowedFar.toFixed(1)} allowed FAR is built — significant unused air rights"
+									use:cite={{
+										source: 'mappluto',
+										field: 'builtfar & residfar / commfar',
+										formula: `Built ${dossier.builtFar.toFixed(1)} FAR vs. ${dossier.maxAllowedFar.toFixed(1)} max allowed FAR (${Math.round(dossier.unusedFarRatio * 100)}% unused air rights)`
+									}}
 								>
 									{Math.round(dossier.unusedFarRatio * 100)}% unused air rights ({dossier.builtFar.toFixed(1)}/{dossier.maxAllowedFar.toFixed(1)} FAR)
 								</span>
@@ -5013,11 +5139,15 @@
 							onclick={() => {
 								if (rec && rec.units.length > 0) openUnitDrawer(cell.year, null, 'all');
 							}}
-							title={cell.isLive
-								? cell.liveDetail || cell.sub
-								: rec
-									? `${cell.year}: ${rec.vacant}/${rec.total} vacant — click to inspect units`
-									: `${cell.year}: No DOF filing`}
+							use:cite={{
+								source: cell.isLive ? 'live_vacancy_model' : 'dof_storefronts',
+								asOf: cell.isLive ? 'Live reconciled status' : `${cell.year} DOF filing`,
+								detail: cell.isLive
+									? cell.liveDetail || cell.sub
+									: rec
+										? `${cell.year}: ${rec.vacant} of ${rec.total} storefront units filed vacant`
+										: `${cell.year}: No DOF filing recorded`
+							}}
 						>
 							<div class="op-top">
 								<span class="op-yr">{cell.year}{#if cell.isLive}<sup>*</sup>{/if}</span>
@@ -5491,9 +5621,9 @@
 							</div>
 
 							<!-- 2. ACRIS Deeds, Mortgages & Commercial Leases -->
-							<div class="tab-group">
+							<div class="tab-group" data-cite-scope="acris">
 								<div class="tg-head">
-									<span class="tg-kicker">NYC ACRIS DEEDS, MORTGAGES &amp; LEASES ({activeAcrisItems.length})</span>
+									<span class="tg-kicker" data-cite>NYC ACRIS DEEDS, MORTGAGES &amp; LEASES ({activeAcrisItems.length})</span>
 									<a href={acrisSearchUrl} target="_blank" rel="noopener noreferrer" class="tg-link">
 										Search ACRIS ↗
 									</a>
@@ -5506,12 +5636,12 @@
 										{#each rows as doc}
 											<li class="ev-row">
 												<div class="er-main">
-													<span class="er-date">{doc.date || '—'}</span>
-													<span class="er-agency" title="NYC ACRIS code: {doc.docType}">
+													<span class="er-date" data-cite>{doc.date || '—'}</span>
+													<span class="er-agency" use:cite={{ source: 'acris', field: `doc_type: ${doc.docType}`, asOf: doc.date || undefined }}>
 														{doc.label}
 													</span>
 													{#if doc.amount}
-														<span class="er-desc acris-amt">{moneyFmt(doc.amount)}</span>
+														<span class="er-desc acris-amt" use:cite={{ source: 'acris', field: 'document_amt', asOf: doc.date || undefined }}>{moneyFmt(doc.amount)}</span>
 													{/if}
 												</div>
 												<div class="er-meta">
@@ -5556,19 +5686,19 @@
 								<div class="health-glance">
 									{#if dossier.activeSidewalkShed}
 										{@const shed = dossier.activeSidewalkShed}
-										<div class="hg-chip warn">
+										<div class="hg-chip warn" use:cite={{ source: 'dob_sheds', field: 'Sidewalk shed permit history', asOf: `Issued ${shed.issuedDate.slice(0, 7)}` }}>
 											<strong>Sidewalk Shed</strong>
 											<span>Up {formatShedAge(shed.daysUp)} (since {shed.issuedDate.slice(0, 7)}{shed.renewals && shed.renewals > 1 ? ` · ${shed.renewals} cycles` : ''})</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.certificateOfOccupancy?.issuedDate}
-										<div class="hg-chip">
+										<div class="hg-chip" use:cite={{ source: 'dob_systems', field: 'Certificate of Occupancy' }}>
 											<strong>Cert. of Occupancy</strong>
 											<span>{residentialProfile.certificateOfOccupancy.status || 'Issued'} ({residentialProfile.certificateOfOccupancy.issuedDate.slice(0, 4)})</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.elevators}
-										<div class="hg-chip" class:warn={residentialProfile.elevators.outOfService > 0}>
+										<div class="hg-chip" class:warn={residentialProfile.elevators.outOfService > 0} use:cite={{ source: 'dob_systems', field: 'DOB Elevator Compliance' }}>
 											<strong>Elevators</strong>
 											<span>
 												{residentialProfile.elevators.total} total{residentialProfile.elevators.outOfService > 0 ? ` · ${residentialProfile.elevators.outOfService} out of service` : ' · all active'}
@@ -5576,7 +5706,7 @@
 										</div>
 									{/if}
 									{#if residentialProfile?.boilers}
-										<div class="hg-chip" class:warn={residentialProfile.boilers.defects > 0}>
+										<div class="hg-chip" class:warn={residentialProfile.boilers.defects > 0} use:cite={{ source: 'dob_systems', field: 'DOB Boiler Inspections' }}>
 											<strong>Boilers</strong>
 											<span>
 												{residentialProfile.boilers.defects > 0
@@ -5586,13 +5716,13 @@
 										</div>
 									{/if}
 									{#if residentialProfile?.hpdLitigation}
-										<div class="hg-chip" class:danger={residentialProfile.hpdLitigation.open > 0}>
+										<div class="hg-chip" class:danger={residentialProfile.hpdLitigation.open > 0} use:cite={{ source: 'hpd_litigation', field: 'Open & historical housing court cases' }}>
 											<strong>HPD Litigation</strong>
 											<span>{residentialProfile.hpdLitigation.open} open · {residentialProfile.hpdLitigation.total} total</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.dobComplaints && (residentialProfile.dobComplaints.active > 0 || residentialProfile.dobComplaints.stopWorkOrders > 0)}
-										<div class="hg-chip" class:danger={residentialProfile.dobComplaints.stopWorkOrders > 0} class:warn={residentialProfile.dobComplaints.stopWorkOrders === 0}>
+										<div class="hg-chip" class:danger={residentialProfile.dobComplaints.stopWorkOrders > 0} class:warn={residentialProfile.dobComplaints.stopWorkOrders === 0} use:cite={{ source: 'dob_complaints', field: 'DOB complaints & Stop Work Orders' }}>
 											<strong>DOB Complaints</strong>
 											<span>
 												{residentialProfile.dobComplaints.stopWorkOrders > 0
@@ -5602,26 +5732,26 @@
 										</div>
 									{/if}
 									{#if residentialProfile?.cannabisEnforcement}
-										<div class="hg-chip warn">
+										<div class="hg-chip warn" use:cite={{ source: 'cannabis_enforcement', field: 'Unlicensed cannabis enforcement actions' }}>
 											<strong>Sheriff Enforcement</strong>
 											<span>{residentialProfile.cannabisEnforcement.count} record{residentialProfile.cannabisEnforcement.count === 1 ? '' : 's'}{residentialProfile.cannabisEnforcement.latestDate ? ` (${residentialProfile.cannabisEnforcement.latestDate.slice(0, 7)})` : ''}</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.facadeSafety}
-										<div class="hg-chip" class:danger={residentialProfile.facadeSafety.status.toLowerCase().includes('unsafe')}>
+										<div class="hg-chip" class:danger={residentialProfile.facadeSafety.status.toLowerCase().includes('unsafe')} use:cite={{ source: 'll84_energy', field: 'Local Law 11 (FISP) façade status' }}>
 											<strong>LL11 Façade</strong>
 											<span>{residentialProfile.facadeSafety.status}</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.energyGrade}
-										<div class="hg-chip">
+										<div class="hg-chip" use:cite={{ source: 'll84_energy', field: 'Local Law 33 Energy Star score & grade' }}>
 											<strong>LL33 Energy</strong>
 											<span>Grade {residentialProfile.energyGrade.grade} ({residentialProfile.energyGrade.score})</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.ll97Exposure}
 										{@const ll = residentialProfile.ll97Exposure}
-										<div class="hg-chip" class:danger={ll.estFine2024 >= 10000} class:warn={ll.estFine2024 > 0 || ll.estFine2030 > 0}>
+										<div class="hg-chip" class:danger={ll.estFine2024 >= 10000} class:warn={ll.estFine2024 > 0 || ll.estFine2030 > 0} use:cite={{ source: 'll84_energy', field: 'LL84 GHG emissions vs. LL97 limits', formula: `Estimated at $268/ton above NYC LL97 caps (${ll.ghgTons} metric tons CO2e reported)` }}>
 											<strong>LL97 Carbon</strong>
 											<span>
 												{#if ll.estFine2024 > 0}
@@ -5635,19 +5765,19 @@
 										</div>
 									{/if}
 									{#if residentialProfile?.hpdViolations && residentialProfile.hpdViolations.openTotal > 0}
-										<div class="hg-chip" class:warn={residentialProfile.hpdViolations.openClassC > 0}>
+										<div class="hg-chip" class:warn={residentialProfile.hpdViolations.openClassC > 0} use:cite={{ source: 'hpd_violations', field: 'Open HPD Class A/B/C violations' }}>
 											<strong>HPD Violations</strong>
 											<span>{residentialProfile.hpdViolations.openTotal} open ({residentialProfile.hpdViolations.openClassC} Class C)</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.taxLien}
-										<div class="hg-chip danger">
+										<div class="hg-chip danger" use:cite={{ source: 'tax_abatements', field: 'NYC DOF Tax Lien Sale List', asOf: residentialProfile.taxLien.month }}>
 											<strong>Tax Lien</strong>
 											<span>On {residentialProfile.taxLien.month} NYC Lien List</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.marshalEvictions && residentialProfile.marshalEvictions.total > 0}
-										<div class="hg-chip warn">
+										<div class="hg-chip warn" use:cite={{ source: 'marshal_evictions', field: 'Executed City Marshal evictions' }}>
 											<strong>Marshal Evictions</strong>
 											<span>{residentialProfile.marshalEvictions.total} total ({residentialProfile.marshalEvictions.commercial} comm)</span>
 										</div>
@@ -5672,14 +5802,14 @@
 
 							{#if healthSubFilter === 'all' || healthSubFilter === 'permits'}
 								{#if residentialProfile?.lpcPermits && residentialProfile.lpcPermits.length > 0}
-									<div class="tab-group">
-										<span class="tg-kicker">NYC LANDMARKS (LPC) PERMITS ({residentialProfile.lpcPermits.length})</span>
+									<div class="tab-group" data-cite-scope="lpc_permits">
+										<span class="tg-kicker" data-cite>NYC LANDMARKS (LPC) PERMITS ({residentialProfile.lpcPermits.length})</span>
 										<ul class="ev-list">
 											{#each (showAllRows || healthSubFilter === 'permits' ? residentialProfile.lpcPermits : residentialProfile.lpcPermits.slice(0, 4)) as lp}
 												<li class="ev-row">
 													<div class="er-main">
-														<span class="er-date">{lp.date || '—'}</span>
-														<span class="er-agency">LPC · {lp.docket}</span>
+														<span class="er-date" data-cite>{lp.date || '—'}</span>
+														<span class="er-agency" data-cite>LPC · {lp.docket}</span>
 														<span class="er-desc">{lp.workTypes}</span>
 													</div>
 													<div class="er-meta">
@@ -5690,9 +5820,9 @@
 										</ul>
 									</div>
 								{/if}
-								<div class="tab-group">
+								<div class="tab-group" data-cite-scope="dob_permits">
 									<div class="tg-head">
-										<span class="tg-kicker">DOB RENOVATION &amp; WORK PERMITS ({dossier.permits.length})</span>
+										<span class="tg-kicker" data-cite>DOB RENOVATION &amp; WORK PERMITS ({dossier.permits.length})</span>
 										<a href={nycBisUrl} target="_blank" rel="noopener noreferrer" class="tg-link">NYC DOB ↗</a>
 									</div>
 									{#if dossier.permits.length === 0}
@@ -5703,15 +5833,15 @@
 											{#each rows as pm}
 												<li class="ev-row">
 													<div class="er-main">
-														<span class="er-date">{pm.date || '—'}</span>
-														<span class="er-agency" title="DOB code: {pm.jobType}">
+														<span class="er-date" data-cite>{pm.date || '—'}</span>
+														<span class="er-agency" use:cite={{ source: 'dob_permits', field: `job_type: ${pm.jobType}`, asOf: pm.date || undefined }}>
 															{explainPermitType(pm.jobType, pm.workType)}
 														</span>
 														{#if pm.description && pm.description.toUpperCase() !== pm.jobType.toUpperCase()}
 															<span class="er-desc">{pm.description}</span>
 														{/if}
 													</div>
-													<div class="er-meta"><span>{pm.status}</span></div>
+													<div class="er-meta"><span data-cite>{pm.status}</span></div>
 												</li>
 											{/each}
 										</ul>
@@ -5720,8 +5850,8 @@
 							{/if}
 
 							{#if healthSubFilter === 'all' || healthSubFilter === 'oath'}
-								<div class="tab-group">
-									<span class="tg-kicker">CITY TICKETS &amp; OATH FINES ({dossier.oathCases.length})</span>
+								<div class="tab-group" data-cite-scope="oath_cases">
+									<span class="tg-kicker" data-cite>CITY TICKETS &amp; OATH FINES ({dossier.oathCases.length})</span>
 									{#if dossier.oathCases.length === 0}
 										<p class="empty-msg">No OATH violation notices found for this BBL.</p>
 									{:else}
@@ -5730,14 +5860,14 @@
 											{#each rows as oc}
 												<li class="ev-row">
 													<div class="er-main">
-														<span class="er-date">{oc.date || '—'}</span>
-														<span class="er-agency">{oc.agency}</span>
+														<span class="er-date" data-cite>{oc.date || '—'}</span>
+														<span class="er-agency" data-cite>{oc.agency}</span>
 														<span class="er-desc">{oc.description}</span>
 													</div>
 													<div class="er-meta">
 														{#if oc.respondent}<span>{oc.respondent}</span>{/if}
 														{#if oc.status}<span>· {oc.status}</span>{/if}
-														{#if oc.amount}<span class="er-amt">${numFmt(oc.amount)}</span>{/if}
+														{#if oc.amount}<span class="er-amt" data-cite>${numFmt(oc.amount)}</span>{/if}
 													</div>
 												</li>
 											{/each}
@@ -5747,8 +5877,8 @@
 							{/if}
 
 							{#if healthSubFilter === 'all' || healthSubFilter === 'c311'}
-								<div class="tab-group">
-									<span class="tg-kicker">311 SERVICE REQUESTS ({dossier.complaints311.length})</span>
+								<div class="tab-group" data-cite-scope="c311">
+									<span class="tg-kicker" data-cite>311 SERVICE REQUESTS ({dossier.complaints311.length})</span>
 									{#if dossier.complaints311.length === 0}
 										<p class="empty-msg">No 311 service requests logged since 2023.</p>
 									{:else}
@@ -5757,11 +5887,11 @@
 											{#each rows as c}
 												<li class="ev-row">
 													<div class="er-main">
-														<span class="er-date">{c.date || '—'}</span>
-														<span class="er-agency">{c.type}</span>
+														<span class="er-date" data-cite>{c.date || '—'}</span>
+														<span class="er-agency" data-cite>{c.type}</span>
 														{#if c.descriptor}<span class="er-desc">{c.descriptor}</span>{/if}
 													</div>
-													<div class="er-meta"><span>{c.status}</span></div>
+													<div class="er-meta"><span data-cite>{c.status}</span></div>
 												</li>
 											{/each}
 										</ul>
@@ -5863,18 +5993,18 @@
 													<span class="er-cat">{t.category}</span>
 												</div>
 												<div class="er-meta">
-													<span class="er-badge" title="Source: {t.source}">{explainSourceTag(t.source)}</span>
+													<span class="er-badge" use:cite={{ source: sourceForTenantRecord(t.source), detail: `Matched from ${explainSourceTag(t.source)} (${t.source})` }}>{explainSourceTag(t.source)}</span>
 													{#if t.rating}
-														<span>{t.rating.toFixed(1)}★{t.reviewCount ? ` (${t.reviewCount})` : ''}</span>
+														<span use:cite={{ source: 'google_places', field: 'places.rating & userRatingCount', detail: `${t.name} on Google Maps`, href: bizLink?.mapsUrl || googleMapsPlaceUrl(t.name), hrefLabel: 'Open on Google Maps ↗' }}>{t.rating.toFixed(1)}★{t.reviewCount ? ` (${numFmt(t.reviewCount)})` : ''}</span>
 													{/if}
 													{#if t.firstDate || t.lastDate}
-														<span>{t.firstDate && t.lastDate && t.firstDate.slice(0, 4) !== t.lastDate.slice(0, 4) ? `${t.firstDate.slice(0, 4)}–${t.lastDate.slice(0, 4)}` : (t.lastDate || t.firstDate || '').slice(0, 4)}</span>
+														<span use:cite={{ source: sourceForTenantRecord(t.source), field: 'Recorded date span' }}>{t.firstDate && t.lastDate && t.firstDate.slice(0, 4) !== t.lastDate.slice(0, 4) ? `${t.firstDate.slice(0, 4)}–${t.lastDate.slice(0, 4)}` : (t.lastDate || t.firstDate || '').slice(0, 4)}</span>
 													{/if}
 													{#if t.inspections > 0}
-														<span>· {t.inspections} inspections</span>
+														<span use:cite={{ source: 'dohmh_inspections', field: 'Recorded inspection count' }}>· {t.inspections} inspections</span>
 													{/if}
 													{#if t.awaitingInspection}
-														<span class="er-status awaiting" title="Active NYC DOHMH food establishment permit awaiting its first graded sanitary inspection">awaiting grade</span>
+														<span class="er-status awaiting" use:cite={{ source: 'dohmh_inspections', detail: 'Active NYC DOHMH food establishment permit awaiting its first graded sanitary inspection' }}>awaiting grade</span>
 													{:else}
 														<span class="er-status {t.status}">{t.status}</span>
 													{/if}
@@ -5929,9 +6059,9 @@
 													<span class="er-cat">{t.category}</span>
 												</div>
 												<div class="er-meta">
-													<span class="er-badge" title="Recent record from {t.source}">{explainSourceTag(t.source)}</span>
+													<span class="er-badge" use:cite={{ source: sourceForTenantRecord(t.source), detail: `Recent record from ${explainSourceTag(t.source)}` }}>{explainSourceTag(t.source)}</span>
 													{#if y1 || y2}
-														<span>{y1 && y2 && y1 !== y2 ? `${y1}–${y2}` : y2 || y1}</span>
+														<span use:cite={{ source: sourceForTenantRecord(t.source) }}>{y1 && y2 && y1 !== y2 ? `${y1}–${y2}` : y2 || y1}</span>
 													{/if}
 													<span class="er-status recent">recent</span>
 												</div>
@@ -5987,9 +6117,9 @@
 													<span class="er-cat">{t.category}</span>
 												</div>
 												<div class="er-meta">
-													<span class="er-badge" title="Historical record from {t.source}">{explainSourceTag(t.source)}</span>
+													<span class="er-badge" use:cite={{ source: sourceForTenantRecord(t.source), detail: `Historical record from ${explainSourceTag(t.source)}` }}>{explainSourceTag(t.source)}</span>
 													{#if y1 || y2}
-														<span>{y1 && y2 && y1 !== y2 ? `${y1}–${y2}` : y2 || y1}</span>
+														<span use:cite={{ source: sourceForTenantRecord(t.source) }}>{y1 && y2 && y1 !== y2 ? `${y1}–${y2}` : y2 || y1}</span>
 													{/if}
 													<span class="er-status former">former</span>
 												</div>
@@ -6074,16 +6204,16 @@
 							{/if}
 
 							{#if dossier.dofHistory.length > 0}
-								<details class="raw-dof-details" bind:open={showRawDofTable}>
-									<summary class="raw-dof-summary">
+								<details class="raw-dof-details" bind:open={showRawDofTable} data-cite-scope="dof_storefronts">
+									<summary class="raw-dof-summary" data-cite>
 										Raw NYC DOF storefront tax roll ({dossier.dofHistory.length} years · 2019–{latestDofYear})
 									</summary>
 									<div class="dof-list">
 										{#each dossier.dofHistory as yr (yr.year)}
 											<div class="dof-row">
 												<div class="dr-yr">
-													<strong>{yr.year}</strong>
-													<span class:vac={yr.vacant > 0}>{yr.vacant}/{yr.total} empty</span>
+													<strong data-cite>{yr.year}</strong>
+													<span class:vac={yr.vacant > 0} data-cite>{yr.vacant}/{yr.total} empty</span>
 												</div>
 												<div class="dr-units">
 													{#each yr.units as u}

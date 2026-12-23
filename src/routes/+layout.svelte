@@ -4,6 +4,7 @@
 	import { afterNavigate } from '$app/navigation';
 	import { navigating } from '$app/state';
 	import { browser } from '$app/environment';
+	import ProvenanceOverlay from '$lib/components/ProvenanceOverlay.svelte';
 
 	let { children }: { children: Snippet } = $props();
 	const isNavigating = $derived(Boolean(navigating.to));
@@ -64,6 +65,7 @@
 {/if}
 
 {@render children()}
+<ProvenanceOverlay />
 
 <style>
 	.nav-progress-bar {

@@ -487,7 +487,12 @@
 		{#if latest}
 			<!-- 1. Unified 5-Metric Scorecard: Our Live Tracked Estimate beside the Official Comptroller Census -->
 			<section class="scorecard surface" aria-label="Citywide headline metrics">
-				<div class="sc-cell">
+				<div
+					class="sc-cell"
+					data-cite={cityState.adjusted ? 'live_vacancy_model' : 'dof_storefronts'}
+					data-cite-field="Tracked storefront vacancy rate"
+					data-cite-asof={cityState.adjusted ? `DOF ${cityState.dofYear} + ${liveLabels.shortRange} live` : `DOF ${cityState.dofYear}`}
+				>
 					<span class="sc-label">Tracked Estimate (Now)</span>
 					<strong class="sc-val">{pct(cityState.currentRate, 2)}</strong>
 					<span class="sc-sub {deltaTone(cityState.rateDelta, 0.0002)}">
@@ -495,7 +500,7 @@
 					</span>
 				</div>
 
-				<div class="sc-cell">
+				<div class="sc-cell" data-cite="comptroller_census" data-cite-asof={latest.quarter} data-cite-field="Citywide vacancy rate">
 					<span class="sc-label">Comptroller {latest.quarter}</span>
 					<strong class="sc-val">{pct(latest.vacancyRate, 2)}</strong>
 					<span class="sc-sub {deltaTone(latest.rateChange, 0.0002)}">
@@ -503,7 +508,7 @@
 					</span>
 				</div>
 
-				<div class="sc-cell">
+				<div class="sc-cell" data-cite="comptroller_census" data-cite-asof={latest.quarter} data-cite-field="Quarterly storefront openings">
 					<span class="sc-label">Quarterly Openings</span>
 					<strong class="sc-val">{numFmt(latest.openings)}</strong>
 					<span class="sc-sub">
@@ -514,7 +519,7 @@
 					</span>
 				</div>
 
-				<div class="sc-cell">
+				<div class="sc-cell" data-cite="comptroller_census" data-cite-asof={latest.quarter} data-cite-field="Quarterly storefront closings">
 					<span class="sc-label">Quarterly Closings</span>
 					<strong class="sc-val">{numFmt(latest.closings)}</strong>
 					<span class="sc-sub">
@@ -525,7 +530,7 @@
 					</span>
 				</div>
 
-				<div class="sc-cell">
+				<div class="sc-cell" data-cite="comptroller_census" data-cite-asof={latest.quarter} data-cite-field="Quarterly net storefront change">
 					<span class="sc-label">Quarterly Net Change</span>
 					<strong class="sc-val {latest.netChange !== null && latest.netChange < 0 ? 'worse' : 'better'}">
 						{signedNum(latest.netChange)}

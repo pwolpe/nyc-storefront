@@ -173,19 +173,19 @@
 				</div>
 
 				<div class="kpis">
-					<div class="kpi">
+					<div class="kpi" data-cite="hpd_registrations,nys_dos,mappluto" data-cite-field="Linked properties by owner entity & business address">
 						<strong>{numFmt(xray.totalBuildings)}</strong>
 						<span>Linked NYC buildings</span>
 					</div>
-					<div class="kpi">
+					<div class="kpi" data-cite="dof_storefronts" data-cite-field="Buildings with DOF storefront filings">
 						<strong>{numFmt(xray.commercialBuildings)}</strong>
 						<span>With registered storefronts</span>
 					</div>
-					<div class="kpi">
+					<div class="kpi" data-cite="dof_storefronts" data-cite-field="Portfolio storefront vacancy rate">
 						<strong class:hot={vacRate >= 0.16}>{pct(vacRate, 1)}</strong>
 						<span>Portfolio vacancy (NYC avg {pct(cityRate, 1)})</span>
 					</div>
-					<div class="kpi">
+					<div class="kpi" data-cite={portfolioLive2026.closed > 0 || portfolioLive2026.reopened > 0 ? 'live_vacancy_model' : 'dof_storefronts'}>
 						<strong class:hot={xray.vacantStorefronts > 0}>
 							{numFmt(xray.vacantStorefronts)} / {numFmt(xray.totalStorefronts)}
 						</strong>
@@ -193,19 +193,19 @@
 							Storefronts reported empty{#if portfolioLive2026.closed > 0 || portfolioLive2026.reopened > 0}
 								{' · '}
 								{#if portfolioLive2026.evicted > 0}
-									<em class="kpi-evict">{portfolioLive2026.evicted} evicted '26</em>
+									<em class="kpi-evict" data-cite="marshal_evictions">{portfolioLive2026.evicted} evicted '26</em>
 								{:else if portfolioLive2026.closed > 0}
-									<em class="kpi-evict">{portfolioLive2026.closed} closed '26</em>
+									<em class="kpi-evict" data-cite="live_vacancy_model">{portfolioLive2026.closed} closed '26</em>
 								{/if}
 								{#if portfolioLive2026.closed > 0 && portfolioLive2026.reopened > 0}{' · '}{/if}
 								{#if portfolioLive2026.reopened > 0}
-									<em class="kpi-open">{portfolioLive2026.reopened} reopened '26</em>
+									<em class="kpi-open" data-cite="live_vacancy_model">{portfolioLive2026.reopened} reopened '26</em>
 								{/if}
 							{/if}
 						</span>
 					</div>
 					{#if xray.hpdLitigation}
-						<div class="kpi">
+						<div class="kpi" data-cite="hpd_litigation" data-cite-field="Open & historical HPD Housing Court cases">
 							<strong class:hot={xray.hpdLitigation.open > 0}>
 								{numFmt(xray.hpdLitigation.open)} open
 							</strong>

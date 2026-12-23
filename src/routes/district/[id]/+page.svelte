@@ -93,25 +93,25 @@
 				<p class="sub">Compiling PLUTO, DOF &amp; live openings for District {districtNum}…</p>
 			{:else if scorecard}
 				<div class="kpis">
-					<div class="kpi">
+					<div class="kpi" data-cite="dof_storefronts" data-cite-field="Council District storefront vacancy rate">
 						<strong class:hot={scorecard.vacancyRate >= 0.16}>{pct(scorecard.vacancyRate, 1)}</strong>
 						<span>DOF Vacancy ({ptsDiff(scorecard.vacancyRate, cityRate)} vs NYC)</span>
 					</div>
-					<div class="kpi">
+					<div class="kpi" data-cite="dof_storefronts" data-cite-field="Vacant vs. total commercial storefronts">
 						<strong>{numFmt(scorecard.vacantStorefronts)} / {numFmt(scorecard.totalStorefronts)}</strong>
 						<span>Commercial buildings empty</span>
 					</div>
-					<div class="kpi">
+					<div class="kpi" data-cite="live_vacancy_model" data-cite-field="Post-DOF reopenings & commercial filings">
 						<strong class="ok">{numFmt(scorecard.reopenedCount + scorecard.filingCount)}</strong>
 						<span>Reopened ({scorecard.reopenedCount}) &amp; filings ({scorecard.filingCount})</span>
 					</div>
 					{#if scorecard.redevCount > 0}
-						<div class="kpi">
+						<div class="kpi" data-cite="dob_permits" data-cite-field="Full demolition & new building permits">
 							<strong>{numFmt(scorecard.redevCount)}</strong>
 							<span>Demo / redevelopment sites</span>
 						</div>
 					{:else}
-						<div class="kpi">
+						<div class="kpi" data-cite="cscl" data-cite-field="Street-aligned commercial clusters">
 							<strong>{numFmt(scorecard.clusterIds.length)}</strong>
 							<span>Commercial clusters in district</span>
 						</div>

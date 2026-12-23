@@ -1630,7 +1630,12 @@
 					<span class="ro-borough">
 						NYC TRACKED · {cityState.adjusted ? `DOF ${dofYear} + ${liveLabels.shortRange} LIVE` : `DOF ${dofYear}`}
 					</span>
-					<div class="pulse-headline">
+					<div
+						class="pulse-headline"
+						data-cite={cityState.adjusted ? 'live_vacancy_model' : 'dof_storefronts'}
+						data-cite-field={cityState.adjusted ? 'DOF baseline + live turnover reconciliation' : 'Deduplicated NYC DOF storefront filings'}
+						data-cite-asof={cityState.adjusted ? `DOF ${dofYear} + ${liveLabels.shortRange} live` : `DOF ${dofYear}`}
+					>
 						<strong class="pulse-rate">{pct(cityState.currentRate, 1)}</strong>
 						{#if cityState.adjusted}
 							<span class="pulse-delta {deltaTone(cityState.rateDelta, 0.0004)}">
@@ -1656,7 +1661,11 @@
 
 			{#if cityState.totalActiveSites > 0}
 				<div class="pulse-flow">
-					<span class="pf-counts">
+					<span
+						class="pf-counts"
+						data-cite="live_vacancy_model"
+						data-cite-field="Post-DOF openings, evictions & check-ins"
+					>
 						<b class="pf-open">{numFmt(cityState.reopened)}</b> reopened
 						<span class="ro-sep">·</span>
 						<b class="pf-closed">{numFmt(cityState.closed)}</b> closed
@@ -1669,7 +1678,7 @@
 				</div>
 			{:else}
 				<div class="pulse-flow">
-					<span class="pf-counts">
+					<span class="pf-counts" data-cite="dof_storefronts" data-cite-asof="DOF {dofYear}">
 						{numFmt(cityState.currentVacant)} vacant of {numFmt(cityState.totalStorefronts)} tracked storefronts
 					</span>
 					<a href="/pulse" class="pulse-link">Pulse →</a>
@@ -1678,7 +1687,13 @@
 
 			{#if comptroller}
 				{@const hl = comptroller.headline}
-				<a href="/trends" class="benchmark-row" title="Official NYC Comptroller quarterly census covering all ~{numFmt(hl.totalStorefronts)} storefronts including small RPIE-exempt buildings">
+				<a
+					href="/trends"
+					class="benchmark-row"
+					data-cite="comptroller_census"
+					data-cite-asof={hl.quarter}
+					data-cite-detail="Covers ~{numFmt(hl.totalStorefronts)} NYC storefronts including smaller RPIE-exempt buildings"
+				>
 					<span class="bm-label">
 						Comptroller {hl.quarter} census: <b>{pct(hl.vacancyRate, 1)}</b>
 						<em class={deltaTone(hl.rateChange, 0.0002)}>({deltaPts(hl.rateChange, 2)})</em>

@@ -24,6 +24,7 @@
 	import { formatStreetViewAddress } from '$lib/streetView';
 	import { streetViewUrl } from '$lib/format';
 	import { BASEMAP_STYLE } from '$lib/mapStyle';
+	import { cite } from '$lib/cite';
 
 	interface Props {
 		dossier: BuildingDossier;
@@ -704,6 +705,10 @@
 						class="hv-tab"
 						class:active={mode === 'street'}
 						onclick={() => (mode = 'street')}
+						use:cite={{
+							source: activeAlt?.provider === 'mapillary' ? 'mapillary' : 'google_street_view',
+							detail: shortCaptureDate ? `Captured ${shortCaptureDate}` : 'Parcel-targeted street facade view'
+						}}
 					>
 						Street View
 					</button>
@@ -716,7 +721,13 @@
 						class="hv-tab live-tab"
 						class:active={mode === 'live'}
 						onclick={() => (mode = 'live')}
-						title="Recent business photo from Google Places ({primaryLivePlace?.name})"
+						use:cite={{
+							source: 'google_places',
+							field: 'places.photos',
+							detail: primaryLivePlace?.name ? `Recent business photo for ${primaryLivePlace.name}` : 'Recent Google Places photo',
+							href: primaryLivePlace?.mapsUrl,
+							hrefLabel: 'Open on Google Maps ↗'
+						}}
 					>
 						<span class="live-tab-dot" aria-hidden="true"></span>
 						Live Photo
@@ -730,7 +741,12 @@
 						class="hv-tab compare-tab"
 						class:active={mode === 'compare'}
 						onclick={() => (mode = 'compare')}
-						title="Drag to compare the 1980s NYC Municipal Archives tax photo with today's storefront"
+						use:cite={{
+							source: 'archives_1980s',
+							detail: '1980s NYC Municipal Archives tax photo compared against today’s street view',
+							href: historicPhoto?.archiveUrl,
+							hrefLabel: 'View on 80s.nyc ↗'
+						}}
 					>
 						1980s ↔ Now
 					</button>
@@ -743,7 +759,7 @@
 						class="hv-tab"
 						class:active={mode === 'parcel'}
 						onclick={() => (mode = 'parcel')}
-						title="Parcel boundary map"
+						use:cite={{ source: 'mappluto', detail: 'NYC tax lot parcel boundary & footprint' }}
 					>
 						Parcel
 					</button>
@@ -754,7 +770,7 @@
 						class="hv-tab"
 						class:active={mode === 'aerial'}
 						onclick={() => (mode = 'aerial')}
-						title="NYC satellite aerial view"
+						use:cite={{ source: 'mappluto', detail: 'NYC orthophoto aerial imagery with lot pin' }}
 					>
 						Aerial
 					</button>

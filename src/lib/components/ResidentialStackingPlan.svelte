@@ -2,6 +2,7 @@
 	import type { ResidentialProfile, ResidentialUnit, StackingPlanFloor } from '$lib/types';
 	import { managingAgentHref } from '$lib/managingAgent';
 	import { architectHref } from '$lib/architect';
+	import { cite } from '$lib/cite';
 
 	let {
 		profile,
@@ -415,7 +416,14 @@
 		<div class="kpi-strip">
 			{#if profile.ownershipKind === 'coop' && profile.coopIntel?.underlyingMortgage}
 				{@const um = profile.coopIntel.underlyingMortgage}
-				<div class="kpi-cell" title="{um.label} recorded {formatShortDate(um.date)}{um.lender ? ` · Lender: ${um.lender}` : ''}">
+				<div
+					class="kpi-cell"
+					use:cite={{
+						source: 'acris',
+						field: 'Underlying co-op mortgage',
+						detail: `${um.label} recorded ${formatShortDate(um.date)}${um.lender ? ` · Lender: ${um.lender}` : ''}`
+					}}
+				>
 					<span class="kpi-label">Underlying Mortgage</span>
 					<strong class="kpi-val">{compactMoney(um.amount)}</strong>
 					<span class="kpi-sub">
@@ -433,7 +441,11 @@
 				{@const agentUrl = managingAgentHref(agentName, { office: profile.managingAgent?.office, bbl: profile.bbl })}
 				<div
 					class="kpi-cell"
-					title="HPD Registered Managing Agent{profile.managingAgent?.office?.display ? ` · ${profile.managingAgent.office.display}` : ''}{agentOfficer ? ` · Officer: ${agentOfficer}` : ''}"
+					use:cite={{
+						source: 'hpd_registrations',
+						field: 'Registered managing agent',
+						detail: `${agentName}${profile.managingAgent?.office?.display ? ` · ${profile.managingAgent.office.display}` : ''}${agentOfficer ? ` · Officer: ${agentOfficer}` : ''}`
+					}}
 				>
 					<span class="kpi-label">Managing Agent</span>
 					<a href={agentUrl} class="kpi-val kpi-text kpi-link">
@@ -449,7 +461,13 @@
 				</div>
 			{/if}
 			{#if profile.ownershipKind === 'coop' && storefrontSummary && storefrontSummary.total > 0}
-				<div class="kpi-cell" title="Ground-floor commercial storefronts owned by the co-op help offset shareholder maintenance when leased">
+				<div
+					class="kpi-cell"
+					use:cite={{
+						source: 'dof_storefronts',
+						detail: 'Ground-floor commercial storefronts owned by the co-op help offset shareholder maintenance when leased'
+					}}
+				>
 					<span class="kpi-label">Retail Offset</span>
 					<strong class="kpi-val">
 						{storefrontSummary.total - storefrontSummary.vacant}/{storefrontSummary.total} Open
@@ -460,7 +478,14 @@
 				</div>
 			{/if}
 			{#if profile.stats.medianSalePrice}
-				<div class="kpi-cell">
+				<div
+					class="kpi-cell"
+					use:cite={{
+						sources: ['acris', 'dof_assessment'],
+						field: 'Median recorded unit sale',
+						detail: `Across ${profile.stats.salesCount} recorded residential closings`
+					}}
+				>
 					<span class="kpi-label">Median Sale ({profile.stats.salesCount})</span>
 					<strong class="kpi-val">{compactMoney(profile.stats.medianSalePrice)}</strong>
 					{#if profile.stats.minSalePrice && profile.stats.maxSalePrice && profile.stats.minSalePrice !== profile.stats.maxSalePrice}
@@ -469,14 +494,21 @@
 				</div>
 			{/if}
 			{#if profile.stats.medianPricePerSqft}
-				<div class="kpi-cell">
+				<div
+					class="kpi-cell"
+					use:cite={{
+						sources: ['acris', 'dof_assessment'],
+						field: 'Median $/SqFt',
+						formula: 'Recorded sale price ÷ DOF unit gross square footage'
+					}}
+				>
 					<span class="kpi-label">Median $/SqFt</span>
 					<strong class="kpi-val">${profile.stats.medianPricePerSqft.toLocaleString()}</strong>
 					<span class="kpi-sub">Recorded closings</span>
 				</div>
 			{/if}
 			{#if profile.stats.medianUnitSqft}
-				<div class="kpi-cell">
+				<div class="kpi-cell" use:cite={{ source: 'dof_assessment', field: 'gross_sqft (median across units)' }}>
 					<span class="kpi-label">Median Unit Size</span>
 					<strong class="kpi-val">{profile.stats.medianUnitSqft.toLocaleString()} sf</strong>
 					{#if profile.stories}
@@ -485,13 +517,20 @@
 				</div>
 			{/if}
 			{#if profile.isTaxExempt}
-				<div class="kpi-cell">
+				<div class="kpi-cell" use:cite={{ source: 'dof_assessment', field: 'Tax exemption status' }}>
 					<span class="kpi-label">Property Tax Status</span>
 					<strong class="kpi-val">Tax-Exempt</strong>
 					<span class="kpi-sub">Public / Institutional</span>
 				</div>
 			{:else if profile.estMedianMonthlyUnitTax}
-				<div class="kpi-cell">
+				<div
+					class="kpi-cell"
+					use:cite={{
+						source: 'dof_assessment',
+						field: 'FY27 taxable assessment × NYC tax class rate',
+						asOf: 'FY2027 DOF roll'
+					}}
+				>
 					<span class="kpi-label">
 						{profile.ownershipKind === 'coop' ? 'Est. Tax Share / Unit' : 'Est. Median Unit Tax'}
 					</span>
@@ -499,14 +538,21 @@
 					<span class="kpi-sub">FY27 DOF roll est.</span>
 				</div>
 			{:else if profile.estBuildingAnnualTax}
-				<div class="kpi-cell">
+				<div
+					class="kpi-cell"
+					use:cite={{
+						source: 'dof_assessment',
+						field: 'FY27 taxable assessment × NYC Class rate',
+						asOf: 'FY2027 DOF roll'
+					}}
+				>
 					<span class="kpi-label">Est. Property Tax</span>
 					<strong class="kpi-val">{fullMoney(profile.estBuildingAnnualTax)}/yr</strong>
 					<span class="kpi-sub">~{fullMoney(Math.round(profile.estBuildingAnnualTax / 12))}/mo · Class {profile.taxClass || '2'}</span>
 				</div>
 			{/if}
 			{#if profile.dofMarketValue}
-				<div class="kpi-cell">
+				<div class="kpi-cell" use:cite={{ source: 'dof_assessment', field: 'curmkttot (Full Market Value)', asOf: 'FY2027 DOF roll' }}>
 					<span class="kpi-label">2027 DOF Market Val</span>
 					<strong class="kpi-val">{compactMoney(profile.dofMarketValue)}</strong>
 					{#if profile.lastAlterationYear}
@@ -519,8 +565,16 @@
 				{@const rsVals = rs.history.filter((h) => h.units !== null).map((h) => h.units as number)}
 				{@const rsChanged = rsVals.length >= 2 && new Set(rsVals).size > 1}
 				{@const rsPct = profile.residentialUnitCount > 0 ? Math.round((rs.latestUnits / profile.residentialUnitCount) * 100) : null}
-				{@const rsTooltip = `NYC DOF Rent Stabilization (${rs.earliestYear}–${rs.latestYear}): ` + rs.history.map((h) => `${h.year}: ${h.units ?? '—'}`).join(' · ')}
-				<div class="kpi-cell" title={rsTooltip}>
+				{@const rsDetail = rs.history.map((h) => `${h.year}: ${h.units ?? '—'}`).join(' · ')}
+				<div
+					class="kpi-cell"
+					use:cite={{
+						source: 'rent_stab',
+						field: `Stabilized units (${rs.earliestYear}–${rs.latestYear})`,
+						detail: rsDetail,
+						asOf: `${rs.latestYear} tax bill`
+					}}
+				>
 					<span class="kpi-label">Rent-Stabilized ({rs.latestYear})</span>
 					<div class="kpi-val-row">
 						<strong class="kpi-val">
@@ -551,7 +605,7 @@
 				</div>
 			{/if}
 			{#if profile.stats.recentSales24m > 0}
-				<div class="kpi-cell">
+				<div class="kpi-cell" use:cite={{ source: 'acris', field: 'Recorded residential closings (past 24 mo)' }}>
 					<span class="kpi-label">Closings (24 Mo)</span>
 					<strong class="kpi-val">{profile.stats.recentSales24m}</strong>
 					<span class="kpi-sub">Active turnover</span>
@@ -563,7 +617,7 @@
 		{#if profile.sponsorConcentration}
 			{@const sc = profile.sponsorConcentration}
 			<div class="callout-strip sponsor">
-				<div class="co-text">
+				<div class="co-text" use:cite={{ source: 'dof_assessment', field: 'Unit-level owner names & common interest' }}>
 					<span class="co-tag">BULK HOLDER</span>
 					<span>
 						<strong>{sc.topOwner}</strong> owns <strong>{sc.unitCount} of {profile.residentialUnitCount}</strong> residential units ({sc.pctOfUnits}%{#if sc.commonInterestPct} · {sc.commonInterestPct}% common interest{/if}).
@@ -587,7 +641,14 @@
 		<!-- DOF Comparable Operating Economics (Co-ops / Condos) -->
 		{#if profile.dofComparable}
 			{@const dc = profile.dofComparable}
-			<div class="callout-strip econ">
+			<div
+				class="callout-strip econ"
+				use:cite={{
+					source: 'dof_coop_noi',
+					field: 'Comparable gross income, expenses & NOI',
+					asOf: dc.reportYear ? `${dc.reportYear} DOF valuation` : undefined
+				}}
+			>
 				<span class="co-tag">DOF VALUATION BENCHMARK{dc.reportYear ? ` · ${dc.reportYear}` : ''}</span>
 				<span class="econ-metrics">
 					{#if dc.grossIncomePerSqft}Est. Income <strong>${dc.grossIncomePerSqft}/sf</strong>{/if}

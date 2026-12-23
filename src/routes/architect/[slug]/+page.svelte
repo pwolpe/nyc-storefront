@@ -199,19 +199,19 @@
 					</div>
 				</div>
 
-				<div class="kpis">
-					<div class="kpi">
+				<div class="kpis" data-cite-scope="lpc_landmarks">
+					<div class="kpi" data-cite data-cite-field="Landmarked buildings attributed to architect">
 						<strong>{numFmt(s.totalBuildings)}</strong>
 						<span>Landmarked NYC buildings</span>
 					</div>
 					{#if spanText}
-						<div class="kpi">
+						<div class="kpi" data-cite data-cite-field="date_combo (build year range)">
 							<strong>{spanText}</strong>
 							<span>Recorded build span</span>
 						</div>
 					{/if}
 					{#if s.topStyles.length > 0}
-						<div class="kpi">
+						<div class="kpi" data-cite data-cite-field="style_prim (architectural style)">
 							<strong>{s.topStyles[0].style}</strong>
 							<span>
 								Signature style ({s.topStyles[0].count}
@@ -220,7 +220,7 @@
 						</div>
 					{/if}
 					{#if s.topDistricts.length > 0}
-						<div class="kpi">
+						<div class="kpi" data-cite data-cite-field="hist_dist (historic districts)">
 							<strong>{numFmt(s.topDistricts.length)}</strong>
 							<span>Historic districts represented</span>
 						</div>

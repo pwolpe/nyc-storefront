@@ -345,6 +345,8 @@
 							type="button"
 							class="dk-card"
 							class:active={diningLane === 'just_opened'}
+							data-cite="dining_radar"
+							data-cite-field="New DOHMH permits & active NYS SLA licenses"
 							onclick={() => {
 								diningLane = 'just_opened';
 								showCount = 40;
@@ -358,6 +360,8 @@
 							type="button"
 							class="dk-card"
 							class:active={diningLane === 'liquor_pending'}
+							data-cite="sla"
+							data-cite-field="Pending NYS SLA liquor applications"
 							onclick={() => {
 								diningLane = 'liquor_pending';
 								showCount = 40;
@@ -371,6 +375,8 @@
 							type="button"
 							class="dk-card"
 							class:active={diningLane === 'honors'}
+							data-cite="dining_honors"
+							data-cite-field="Michelin Guide NYC & James Beard Awards"
 							onclick={() => {
 								diningLane = 'honors';
 								showCount = 40;
@@ -380,7 +386,7 @@
 							<strong class="honor">{numFmt(diningData.honors.total)}</strong>
 							<small>{diningData.honors.michelinCount} Michelin · {diningData.honors.jamesBeardCount} Beard</small>
 						</button>
-						<div class="dk-card is-static">
+						<div class="dk-card is-static" data-cite="dohmh_inspections,sla_archive" data-cite-field="Matched predecessor restaurant in bay">
 							<span class="ib-kicker">Room Lineage Matched</span>
 							<strong>{numFmt(diningData.radar.totals.withHistory)}</strong>
 							<small>Paired with prior restaurant in space</small>
@@ -390,13 +396,13 @@
 			{:else if pulse}
 				<!-- Unified Citywide Estimate Bridge: ties live 2026 events directly to the citywide vacancy % -->
 				<div class="impact-bridge">
-					<div class="ib-step">
+					<div class="ib-step" data-cite="dof_storefronts" data-cite-asof="DOF {dofYear}">
 						<span class="ib-kicker">DOF {dofYear} Baseline</span>
 						<strong>{pct(cityState.dofRate, 2)}</strong>
 						<small>{numFmt(cityState.dofVacant)} empty</small>
 					</div>
 					<span class="ib-op" aria-hidden="true">→</span>
-					<div class="ib-step">
+					<div class="ib-step" data-cite="live_vacancy_model" data-cite-field="Verified post-DOF openings & closures">
 						<span class="ib-kicker">Verified {liveLabels.shortRange} Swing</span>
 						<strong class={cityState.netOpenings >= 0 ? 'reopened' : 'closed'}>
 							{signedNum(cityState.netOpenings)} net
@@ -404,14 +410,14 @@
 						<small>{numFmt(cityState.reopened)} open · {numFmt(cityState.closed)} closed</small>
 					</div>
 					<span class="ib-op" aria-hidden="true">=</span>
-					<div class="ib-step is-now">
+					<div class="ib-step is-now" data-cite="live_vacancy_model" data-cite-formula="DOF {dofYear} baseline + verified {liveLabels.shortRange} net turnover">
 						<span class="ib-kicker">Est. Current Vacancy</span>
 						<strong>{pct(cityState.currentRate, 2)}</strong>
 						<small class={deltaTone(cityState.rateDelta, 0.0002)}>
 							{numFmt(cityState.currentVacant)} empty ({deltaPts(cityState.rateDelta, 2)})
 						</small>
 					</div>
-					<div class="ib-step is-extra">
+					<div class="ib-step is-extra" data-cite="dob_permits,sla" data-cite-field="Active buildout, sign & liquor filings">
 						<span class="ib-kicker">Pipeline</span>
 						<strong class="filing">{numFmt(pulse.totals.filings)}</strong>
 						<small>
