@@ -63,7 +63,14 @@
 	import { getLivePeriodLabels } from '$lib/currentVacancy';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import Sparkline from '$lib/components/Sparkline.svelte';
-	import { getClusterShard, warmBuilding, warmClusterShard } from '$lib/clientCache';
+	import {
+		getClusterShard,
+		rememberBlockRoute,
+		rememberBuildingRoute,
+		warmBuilding,
+		warmClusterShard
+	} from '$lib/clientCache';
+	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 	import {
 		BASEMAP_STYLE,
 		VACANCY_COLOR_EXPR,
@@ -234,11 +241,22 @@
 							}
 						}
 						if (bestSeg && segDist < 0.004) {
-							await goto(withLens(`/cluster/${bestCluster.id}/block/${bestSeg.id}`, activeLens));
+							const boro = shard.cluster.borough || bestCluster.borough;
+							rememberBlockRoute(boro, bestSeg.streetName, bestSeg.between, bestCluster.id, bestSeg.id);
+							await goto(
+								withLens(
+									blockHref({
+										borough: boro,
+										streetName: bestSeg.streetName,
+										between: bestSeg.between
+									}),
+									activeLens
+								)
+							);
 							return;
 						}
 					}
-					await goto(withLens(`/cluster/${bestCluster.id}`, activeLens));
+					await goto(withLens(clusterHref(bestCluster), activeLens));
 				} catch {
 					walkLocateMsg = 'Could not locate block';
 				} finally {
@@ -1079,7 +1097,8 @@
 			map.on('click', 'pulse-points', (e) => {
 				const p = e.features?.[0]?.properties as unknown as PulsePointProps | undefined;
 				if (p?.cid && p?.sid && p?.bbl) {
-					goto(`/cluster/${p.cid}/block/${p.sid}/building/${p.bbl}`);
+					rememberBuildingRoute(p.bbl, p.cid, p.sid);
+					goto(buildingHref(p.bbl, { address: p.address }));
 				}
 			});
 
@@ -1166,8 +1185,10 @@
 				const sid = String(raw?.sid || '');
 				const bbl = String(raw?.bbl || '');
 				const name = String(raw?.name || '');
+				const address = String(raw?.address || '');
 				if (cid && sid && bbl) {
-					goto(`/cluster/${cid}/block/${sid}/building/${bbl}?tenant=${encodeURIComponent(name)}`);
+					rememberBuildingRoute(bbl, cid, sid);
+					goto(buildingHref(bbl, { address, tenant: name }));
 				}
 			});
 
@@ -1260,12 +1281,30 @@
 				if (!hovered && !hoveredPin && !hoveredDiningPin) map.getCanvas().style.cursor = '';
 			});
 
-			map.on('click', 'safety-hotspots', (e) => {
+			map.on('click', 'safety-hotspots', async (e) => {
 				const raw = e.features?.[0]?.properties as Record<string, unknown> | undefined;
 				const cid = String(raw?.cid || '');
 				const sid = String(raw?.sid || '');
 				if (cid && sid) {
-					goto(`/cluster/${cid}/block/${sid}?lens=safety`);
+					const shard = await getClusterShard(cid);
+					const seg =
+						shard?.segmentDetails?.[sid] ?? shard?.segments?.find((s) => s.id === sid);
+					if (shard && seg) {
+						rememberBlockRoute(shard.cluster.borough, seg.streetName, seg.between, cid, sid);
+						goto(
+							withLens(
+								blockHref({
+									borough: shard.cluster.borough,
+									streetName: seg.streetName,
+									between: seg.between
+								}),
+								'safety'
+							)
+						);
+						return;
+					}
+					const c = findCluster(cid);
+					goto(withLens(clusterHref(c ?? { id: cid }), 'safety'));
 				}
 			});
 
@@ -1324,7 +1363,10 @@
 					if (pinHits.length > 0) return;
 				}
 				const id = String(e.features?.[0]?.properties?.id || '');
-				if (id) goto(withLens(`/cluster/${id}`, activeLens));
+				if (id) {
+					const c = findCluster(id);
+					goto(withLens(clusterHref(c ?? { id }), activeLens));
+				}
 			});
 		});
 	});
@@ -1737,7 +1779,7 @@
 				<div class="starter-row" aria-label="Notable clusters to explore">
 					{#each starterClusters as item (item.cluster.id)}
 						<a
-							href="/cluster/{item.cluster.id}"
+							href={clusterHref(item.cluster)}
 							class="starter-chip tone-{item.tone}"
 							class:previewing={previewingChipId === item.cluster.id}
 							title="{item.cluster.name} ({pct(item.state.currentRate, 1)} empty · {deltaPts(item.state.effectiveYoy, 1)} YoY)"

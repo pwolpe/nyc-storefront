@@ -2,7 +2,10 @@ import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
-import { lookupPrebakedTenants } from '$lib/server/tenantsIndex';
+import {
+	enrichBlockTenantsWithHonorsAndPlaces,
+	lookupPrebakedTenants
+} from '$lib/server/tenantsIndex';
 import type { RequestHandler } from './$types';
 import type {
 	BlockLot,
@@ -945,7 +948,7 @@ function buildBlockLotsFromPolygons(
 		plutoCount: features.length,
 		sideA: mergedA,
 		sideB: mergedB,
-		initialTenants: lookupPrebakedTenants(blockBbls)
+		initialTenants: enrichBlockTenantsWithHonorsAndPlaces(lookupPrebakedTenants(blockBbls), blockBbls)
 	};
 }
 
@@ -1036,6 +1039,18 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		throw error(400, 'Invalid cluster or segment identifier');
 	}
 
+	const collectBbls = (d: BlockLotsResponse): Set<string> => {
+		const set = new Set<string>();
+		for (const l of [...d.sideA, ...d.sideB]) {
+			if (/^[1-5]\d{9}$/.test(l.bbl)) set.add(l.bbl);
+			for (const sf of l.storefronts) {
+				const sb = (sf.bbl || '').split('.')[0].trim();
+				if (/^[1-5]\d{9}$/.test(sb)) set.add(sb);
+			}
+		}
+		return set;
+	};
+
 	const cacheKey = `v13:${clusterId}:${segmentId}`;
 	const cached = plutoCache.getWithStatus(cacheKey);
 	if (cached && cached.data.plutoLoaded) {
@@ -1045,7 +1060,15 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 				return fresh.plutoLoaded ? fresh : null;
 			});
 		}
-		return json(cached.data, {
+		const bbls = collectBbls(cached.data);
+		const enriched: BlockLotsResponse = {
+			...cached.data,
+			initialTenants: enrichBlockTenantsWithHonorsAndPlaces(
+				cached.data.initialTenants ?? lookupPrebakedTenants(bbls),
+				bbls
+			)
+		};
+		return json(enriched, {
 			headers: {
 				'Cache-Control': dev
 					? 'no-store'

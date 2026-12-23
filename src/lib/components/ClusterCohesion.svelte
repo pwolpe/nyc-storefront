@@ -2,6 +2,8 @@
 	import { goto } from '$app/navigation';
 	import type { ClusterShard, StreetSummary, BorderCluster, TractRateItem } from '$lib/types';
 	import { pct } from '$lib/format';
+	import { blockHref, clusterHref } from '$lib/urls';
+	import { rememberBlockRoute } from '$lib/clientCache';
 
 	interface Props {
 		shard: ClusterShard;
@@ -188,7 +190,7 @@
 						hoveredNeighbor = null;
 						onHoverNeighbor(null);
 					}}
-					onclick={() => goto(`/cluster/${nb.id}`)}
+					onclick={() => goto(clusterHref(nb))}
 				></button>
 			{/each}
 
@@ -259,7 +261,20 @@
 						onHoverStreet(null);
 					}}
 					onclick={() => {
-						if (st.segmentIds[0]) goto(`/cluster/${cluster.id}/block/${st.segmentIds[0]}`);
+						const sid = st.segmentIds[0];
+						const seg = sid
+							? shard.segmentDetails?.[sid] ?? shard.segments.find((s) => s.id === sid)
+							: null;
+						if (sid && seg) {
+							rememberBlockRoute(cluster.borough, seg.streetName, seg.between, cluster.id, sid);
+							goto(
+								blockHref({
+									borough: cluster.borough,
+									streetName: seg.streetName,
+									between: seg.between
+								})
+							);
+						}
 					}}
 				></button>
 			{/each}

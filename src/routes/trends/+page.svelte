@@ -7,9 +7,23 @@
 	import { computeCurrentCityState } from '$lib/currentCityState';
 	import { getLivePeriodLabels } from '$lib/currentVacancy';
 	import { liveSignals } from '$lib/liveSignals.svelte';
+	import { clusterHref } from '$lib/urls';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
+
+	const clusterById = $derived.by(() => {
+		const m = new Map<string, ClusterProps>();
+		for (const f of data.clustersData.clusters.features) {
+			m.set(f.properties.id, f.properties);
+		}
+		return m;
+	});
+
+	function clusterUrlById(id: string): string {
+		const c = clusterById.get(id);
+		return clusterHref(c ?? { id });
+	}
 
 	const livePulse = $derived(liveSignals.livePulse);
 	const cityState = $derived(computeCurrentCityState(data.clustersData, livePulse));
@@ -1049,7 +1063,7 @@
 					</div>
 					<div class="mover-list">
 						{#each clusterMovers.improving as item (item.c.id)}
-							<a href="/cluster/{item.c.id}" class="mover-row">
+							<a href={clusterHref(item.c)} class="mover-row">
 								<div class="mr-copy">
 									<strong>{item.c.name}</strong>
 									<span>{item.c.borough} · {numFmt(item.currentVacant)}/{numFmt(item.c.total_storefronts)} vacant</span>
@@ -1070,7 +1084,7 @@
 					</div>
 					<div class="mover-list">
 						{#each clusterMovers.worsening as item (item.c.id)}
-							<a href="/cluster/{item.c.id}" class="mover-row">
+							<a href={clusterHref(item.c)} class="mover-row">
 								<div class="mr-copy">
 									<strong>{item.c.name}</strong>
 									<span>{item.c.borough} · {numFmt(item.currentVacant)}/{numFmt(item.c.total_storefronts)} vacant</span>
@@ -1161,7 +1175,7 @@
 
 						<div class="bid-list">
 							{#each bidSummary.topBids.slice(0, 8) as b (b.name)}
-								<a href="/cluster/{b.clusterId}" class="bid-row">
+								<a href={clusterUrlById(b.clusterId)} class="bid-row">
 									<div class="br-name">
 										<strong>{b.name}</strong>
 										<span>{b.borough} · {numFmt(b.vacant)}/{numFmt(b.total)} empty</span>
@@ -1298,7 +1312,7 @@
 						<span class="vz-subhead">Highest-Vacancy Priority Corridors (≥50 Storefronts)</span>
 						<div class="bid-list">
 							{#each vzSummary.topHighVacancyCorridors.slice(0, 6) as c (c.id)}
-								<a href="/cluster/{c.primaryClusterId}?overlay=safety" class="bid-row">
+								<a href="{clusterUrlById(c.primaryClusterId)}?overlay=safety" class="bid-row">
 									<div class="br-name">
 										<strong>{c.name}</strong>
 										<span>

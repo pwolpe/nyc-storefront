@@ -61,12 +61,15 @@
 		getMergedLiveReconciliations,
 		lotTruthClientCache,
 		recordClientReconciliation,
+		rememberBlockRoute,
+		rememberBuildingRoute,
 		residentialClientCache,
 		vacancyDiagnosisClientCache,
 		visionAuditClientCache,
 		warmBuilding,
 		xrayClientCache
 	} from '$lib/clientCache';
+	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import {
 		detectPartialMarshalEviction,
@@ -141,11 +144,25 @@
 
 	const cityRate = $derived(data.clustersData.meta.citywideRate);
 
-	let dossier = $state.raw<BuildingDossier | null>(null);
-	const dossierBbl = $derived(dossier?.bbl ?? null);
+	let fetchedDossier = $state.raw<BuildingDossier | null>(null);
 	let loading = $state(false);
 	let loadError = $state('');
 	let dossierRetry = $state<{ bbl: string; nonce: number } | null>(null);
+	// Derive the active dossier synchronously against the current route `bbl` so navigating
+	// between buildings never leaves a stale previous building's dossier mounted while `bbl`
+	// and URL search params (?tenant= / ?space=) have already switched to the next building.
+	const dossier = $derived<BuildingDossier | null>(
+		dossierRetry?.bbl === bbl && dossierRetry.nonce > 0
+			? fetchedDossier?.bbl === bbl
+				? fetchedDossier
+				: null
+			: fetchedDossier?.bbl === bbl
+				? fetchedDossier
+				: data.initialDossier?.bbl === bbl
+					? data.initialDossier
+					: null
+	);
+	const dossierBbl = $derived(dossier?.bbl ?? null);
 
 	type EvidenceTab = 'timeline' | 'money' | 'health' | 'tenants';
 	let activeTab = $state<EvidenceTab>('timeline');
@@ -586,7 +603,7 @@
 		const targetBbl = dossierBbl;
 		const focusSlug = focusedFrontage?.slug ?? '';
 		const tenantBriefKey = activeTenantBriefKey;
-		if (!targetBbl) {
+		if (!targetBbl || targetBbl !== bbl) {
 			aiFieldNote = null;
 			aiFieldLoading = false;
 			aiFieldStreaming = false;
@@ -853,13 +870,16 @@
 
 			if (e.key === 'ArrowLeft' && prevBuilding) {
 				e.preventDefault();
-				goto(`/cluster/${cluster.id}/block/${seg.id}/building/${prevBuilding.bbl}`);
+				rememberBuildingRoute(prevBuilding.bbl, cluster.id, seg.id);
+				goto(buildingHref(prevBuilding.bbl, { address: prevBuilding.address }));
 			} else if (e.key === 'ArrowRight' && nextBuilding) {
 				e.preventDefault();
-				goto(`/cluster/${cluster.id}/block/${seg.id}/building/${nextBuilding.bbl}`);
+				rememberBuildingRoute(nextBuilding.bbl, cluster.id, seg.id);
+				goto(buildingHref(nextBuilding.bbl, { address: nextBuilding.address }));
 			} else if (e.key === 'ArrowUp') {
 				e.preventDefault();
-				goto(`/cluster/${cluster.id}/block/${seg.id}`);
+				rememberBlockRoute(cluster.borough, seg.streetName, seg.between, cluster.id, seg.id);
+				goto(currentBlockUrl);
 			}
 		};
 		window.addEventListener('keydown', onKey);
@@ -877,13 +897,14 @@
 		focusHistoricNonce = 0;
 
 		const applyDossier = (json: BuildingDossier) => {
-			dossier = json;
+			fetchedDossier = json;
 			activeTab = 'timeline';
 			timelineView = 'highlights';
 		};
 
 		if (isManualRetry) {
 			buildingCache.delete(targetBbl);
+			if (untrack(() => fetchedDossier?.bbl === targetBbl)) fetchedDossier = null;
 		}
 
 		const cached =
@@ -893,13 +914,13 @@
 					buildingCache.get(targetBbl));
 		if (cached) {
 			if (!cached.dofUnavailable) buildingCache.set(targetBbl, cached);
-			if (untrack(() => dossier !== cached)) applyDossier(cached);
+			if (untrack(() => fetchedDossier !== cached)) applyDossier(cached);
 			loading = false;
 			return;
 		}
 
-		// Clear previous building's dossier immediately so a cold navigation shows the loading state
-		if (untrack(() => dossier && dossier.bbl !== targetBbl)) dossier = null;
+		// Drop previous building's fetched object so cold navigation stays on the loading state
+		if (untrack(() => fetchedDossier && fetchedDossier.bbl !== targetBbl)) fetchedDossier = null;
 		loading = true;
 		const aliases = data.initialAliases || [];
 		const apiUrl =
@@ -1041,9 +1062,7 @@
 		};
 	});
 
-	const ssrDossier = $derived(
-		dossier?.bbl === bbl ? dossier : data.initialDossier?.bbl === bbl ? data.initialDossier : null
-	);
+	const ssrDossier = $derived(dossier);
 	const rawSpaceParam = $derived(page.url.searchParams.get('space') || '');
 	const focusedTenant = $derived((page.url.searchParams.get('tenant') || '').trim().slice(0, 80));
 
@@ -1194,8 +1213,19 @@
 	const displayTitle = $derived(
 		prePlacesTenantScope?.active ? prePlacesTenantScope.displayName : baseAddressTitle
 	);
+	const currentBlockUrl = $derived(
+		blockHref({
+			borough: cluster.borough,
+			streetName: seg.streetName,
+			between: seg.between
+		})
+	);
+	const currentClusterUrl = $derived(clusterHref(cluster));
 	const ogUrl = $derived(
-		`https://nycstorefront.com/cluster/${cluster.id}/block/${seg.id}/building/${bbl}${focusedFrontage ? `?space=${encodeURIComponent(focusedFrontage.slug)}` : ''}`
+		`https://nycstorefront.com${buildingHref(bbl, {
+			address: ssrDossier?.address || (instantPreview.hasExactAddress ? instantPreview.address : ''),
+			space: focusedFrontage?.slug || null
+		})}`
 	);
 	const ogImageUrl = $derived.by(() => {
 		const addr = ssrDossier?.address || (instantPreview.hasExactAddress ? instantPreview.address : '');
@@ -2386,11 +2416,25 @@
 		isTenantScopedView && focusedTenantScope ? focusedTenantScope.coTenants.slice(0, 4) : []
 	);
 
-	// When focused on a doorway (?space=54-gansevoort-st) that houses a single active storefront (e.g. Pastis),
-	// surface the exact same live facts (rating, open-now, website, photo) as searching by restaurant name.
+	// When focused on a doorway (?space=54-gansevoort-st) OR viewing a single-storefront building
+	// (e.g. 679 Greenwich St / Jeju Noodle Bar) that houses exactly one active storefront,
+	// surface the exact same live facts (grade, rating, open-now, website, photo) as ?tenant= mode.
 	const soleSpaceTenant = $derived.by(() => {
-		if (isTenantScopedView || !isSpaceScopedView || !focusedSpace) return null;
-		return focusedSpace.activeTenants.length === 1 ? focusedSpace.activeTenants[0] : null;
+		if (isTenantScopedView) return null;
+		if (isSpaceScopedView && focusedSpace) {
+			return focusedSpace.activeTenants.length === 1 ? focusedSpace.activeTenants[0] : null;
+		}
+		if (!isSpaceScopedView && !spaceLedger?.isMultiSpace && activeTenantsList.length === 1) {
+			if (
+				liveReconciliation?.status === 'closed' ||
+				liveReconciliation?.status === 'vacant' ||
+				liveReconciliation?.status === 'demolished'
+			) {
+				return null;
+			}
+			return activeTenantsList[0];
+		}
+		return null;
 	});
 
 	const heroFeaturedTenantName = $derived(
@@ -2497,7 +2541,7 @@
 	});
 
 	const hideDuplicateHeroChips = $derived(
-		Boolean(unifiedStorefrontSwitcher || isTenantScopedView)
+		Boolean(unifiedStorefrontSwitcher || isTenantScopedView || soleSpaceTenant)
 	);
 
 	function formatStepTenure(years: string | null | undefined, isCurrent: boolean): string | null {
@@ -2563,6 +2607,7 @@
 			return { distM: m, mins: Math.max(1, Math.round(m / 80)) };
 		};
 		const list: Array<{
+			bbl: string;
 			name: string;
 			tag: string;
 			tone: 'honor' | 'pending' | 'opened';
@@ -2589,12 +2634,13 @@
 								? 'Bib Gourmand'
 								: 'James Beard';
 			list.push({
+				bbl: h.bbl,
 				name: h.name,
 				tag,
 				tone: 'honor',
 				mins: w.mins,
 				distM: w.distM,
-				href: `/cluster/${h.cid}/block/${h.sid}/building/${h.bbl}?tenant=${encodeURIComponent(h.name)}`
+				href: buildingHref(h.bbl, { address: h.address, tenant: h.name })
 			});
 		}
 
@@ -2606,12 +2652,13 @@
 			seen.add(k);
 			const w = walkMin(r.lat, r.lng);
 			list.push({
+				bbl: r.bbl,
 				name: r.name,
 				tag: r.stage === 'liquor_pending' ? 'Liquor Pending' : 'Just Opened',
 				tone: r.stage === 'liquor_pending' ? 'pending' : 'opened',
 				mins: w.mins,
 				distM: w.distM,
-				href: `/cluster/${r.cid}/block/${r.sid}/building/${r.bbl}?tenant=${encodeURIComponent(r.name)}`
+				href: buildingHref(r.bbl, { address: r.address, tenant: r.name })
 			});
 		}
 
@@ -2895,7 +2942,7 @@
 			targets.push({
 				key: `block:${seg.id}`,
 				aliases: expandStreetVariants(seg.streetName, false),
-				href: `/cluster/${cluster.id}/block/${seg.id}`,
+				href: currentBlockUrl,
 				title: `Walk ${seg.streetName} (${seg.between})`,
 				kind: 'block',
 				priority: 30
@@ -2910,7 +2957,7 @@
 			targets.push({
 				key: `cluster:${cluster.id}`,
 				aliases: cAliases,
-				href: `/cluster/${cluster.id}`,
+				href: currentClusterUrl,
 				title: `Open ${cluster.name}`,
 				kind: 'cluster',
 				priority: 25
@@ -3604,7 +3651,8 @@
 		block={{
 			id: seg.id,
 			label: `${seg.streetName} (${seg.between})`,
-			rate: seg.rate
+			rate: seg.rate,
+			href: currentBlockUrl
 		}}
 		building={{ bbl, label: displayTitle }}
 	/>
@@ -3612,7 +3660,7 @@
 	<main class="container bldg-body">
 		{#if loadError}
 			<nav class="bldg-nav-bar" aria-label="Block navigation">
-				<a href="/cluster/{cluster.id}/block/{seg.id}" class="back-link">
+				<a href={currentBlockUrl} class="back-link">
 					← {seg.streetName} ({seg.between})
 				</a>
 			</nav>
@@ -3626,9 +3674,9 @@
 					Retry
 				</button>
 			</div>
-		{:else if loading && !dossier}
+		{:else if !dossier}
 			<nav class="bldg-nav-bar" aria-label="Block navigation">
-				<a href="/cluster/{cluster.id}/block/{seg.id}" class="back-link">
+				<a href={currentBlockUrl} class="back-link">
 					← {seg.streetName} ({seg.between})
 				</a>
 				<span class="loading-pill">
@@ -3646,7 +3694,7 @@
 		{:else if dossier}
 			<!-- Top Nav Strip: Back to Block + Door-to-Door Sidewalk Stepper -->
 			<nav class="bldg-nav-bar" aria-label="Block and adjacent buildings">
-				<a href="/cluster/{cluster.id}/block/{seg.id}" class="back-link" title="Back to block elevation (↑)">
+				<a href={currentBlockUrl} class="back-link" title="Back to block elevation (↑)">
 					← {seg.streetName} ({seg.between})
 				</a>
 				<div class="nav-right-group">
@@ -3657,10 +3705,13 @@
 						<div class="door-stepper">
 							{#if prevBuilding}
 								<a
-									href="/cluster/{cluster.id}/block/{seg.id}/building/{prevBuilding.bbl}"
+									href={buildingHref(prevBuilding.bbl, { address: prevBuilding.address })}
 									class="door-link"
 									title="Walk next door to {prevBuilding.label} (←)"
-									onmouseenter={() => prefetchDoor(prevBuilding.bbl)}
+									onmouseenter={() => {
+										rememberBuildingRoute(prevBuilding.bbl, cluster.id, seg.id);
+										prefetchDoor(prevBuilding.bbl);
+									}}
 								>
 									<span class="dl-arr">←</span>
 									<i class="dl-dot kind-{currentDoorKind(prevBuilding)}"></i>
@@ -3672,10 +3723,13 @@
 							{/if}
 							{#if nextBuilding}
 								<a
-									href="/cluster/{cluster.id}/block/{seg.id}/building/{nextBuilding.bbl}"
+									href={buildingHref(nextBuilding.bbl, { address: nextBuilding.address })}
 									class="door-link"
 									title="Walk next door to {nextBuilding.label} (→)"
-									onmouseenter={() => prefetchDoor(nextBuilding.bbl)}
+									onmouseenter={() => {
+										rememberBuildingRoute(nextBuilding.bbl, cluster.id, seg.id);
+										prefetchDoor(nextBuilding.bbl);
+									}}
 								>
 									<span>{nextBuilding.label}</span>
 									<i class="dl-dot kind-{currentDoorKind(nextBuilding)}"></i>
@@ -3764,75 +3818,75 @@
 								class="status-pill tone-baseline"
 								use:cite={{
 									source: 'marshal_evictions',
-									detail: focusedFrontage.marshalDetail || `Prior City Marshal commercial lockout at ${focusedFrontage.fullDisplay}`,
-									asOf: focusedFrontage.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
+									detail: focusedFrontage?.marshalDetail || `Prior City Marshal commercial lockout at ${focusedFrontage?.fullDisplay ?? ''}`,
+									asOf: focusedFrontage?.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
 								}}
 							>
-								Prior eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
+								Prior eviction{focusedFrontage?.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
 							</span>
 							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier.address}` }}>Corner lot · {dossier.address}</span>
+								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if focusedFrontage?.hasMarshalEviction}
 							<span
 								class="status-pill tone-vacant"
 								use:cite={{
 									source: 'marshal_evictions',
-									detail: focusedFrontage.marshalDetail || `City Marshal commercial lockout recorded at ${focusedFrontage.fullDisplay}`,
-									asOf: focusedFrontage.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
+									detail: focusedFrontage?.marshalDetail || `City Marshal commercial lockout recorded at ${focusedFrontage?.fullDisplay ?? ''}`,
+									asOf: focusedFrontage?.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
 								}}
 							>
-								Commercial eviction{focusedFrontage.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
+								Commercial eviction{focusedFrontage?.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
 							</span>
 							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier.address}` }}>Corner lot · {dossier.address}</span>
+								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if focusedFrontage}
 							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier.address}` }}>Corner lot · {dossier.address}</span>
+								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'reopened'}
 							<span
 								class="status-pill tone-reopened"
 								use:cite={{
-									sources: liveReconciliation.source === 'user_photo'
+									sources: liveReconciliation?.source === 'user_photo'
 										? ['community_checkin', 'dof_storefronts']
-										: liveReconciliation.source === 'google_places'
+										: liveReconciliation?.source === 'google_places'
 											? ['google_places', 'dof_storefronts']
 											: ['live_vacancy_model', 'dof_storefronts'],
-									detail: `Verified open since NYC DOF ${liveReconciliation.dofYear} filing${liveReconciliation.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}`
+									detail: `Verified open since NYC DOF ${liveReconciliation?.dofYear ?? latestDofYear} filing${liveReconciliation?.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}`
 								}}
 							>
 								Reopened · {liveReconciliation.businessName}
 							</span>
 							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation.dofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'demolished'}
 							<span
 								class="status-pill tone-redev"
 								use:cite={{
 									sources: ['dob_permits', 'dof_storefronts'],
-									detail: `Demolished for new construction since DOF ${liveReconciliation.dofYear}`
+									detail: `Demolished for new construction since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`
 								}}
 							>
 								Demolished · New construction
 							</span>
 							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation.dofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'redevelopment'}
 							<span
 								class="status-pill tone-redev"
 								use:cite={{
 									sources: ['dob_permits', 'dof_storefronts'],
-									detail: `Slated for redevelopment since DOF ${liveReconciliation.dofYear}`
+									detail: `Slated for redevelopment since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`
 								}}
 							>
 								Redevelopment site
 							</span>
 							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation.dofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if liveReconciliation?.status === 'closed' || liveReconciliation?.status === 'vacant'}
 							{#if closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial}
@@ -3840,7 +3894,7 @@
 									class="status-pill tone-mixed"
 									use:cite={{
 										sources: ['marshal_evictions', 'dof_storefronts'],
-										detail: `Commercial lockout at ${partialEvictionInfo.evictedSpace || 'one storefront space'} (${closingSignal.date || `post-DOF ${liveReconciliation.dofYear}`}); other ground-floor business(es) on this lot remain active`
+										detail: `Commercial lockout at ${partialEvictionInfo.evictedSpace || 'one storefront space'} (${closingSignal?.date || `post-DOF ${liveReconciliation?.dofYear ?? latestDofYear}`}); other ground-floor business(es) on this lot remain active`
 									}}
 								>
 									Mixed · Unit evicted
@@ -3850,28 +3904,28 @@
 									class="status-pill tone-vacant"
 									use:cite={{
 										source: 'marshal_evictions',
-										detail: closingSignal.detail || `Commercial eviction recorded since DOF ${liveReconciliation.dofYear}`,
-										asOf: closingSignal.date || undefined
+										detail: closingSignal?.detail || `Commercial eviction recorded since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`,
+										asOf: closingSignal?.date || undefined
 									}}
 								>
 									Commercial eviction
 								</span>
 							{:else if liveReconciliation.status === 'vacant'}
-								<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed vacant since DOF ${liveReconciliation.dofYear}` }}>
+								<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed vacant since DOF ${liveReconciliation?.dofYear ?? latestDofYear}` }}>
 									Vacant
 								</span>
 							{:else}
 								{@const cleanClosedName = (liveReconciliation.businessName || '')
 									.replace(/\s*·\s*(Commercial eviction|Closed|License inactive)\s*$/i, '')
 									.trim()}
-								<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed closed since DOF ${liveReconciliation.dofYear}` }}>
+								<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed closed since DOF ${liveReconciliation?.dofYear ?? latestDofYear}` }}>
 									{cleanClosedName && !/^commercial eviction/i.test(cleanClosedName)
 										? `Closed · Formerly ${cleanClosedName}`
 										: 'Closed'}
 								</span>
 							{/if}
 							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation.dofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
 							{/if}
 						{:else if (vacancyDiagnosis?.bbl === dossier.bbl && vacancyDiagnosis.archetype === 'opening_soon') || (aiFieldNote?.bbl === dossier.bbl && aiFieldNote.verdictTag && /buildout|opening|coming\s+soon/i.test(aiFieldNote.verdictTag))}
 							<span
@@ -3973,7 +4027,7 @@
 						{/if}
 						{#if arrivedFromSafety && blockSafetyContext && blockSafetyContext.segmentId === seg.id && blockSafetyContext.pedInjured + blockSafetyContext.cycInjured + blockSafetyContext.killed > 0}
 							<a
-								href="/cluster/{cluster.id}/block/{seg.id}?lens=safety"
+								href="{currentBlockUrl}?lens=safety"
 								class="status-pill tone-safety-ctx"
 								use:cite={{
 									source: 'nypd_collisions',
@@ -4005,14 +4059,18 @@
 										/>
 									{/if}
 								</span>
-								<span class="rf-sep" aria-hidden="true">·</span>
 							{/if}
-							<span class="rf-item rf-addr">
-								{focusedFrontage?.display || dossier.address}
-								{#if activeUnitCount >= 2}
-									<span class="rf-unit-note" use:cite={{ source: 'dof_storefronts', detail: `${activeUnitCount} ground-floor commercial units tracked on this tax lot` }}>· 1 of {activeUnitCount} storefronts</span>
+							{#if isTenantScopedView || (focusedFrontage && focusedFrontage.display !== heroTitle)}
+								{#if soleSpaceTenant}
+									<span class="rf-sep" aria-hidden="true">·</span>
 								{/if}
-							</span>
+								<span class="rf-item rf-addr">
+									{focusedFrontage?.display || dossier.address}
+									{#if activeUnitCount >= 2}
+										<span class="rf-unit-note" use:cite={{ source: 'dof_storefronts', detail: `${activeUnitCount} ground-floor commercial units tracked on this tax lot` }}>· 1 of {activeUnitCount} storefronts</span>
+									{/if}
+								</span>
+							{/if}
 							{#if focusedRestaurantPlace?.rating}
 								<span class="rf-sep" aria-hidden="true">·</span>
 								<span
@@ -4101,7 +4159,7 @@
 								<span class="ss-hint">Select one to switch view</span>
 							</div>
 							<div class="ss-tabs" role="tablist">
-								{#each unifiedStorefrontSwitcher.tabs as tab (tab.key)}
+								{#each unifiedStorefrontSwitcher?.tabs ?? [] as tab (tab.key)}
 									<button
 										type="button"
 										role="tab"
@@ -4259,7 +4317,7 @@
 
 							{#if xray.buildings.length > 0}
 								<div class="xr-list">
-									{#each xray.buildings as b}
+									{#each xray?.buildings ?? [] as b}
 										{#if b.href}
 											<a href={b.href} class="xr-row">
 												<div class="xr-b-info">
@@ -4320,9 +4378,9 @@
 								<summary
 									class="fl-summary"
 									use:cite={{
-										sources: sourcesForLiveSignal(openingSignal.sources),
-										detail: openingSignal.detail || openingSignal.label,
-										asOf: openingSignal.date || undefined
+										sources: sourcesForLiveSignal(openingSignal?.sources ?? []),
+										detail: openingSignal?.detail || openingSignal?.label,
+										asOf: openingSignal?.date || undefined
 									}}
 								>
 									<span class="fl-dot" aria-hidden="true"></span>
@@ -4338,7 +4396,7 @@
 								</summary>
 								{#if openingSignal.raw && openingSignal.raw.length > 0}
 									<ul class="fl-raw">
-										{#each openingSignal.raw as r}
+										{#each openingSignal?.raw ?? [] as r}
 											<li>
 												<code>{r.src}{r.date ? ` · ${r.date}` : ''}</code>
 												<span>{r.text}</span>
@@ -4354,9 +4412,9 @@
 								<summary
 									class="fl-summary"
 									use:cite={{
-										sources: sourcesForLiveSignal(closingSignal.sources),
-										detail: closingSignal.detail || closingSignal.label,
-										asOf: closingSignal.date || undefined
+										sources: sourcesForLiveSignal(closingSignal?.sources ?? []),
+										detail: closingSignal?.detail || closingSignal?.label,
+										asOf: closingSignal?.date || undefined
 									}}
 								>
 									<span
@@ -4385,7 +4443,7 @@
 								</summary>
 								{#if closingSignal.raw && closingSignal.raw.length > 0}
 									<ul class="fl-raw">
-										{#each closingSignal.raw as r}
+										{#each closingSignal?.raw ?? [] as r}
 											<li>
 												<code>{r.src}{r.date ? ` · ${r.date}` : ''}</code>
 												<span>{r.text}</span>
@@ -4397,25 +4455,25 @@
 						{/if}
 
 						{#if aiFieldNote}
-							{@const diagForBbl = vacancyDiagnosis && vacancyDiagnosis.bbl === dossier.bbl ? vacancyDiagnosis : null}
+							{@const diagForBbl = vacancyDiagnosis && vacancyDiagnosis.bbl === dossier?.bbl ? vacancyDiagnosis : null}
 							{@const archTone = diagForBbl ? VACANCY_ARCHETYPE_META[diagForBbl.archetype]?.tone ?? 'slate' : 'slate'}
 							<div class="fn-head">
 								<span
 									class="fn-kicker"
 									use:cite={{
 										source: 'ai_field_note',
-										detail: aiFieldNote.webGrounded
-											? `Synthesized from NYC public records, Google Places & ${aiFieldNote.citations.length} web sources`
+										detail: aiFieldNote?.webGrounded
+											? `Synthesized from NYC public records, Google Places & ${aiFieldNote?.citations?.length ?? 0} web sources`
 											: 'Synthesized from this building’s NYC public records'
 									}}
 								>
-									✦ {isResidentialOnly ? 'Building Note' : 'Field Note'}{aiFieldNote.webGrounded ? ' · NYC Records + Live Web' : ''}
+									✦ {isResidentialOnly ? 'Building Note' : 'Field Note'}{aiFieldNote?.webGrounded ? ' · NYC Records + Live Web' : ''}
 								</span>
 								{#if aiFieldVerifying}
 									<span class="fn-verdict verifying">Verifying live status…</span>
 								{:else if diagForBbl}
-									<span class="diag-pill tone-{archTone}" use:cite={{ source: 'ai_diagnosis', detail: diagForBbl.headline }}>{diagForBbl.archetypeLabel}</span>
-								{:else if aiFieldNote.verdictTag}
+									<span class="diag-pill tone-{archTone}" use:cite={{ source: 'ai_diagnosis', detail: diagForBbl?.headline }}>{diagForBbl.archetypeLabel}</span>
+								{:else if aiFieldNote?.verdictTag}
 									<span class="fn-verdict" use:cite={{ source: 'ai_field_note' }}>{aiFieldNote.verdictTag}</span>
 								{/if}
 							</div>
@@ -4463,7 +4521,7 @@
 									{/if}
 									{#if vacancyDiagnosis.evidence.length > 0}
 										<div class="diag-ev">
-											{#each vacancyDiagnosis.evidence as item}
+											{#each vacancyDiagnosis?.evidence ?? [] as item}
 												<span class="diag-chip">{item}</span>
 											{/each}
 										</div>
@@ -4486,7 +4544,7 @@
 											{aiFieldNote.citations.length} {aiFieldNote.citations.length === 1 ? 'source' : 'sources'} ▾
 										</summary>
 										<div class="web-cites">
-											{#each aiFieldNote.citations as c}
+											{#each aiFieldNote?.citations ?? [] as c}
 												<a
 													href={c.url}
 													target="_blank"
@@ -4512,7 +4570,7 @@
 											<p class="di-why">{droppedUnitSummary.why}</p>
 											{#if droppedUnitSummary.units.length > 0}
 												<div class="da-chips">
-													{#each droppedUnitSummary.units as u}
+													{#each droppedUnitSummary?.units ?? [] as u}
 														<span class="da-chip">{u}</span>
 													{/each}
 												</div>
@@ -4761,7 +4819,7 @@
 												</button>
 											</li>
 										{/if}
-										{#each roomLineage.chronologicalSteps as step, idx (`${step.name}:${idx}`)}
+										{#each roomLineage?.chronologicalSteps ?? [] as step, idx (`${step.name}:${idx}`)}
 											{@const tenure = formatStepTenure(step.years, step.current)}
 											<li class="htb-stop" class:is-current={step.current}>
 												<span class="htb-track" aria-hidden="true">
@@ -5096,7 +5154,7 @@
 							{/if}
 						</span>
 					</div>
-					<a href="/cluster/{cluster.id}/block/{seg.id}" class="rs-link">
+					<a href={currentBlockUrl} class="rs-link">
 						Walk this block →
 					</a>
 				</section>
@@ -5618,7 +5676,7 @@
 									</div>
 									{#if xray.buildings.filter((b) => !b.isCurrent).length > 0}
 										<div class="xr-list">
-											{#each xray.buildings.filter((b) => !b.isCurrent).slice(0, 6) as b}
+											{#each (xray?.buildings ?? []).filter((b) => !b.isCurrent).slice(0, 6) as b}
 												{#if b.href}
 													<a href={b.href} class="xr-row">
 														<div class="xr-b-info">
@@ -6248,7 +6306,7 @@
 										Raw NYC DOF storefront tax roll ({dossier.dofHistory.length} years · 2019–{latestDofYear})
 									</summary>
 									<div class="dof-list">
-										{#each dossier.dofHistory as yr (yr.year)}
+										{#each dossier?.dofHistory ?? [] as yr (yr.year)}
 											<div class="dof-row">
 												<div class="dr-yr">
 													<strong data-cite>{yr.year}</strong>
@@ -6286,13 +6344,17 @@
 				<section class="nearby-dining-strip surface" aria-label="Nearby notable dining">
 					<div class="nd-head">
 						<span class="kicker">Nearby notable dining in {cluster.name.split(':')[0]}</span>
-						<a href="/cluster/{cluster.id}?lens=dining" class="nd-all">
+						<a href="{currentClusterUrl}?lens=dining" class="nd-all">
 							Neighborhood Dining lens →
 						</a>
 					</div>
 					<div class="nd-list">
 						{#each nearbyDiningSpots as spot (spot.href)}
-							<a href={spot.href} class="nd-chip tone-{spot.tone}">
+							<a
+								href={spot.href}
+								class="nd-chip tone-{spot.tone}"
+								onmouseenter={() => warmBuilding(spot.bbl)}
+							>
 								<strong>{spot.name}</strong>
 								<span class="nd-tag">{spot.tag}</span>
 								<span class="nd-walk">{spot.mins} min</span>

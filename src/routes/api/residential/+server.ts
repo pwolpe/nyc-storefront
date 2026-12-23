@@ -5,6 +5,7 @@ import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
 import { lookupCannabisRaid } from '$lib/server/cannabisIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { buildingHref } from '$lib/urls';
 import {
 	computeLl97Exposure,
 	extractDobUnitRenovations,
@@ -344,7 +345,7 @@ function buildBlockComps(
 				medianPrice: medianOf(g.prices) || g.prices[0],
 				medianPsf: medianOf(g.psfs),
 				latestDate: g.latestDate,
-				href: hit ? `/cluster/${hit.loc.cid}/block/${hit.loc.sid}/building/${hit.bbl}` : null
+				href: hit ? buildingHref(hit.bbl, { address: g.address }) : null
 			};
 		});
 }

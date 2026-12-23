@@ -4,7 +4,14 @@
 	import { goto } from '$app/navigation';
 	import type { PageData } from './$types';
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
-	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
+	import {
+		clusterBriefClientCache,
+		getMergedLiveReconciliations,
+		rememberBlockRoute,
+		rememberBuildingRoute,
+		warmBlock
+	} from '$lib/clientCache';
+	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 	import { computeCurrentCityState } from '$lib/currentCityState';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import {
@@ -711,7 +718,7 @@
 			targets.push({
 				key: `bldg:${b}`,
 				aliases: expandStreetVariants(info.address, false),
-				href: `/cluster/${cluster.id}/block/${info.segId}/building/${b}`,
+				href: buildingHref(b, { address: info.address }),
 				title: `Inspect ${info.address} (${info.vacant}/${info.total} empty)`,
 				kind: 'building',
 				priority: 60 + Math.min(20, info.vacant * 2)
@@ -746,7 +753,11 @@
 			targets.push({
 				key: `street:${slug}`,
 				aliases: expandStreetVariants(info.streetName, unambiguousDir),
-				href: `/cluster/${cluster.id}/block/${info.segId}`,
+				href: blockHref({
+					borough: cluster.borough,
+					streetName: info.streetName,
+					between: info.between
+				}),
 				title: `Walk ${info.streetName} (${info.between}) · ${pct(info.rate, 0)} empty`,
 				kind: 'block',
 				priority: 35 + Math.min(10, info.vacant)
@@ -761,7 +772,7 @@
 			targets.push({
 				key: `cluster:${n.id}`,
 				aliases,
-				href: `/cluster/${n.id}`,
+				href: clusterHref(n),
 				title: `Open ${n.name} (${pct(n.vacancy_rate, 1)} vacancy)`,
 				kind: 'cluster',
 				priority: 25
@@ -778,7 +789,7 @@
 		name="description"
 		content="{cluster.vacant_storefronts} of {cluster.total_storefronts} storefronts empty across {cluster.segment_count} blocks in {cluster.borough}."
 	/>
-	<meta property="og:url" content="https://nycstorefront.com/cluster/{cluster.id}" />
+	<meta property="og:url" content="https://nycstorefront.com{clusterHref(cluster)}" />
 	<meta property="og:title" content="{cluster.name} · {pct(cluster.vacancy_rate, 1)} Vacant" />
 	<meta
 		property="og:description"
@@ -877,11 +888,12 @@
 								<div class="lens-rows">
 									{#each activeClusterHonors as h (h.bbl + h.name)}
 										<a
-											href="/cluster/{h.cid}/block/{h.sid}/building/{h.bbl}?tenant={encodeURIComponent(h.name)}"
+											href={buildingHref(h.bbl, { address: h.address, tenant: h.name })}
 											class="lens-row"
 											onmouseenter={() => {
 												highlightedSegId = h.sid;
 												highlightedDiningKey = `${h.bbl}:${h.name}`;
+												rememberBuildingRoute(h.bbl, h.cid, h.sid);
 											}}
 											onmouseleave={() => {
 												highlightedSegId = null;
@@ -905,11 +917,12 @@
 								<div class="lens-rows">
 									{#each pendingList.slice(0, 14) as r (r.bbl + r.name)}
 										<a
-											href="/cluster/{r.cid}/block/{r.sid}/building/{r.bbl}?tenant={encodeURIComponent(r.name)}"
+											href={buildingHref(r.bbl, { address: r.address, tenant: r.name })}
 											class="lens-row"
 											onmouseenter={() => {
 												highlightedSegId = r.sid;
 												highlightedDiningKey = `${r.bbl}:${r.name}`;
+												rememberBuildingRoute(r.bbl, r.cid, r.sid);
 											}}
 											onmouseleave={() => {
 												highlightedSegId = null;
@@ -933,11 +946,12 @@
 								<div class="lens-rows">
 									{#each openedList.slice(0, 20) as r (r.bbl + r.name)}
 										<a
-											href="/cluster/{r.cid}/block/{r.sid}/building/{r.bbl}?tenant={encodeURIComponent(r.name)}"
+											href={buildingHref(r.bbl, { address: r.address, tenant: r.name })}
 											class="lens-row"
 											onmouseenter={() => {
 												highlightedSegId = r.sid;
 												highlightedDiningKey = `${r.bbl}:${r.name}`;
+												rememberBuildingRoute(r.bbl, r.cid, r.sid);
 											}}
 											onmouseleave={() => {
 												highlightedSegId = null;
@@ -1004,10 +1018,14 @@
 								<span class="kicker">Dangerous Corners ({activeSafetyHotspots.length})</span>
 								<div class="lens-rows">
 									{#each activeSafetyHotspots.slice(0, 12) as h (h.sid + h.label)}
+										{@const hSeg = data.shard.segmentDetails?.[h.sid] ?? data.shard.segments.find((x) => x.id === h.sid)}
 										<a
-											href={withLens(`/cluster/${cluster.id}/block/${h.sid}`, 'safety')}
+											href={hSeg ? withLens(blockHref({ borough: cluster.borough, streetName: hSeg.streetName, between: hSeg.between }), 'safety') : withLens(clusterHref(cluster), 'safety')}
 											class="lens-row"
-											onmouseenter={() => (highlightedSegId = h.sid)}
+											onmouseenter={() => {
+												highlightedSegId = h.sid;
+												if (hSeg) rememberBlockRoute(cluster.borough, hSeg.streetName, hSeg.between, cluster.id, h.sid);
+											}}
 											onmouseleave={() => (highlightedSegId = null)}
 										>
 											<div class="lr-main">
@@ -1036,9 +1054,12 @@
 								<div class="lens-rows">
 									{#each safetyBlocks as item (item.s.id)}
 										<a
-											href={withLens(`/cluster/${cluster.id}/block/${item.s.id}`, 'safety')}
+											href={withLens(blockHref({ borough: cluster.borough, streetName: item.s.streetName, between: item.s.between }), 'safety')}
 											class="lens-row"
-											onmouseenter={() => (highlightedSegId = item.s.id)}
+											onmouseenter={() => {
+												highlightedSegId = item.s.id;
+												rememberBlockRoute(cluster.borough, item.s.streetName, item.s.between, cluster.id, item.s.id);
+											}}
 											onmouseleave={() => (highlightedSegId = null)}
 										>
 											<div class="lr-main">
@@ -1257,12 +1278,13 @@
 										{@const effVacant = adj?.vacant ?? s.vacant}
 										{@const isClosingTop = adj?.topKind === 'evicted' || adj?.topKind === 'closed'}
 										<a
-											href="/cluster/{cluster.id}/block/{s.id}"
+											href={blockHref({ borough: cluster.borough, streetName: s.streetName, between: s.between })}
 											class="hb-row"
 											class:active={highlightedSegId === s.id}
 											onmouseenter={() => {
 												highlightedStreetSlug = s.streetSlug;
 												highlightedSegId = s.id;
+												rememberBlockRoute(cluster.borough, s.streetName, s.between, cluster.id, s.id);
 												warmBlock(cluster.id, s.id);
 											}}
 											onmouseleave={() => {

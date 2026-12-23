@@ -1,11 +1,18 @@
 import { error } from '@sveltejs/kit';
 import { browser } from '$app/environment';
-import { blockLotsClientCache, buildingCache, getClusterShard } from '$lib/clientCache';
+import {
+	blockLotsClientCache,
+	buildingCache,
+	getClusterShard,
+	rememberBuildingRoute,
+	resolveBuildingRouteClient
+} from '$lib/clientCache';
 import type { PageLoad } from './$types';
 import type { BlockLot, BlockLotsResponse, BuildingDossier, ClusterShard } from '$lib/types';
 
 export interface DoorNeighbor {
 	bbl: string;
+	address: string;
 	label: string;
 	kind: BlockLot['kind'];
 	vacantCount: number;
@@ -47,6 +54,7 @@ export function _extractDoorNeighbors(
 				if (/^[1-5]\d{9}$/.test(side[i].bbl) && side[i].bbl !== targetBbl) {
 					prevBuilding = {
 						bbl: side[i].bbl,
+						address: side[i].address,
 						label: shortNeighborLabel(side[i]),
 						kind: side[i].kind,
 						vacantCount: side[i].vacantCount
@@ -58,6 +66,7 @@ export function _extractDoorNeighbors(
 				if (/^[1-5]\d{9}$/.test(side[i].bbl) && side[i].bbl !== targetBbl) {
 					nextBuilding = {
 						bbl: side[i].bbl,
+						address: side[i].address,
 						label: shortNeighborLabel(side[i]),
 						kind: side[i].kind,
 						vacantCount: side[i].vacantCount
@@ -96,21 +105,31 @@ export const load: PageLoad = async ({ params, fetch }) => {
 		throw error(400, `Invalid NYC BBL "${params.bbl}"`);
 	}
 
-	const lotsKey = `${params.id}:${params.segmentId}`;
+	let route = browser ? resolveBuildingRouteClient(params.bbl) : null;
+	if (!route) {
+		const r = await fetch(`/api/resolve-route?bbl=${encodeURIComponent(params.bbl)}`);
+		if (!r.ok) {
+			throw error(404, `Building "${params.bbl}" is outside mapped NYC commercial corridors`);
+		}
+		const resolved = (await r.json()) as { found?: boolean; cid?: string; sid?: string };
+		if (!resolved?.found || !resolved.cid || !resolved.sid) {
+			throw error(404, `Building "${params.bbl}" is outside mapped NYC commercial corridors`);
+		}
+		route = { cid: resolved.cid, sid: resolved.sid };
+		if (browser) rememberBuildingRoute(params.bbl, resolved.cid, resolved.sid);
+	}
+
+	const { cid, sid } = route;
+	const lotsKey = `${cid}:${sid}`;
 	const cachedLots = browser ? blockLotsClientCache.get(lotsKey) : null;
 	const cachedDossier = browser ? buildingCache.get(params.bbl) : null;
 
-	// Client-side navigation: enter the building page IMMEDIATELY using the cached cluster shard
-	// (0ms when coming from Search or Block) instead of blocking the whole transition for 2-3s on
-	// cold NYC API calls. The building page streams the dossier (joining any in-flight hover prefetch!)
-	// and fills in prev/next door neighbors asynchronously.
 	if (browser) {
-		const shard = await getClusterShard(params.id, fetch);
-		if (!shard) throw error(404, `Cluster "${params.id}" not found`);
-		const segment = shard.segmentDetails[params.segmentId];
-		if (!segment) {
-			throw error(404, `Block "${params.segmentId}" not found in cluster "${params.id}"`);
-		}
+		const shard = await getClusterShard(cid, fetch);
+		if (!shard) throw error(404, `Cluster "${cid}" not found`);
+		const segment = shard.segmentDetails[sid];
+		if (!segment) throw error(404, `Block "${sid}" not found in cluster "${cid}"`);
+
 		const { prevBuilding, nextBuilding, sidewalkLabel } = _extractDoorNeighbors(
 			cachedLots,
 			params.bbl
@@ -121,6 +140,7 @@ export const load: PageLoad = async ({ params, fetch }) => {
 					l.bbl === params.bbl ||
 					l.storefronts.some((sf) => (sf.bbl || '').split('.')[0].trim() === params.bbl)
 			) ?? null;
+
 		return {
 			shard,
 			segment,
@@ -134,9 +154,6 @@ export const load: PageLoad = async ({ params, fetch }) => {
 		};
 	}
 
-	// SSR (direct URL visits / crawlers / iMessage link previews): start all three in parallel.
-	// Warm server cache responds in ~25ms for complete SSR HTML; give SSR up to 1400ms so shared
-	// links (even cold residential lots) get their exact street address & status in og:title/og:image.
 	const initialAliases = findBblAliases(cachedLots, params.bbl);
 	const buildingApiUrl =
 		`/api/building?bbl=${encodeURIComponent(params.bbl)}` +
@@ -148,26 +165,21 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
 		]);
 
-	if (!/^[a-z0-9-]+$/i.test(params.id)) {
-		throw error(404, 'Cluster not found');
-	}
 	const [res, lotsRes, dossierRes] = await Promise.all([
-		fetch(`/data/clusters/${encodeURIComponent(params.id)}.json`),
+		fetch(`/data/clusters/${encodeURIComponent(cid)}.json`),
 		raceFast(
-			fetch(
-				`/api/block-lots?cluster=${encodeURIComponent(params.id)}&segment=${encodeURIComponent(params.segmentId)}`
-			),
+			fetch(`/api/block-lots?cluster=${encodeURIComponent(cid)}&segment=${encodeURIComponent(sid)}`),
 			1400
 		),
 		raceFast(fetch(buildingApiUrl), 1400)
 	]);
 
-	if (!res.ok) throw error(404, `Cluster "${params.id}" not found`);
+	if (!res.ok) throw error(404, `Cluster "${cid}" not found`);
 	const shard: ClusterShard = await res.json();
 
-	const segment = shard.segmentDetails[params.segmentId];
+	const segment = shard.segmentDetails[sid];
 	if (!segment) {
-		throw error(404, `Block "${params.segmentId}" not found in cluster "${params.id}"`);
+		throw error(404, `Block "${sid}" not found in cluster "${cid}"`);
 	}
 
 	let initialDossier: BuildingDossier | null = null;

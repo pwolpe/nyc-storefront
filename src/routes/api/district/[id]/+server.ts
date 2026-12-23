@@ -4,6 +4,7 @@ import { PersistentCache } from '$lib/server/cache';
 import { getAllLiveReconciliations } from '$lib/server/liveLedger';
 import { getOpeningsIndex } from '$lib/server/openingsIndex';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
+import { buildingHref } from '$lib/urls';
 import { socrataHeaders } from '$lib/server/socrata';
 import type { RequestHandler } from './$types';
 
@@ -139,7 +140,7 @@ async function buildDistrictScorecard(district: number): Promise<DistrictScoreca
 
 		const rec = live[bbl];
 		const sig = openings[bbl];
-		const href = `/cluster/${loc.cid}/block/${loc.sid}/building/${bbl}`;
+		const href = buildingHref(bbl, { address: loc.address });
 
 		if (rec?.status === 'reopened' || sig?.kind === 'reopened') {
 			reopenedCount++;

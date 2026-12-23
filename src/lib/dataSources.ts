@@ -179,7 +179,7 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 	},
 	google_places: {
 		id: 'google_places',
-		name: 'Google Places API (New)',
+		name: 'Google Places',
 		shortName: 'Google Maps',
 		agency: 'Google Maps Platform',
 		cadence: 'Live lookup (cached up to 48h)',

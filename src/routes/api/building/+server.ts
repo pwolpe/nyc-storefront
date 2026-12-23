@@ -156,7 +156,6 @@ async function fetchJsonSafe<T>(
 				signal: controller.signal,
 				headers
 			});
-			clearTimeout(timer);
 			if (res.ok) {
 				const data = await res.json();
 				if (Array.isArray(data)) return data;
@@ -169,11 +168,12 @@ async function fetchJsonSafe<T>(
 				return [];
 			}
 		} catch {
-			clearTimeout(timer);
 			if (attempt === retries || deadline - Date.now() < 1500) {
 				onFail?.();
 				return [];
 			}
+		} finally {
+			clearTimeout(timer);
 		}
 		await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
 	}
@@ -188,18 +188,19 @@ function isCacheable(d: BuildingDossier | null): d is BuildingDossier {
 }
 
 async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | null> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), timeoutMs);
 		const res = await globalThis.fetch(url, {
 			signal: controller.signal,
 			headers: { Accept: 'application/json' }
 		});
-		clearTimeout(timer);
 		if (!res.ok) return null;
 		return (await res.json()) as T;
 	} catch {
 		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 

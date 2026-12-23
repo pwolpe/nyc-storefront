@@ -17,6 +17,8 @@
 	import { withLens, type MapLens } from '$lib/lens';
 	import { getLivePeriodLabels, type AdjustedSegmentResult } from '$lib/currentVacancy';
 	import { pct } from '$lib/format';
+	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
+	import { rememberBlockRoute } from '$lib/clientCache';
 
 	interface Props {
 		shard: ClusterShard;
@@ -798,7 +800,7 @@
 				kind: 'michelin_star',
 				badge: `${stars} Michelin`,
 				sub: `${h.cuisine} · ${h.address}`,
-				href: `/cluster/${h.cid}/block/${h.sid}/building/${h.bbl}?tenant=${encodeURIComponent(h.name)}`,
+				href: buildingHref(h.bbl, { address: h.address, tenant: h.name }),
 				sid: h.sid,
 				r: 8.2,
 				color: '#ca8a04',
@@ -821,7 +823,7 @@
 				kind: 'bib_or_beard',
 				badge: h.michelin === 'bib-gourmand' ? 'Bib Gourmand' : 'James Beard',
 				sub: `${h.cuisine} · ${h.address}`,
-				href: `/cluster/${h.cid}/block/${h.sid}/building/${h.bbl}?tenant=${encodeURIComponent(h.name)}`,
+				href: buildingHref(h.bbl, { address: h.address, tenant: h.name }),
 				sid: h.sid,
 				r: 7.4,
 				color: '#be123c',
@@ -844,7 +846,7 @@
 				kind: isPending ? 'liquor_pending' : 'just_opened',
 				badge: isPending ? 'Liquor Pending' : 'Just Opened',
 				sub: it.previousTenant ? `Prev: ${it.previousTenant}` : it.address,
-				href: `/cluster/${it.cid}/block/${it.sid}/building/${it.bbl}?tenant=${encodeURIComponent(it.name)}`,
+				href: buildingHref(it.bbl, { address: it.address, tenant: it.name }),
 				sid: it.sid,
 				r: isPending ? 6.2 : 5.2,
 				color: isPending ? '#d97706' : '#059669',
@@ -952,7 +954,17 @@
 	}
 
 	function openBlock(seg: SegmentSummary) {
-		goto(withLens(`/cluster/${shard.cluster.id}/block/${seg.id}`, lens));
+		rememberBlockRoute(shard.cluster.borough, seg.streetName, seg.between, shard.cluster.id, seg.id);
+		goto(
+			withLens(
+				blockHref({
+					borough: shard.cluster.borough,
+					streetName: seg.streetName,
+					between: seg.between
+				}),
+				lens
+			)
+		);
 	}
 </script>
 
@@ -1082,11 +1094,11 @@
 							hoveredNeighborId = null;
 							onHoverNeighbor(null);
 						}}
-						onclick={() => goto(withLens(`/cluster/${item.nb.id}`, lens))}
+						onclick={() => goto(withLens(clusterHref(item.nb), lens))}
 						onkeydown={(e) => {
 							if (e.key === 'Enter' || e.key === ' ') {
 								e.preventDefault();
-								goto(withLens(`/cluster/${item.nb.id}`, lens));
+								goto(withLens(clusterHref(item.nb), lens));
 							}
 						}}
 					>
@@ -1411,11 +1423,11 @@
 								hoveredNeighborId = null;
 								onHoverNeighbor(null);
 							}}
-							onclick={() => goto(withLens(`/cluster/${item.nb.id}`, lens))}
+							onclick={() => goto(withLens(clusterHref(item.nb), lens))}
 							onkeydown={(e) => {
 								if (e.key === 'Enter' || e.key === ' ') {
 									e.preventDefault();
-									goto(withLens(`/cluster/${item.nb.id}`, lens));
+									goto(withLens(clusterHref(item.nb), lens));
 								}
 							}}
 						>

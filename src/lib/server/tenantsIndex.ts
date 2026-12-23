@@ -1,7 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { BlockTenantInfo, TenantRecord, TenantRelocationLink } from '$lib/types';
-import { foldTenantName, isGenericStorefrontName } from '$lib/tenantStatus';
+import type { BlockTenantInfo, DiningRadarItem, TenantRecord, TenantRelocationLink } from '$lib/types';
+import {
+	cleanPlaceDisplayName,
+	foldTenantName,
+	isGenericStorefrontName,
+	isPlaceVerifiedGroundFloor
+} from '$lib/tenantStatus';
+import { isRealGroundFloorPlace } from '$lib/stackingPlan';
+import { lotTruthCache } from './briefCache';
+import { getDiningHonorsIndex } from './diningHonorsIndex';
+import { getDiningRadarIndex } from './diningRadarIndex';
+import { buildingHref } from '$lib/urls';
 import { getBblLocationMap } from './pulseIndex';
 
 type CompactTenantSource = 'R' | 'L' | 'D' | 'G' | 'C';
@@ -149,7 +159,7 @@ export function findActiveRelocationForTenant(opts: {
 	return {
 		bbl: best.bbl,
 		address: best.address,
-		href: `/cluster/${best.cid}/block/${best.sid}/building/${best.bbl}?tenant=${encodeURIComponent(best.name)}`,
+		href: buildingHref(best.bbl, { address: best.address, tenant: best.name }),
 		distanceM: best.distanceM,
 		kind
 	};
@@ -186,5 +196,163 @@ export function lookupPrebakedTenants(bbls: Iterable<string>): Record<string, Bl
 			priorActivity: null
 		};
 	}
+	return out;
+}
+
+let radarByBblCache: Map<string, DiningRadarItem[]> | null = null;
+
+function getRadarByBbl(): Map<string, DiningRadarItem[]> {
+	if (radarByBblCache) return radarByBblCache;
+	const map = new Map<string, DiningRadarItem[]>();
+	for (const it of getDiningRadarIndex().items) {
+		if (!it.bbl || it.stage === 'buildout') continue;
+		const clean = it.bbl.split('.')[0].trim();
+		if (!clean) continue;
+		let list = map.get(clean);
+		if (!list) {
+			list = [];
+			map.set(clean, list);
+		}
+		list.push(it);
+	}
+	radarByBblCache = map;
+	return map;
+}
+
+function formatPlaceCategory(primaryType: string | null | undefined): string {
+	if (!primaryType) return 'Storefront';
+	const t = primaryType.toLowerCase();
+	if (
+		/(restaurant|cafe|coffee|bakery|bar|pub|pizza|sushi|ramen|steak|bistro|diner|ice_cream|dessert|juice|tea|bagel|sandwich|brunch|burger|seafood|noodle|taco|deli|food|meal|brewery|wine|cocktail)/.test(
+			t
+		)
+	) {
+		return primaryType
+			.replace(/_/g, ' ')
+			.replace(/\b([a-z])/g, (c) => c.toUpperCase());
+	}
+	return primaryType
+		.replace(/_/g, ' ')
+		.replace(/\b([a-z])/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Enriches block-level `tenantsByBbl` in ~0ms from in-memory/disk indexes:
+ * 1. Michelin & James Beard honors (prioritized first with `honor` badge — rescues unfiled mixed-use lots like Jeju Noodle Bar at 679 Greenwich St)
+ * 2. Dining Radar (just opened / liquor-pending spots)
+ * 3. Cached verified ground-floor Google Places from previously visited building pages (fills in non-licensed retail like boutiques, galleries, bookstores)
+ */
+export function enrichBlockTenantsWithHonorsAndPlaces(
+	byBbl: Record<string, BlockTenantInfo>,
+	bbls: Iterable<string>
+): Record<string, BlockTenantInfo> {
+	const honorsDb = getDiningHonorsIndex().byBbl;
+	const radarDb = getRadarByBbl();
+	const out: Record<string, BlockTenantInfo> = {};
+	for (const [k, v] of Object.entries(byBbl)) {
+		out[k] = { ...v, tenants: [...v.tenants] };
+	}
+
+	const ensure = (bbl: string): BlockTenantInfo => {
+		if (!out[bbl]) {
+			out[bbl] = { tenants: [], vacantYears: 0, vacantSinceYear: null, priorActivity: null };
+		}
+		return out[bbl];
+	};
+
+	for (const raw of bbls) {
+		const bbl = String(raw || '').split('.')[0].trim();
+		if (!/^[1-5]\d{9}$/.test(bbl)) continue;
+
+		const honors = honorsDb[bbl];
+		const radar = radarDb.get(bbl);
+		const lotTruth = lotTruthCache.get(bbl);
+
+		if (!honors?.length && !radar?.length && !lotTruth?.clientPlaces?.length) continue;
+
+		const info = ensure(bbl);
+		const foldKey = (s: string) => foldTenantName(s);
+		const findExistingIdx = (name: string) => {
+			const k = foldKey(name);
+			if (!k) return -1;
+			return info.tenants.findIndex((t) => {
+				const tk = foldKey(t.name);
+				return tk === k || (tk.length >= 5 && k.length >= 5 && (tk.includes(k) || k.includes(tk)));
+			});
+		};
+
+		// 1. Michelin / James Beard honors — always bubble to front and tag with honor tier
+		if (honors?.length) {
+			for (const h of honors) {
+				const honorKind: TenantRecord['honor'] = h.michelin
+					? h.michelin === 'bib-gourmand'
+						? 'bib'
+						: 'michelin'
+					: h.jamesBeard
+						? 'beard'
+						: null;
+				const idx = findExistingIdx(h.name);
+				if (idx !== -1) {
+					const existing = info.tenants[idx];
+					const upgraded: TenantRecord = {
+						...existing,
+						status: 'active',
+						honor: honorKind
+					};
+					info.tenants.splice(idx, 1);
+					info.tenants.unshift(upgraded);
+				} else {
+					info.tenants.unshift({
+						name: h.name,
+						category: h.cuisine || 'Restaurant',
+						source: 'HONOR',
+						status: 'active',
+						lastDate: null,
+						honor: honorKind
+					});
+				}
+			}
+		}
+
+		// 2. Dining Radar (just opened / liquor pending)
+		if (radar?.length) {
+			for (const r of radar) {
+				if (!r.name || findExistingIdx(r.name) !== -1) continue;
+				info.tenants.push({
+					name: r.name,
+					category: r.stage === 'liquor_pending' ? 'Restaurant (Liquor Pending)' : 'Restaurant',
+					source: 'DOHMH',
+					status: 'active',
+					lastDate: r.date || null
+				});
+			}
+		}
+
+		// 3. Cached verified ground-floor Google Places (fills in non-licensed retail like boutiques, galleries, cafes)
+		if (lotTruth?.clientPlaces?.length) {
+			const verifiedPlaces = lotTruth.clientPlaces
+				.filter((p) =>
+					isPlaceVerifiedGroundFloor(p, lotTruth.tenantResolution, isRealGroundFloorPlace)
+				)
+				.sort((a, b) => (b.reviewCount ?? 0) - (a.reviewCount ?? 0));
+
+			for (const p of verifiedPlaces) {
+				const displayName = cleanPlaceDisplayName(p.name) || p.name;
+				if (!displayName || displayName.length < 2 || findExistingIdx(displayName) !== -1) continue;
+				info.tenants.push({
+					name: displayName,
+					category: formatPlaceCategory(p.primaryType),
+					source: 'PLACES',
+					status: 'active',
+					lastDate: null
+				});
+			}
+		}
+
+		if (info.tenants.length > 4) {
+			info.tenants = info.tenants.slice(0, 4);
+		}
+	}
+
 	return out;
 }

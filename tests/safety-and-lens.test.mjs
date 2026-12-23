@@ -16,7 +16,10 @@ test('parseMapLens and withLens keep default storefront URLs clean and carry din
 
 	assert.equal(withLens('/cluster/c-207', 'storefronts'), '/cluster/c-207');
 	assert.equal(withLens('/cluster/c-207', 'dining'), '/cluster/c-207?lens=dining');
-	assert.equal(withLens('/cluster/c-207/block/seg-1', 'safety'), '/cluster/c-207/block/seg-1?lens=safety');
+	assert.equal(
+		withLens('/block/manhattan/bleecker-st/grove-st-to-barrow-st', 'safety'),
+		'/block/manhattan/bleecker-st/grove-st-to-barrow-st?lens=safety'
+	);
 	assert.equal(withLens('/cluster/c-207?foo=1', 'dining'), '/cluster/c-207?foo=1&lens=dining');
 	assert.equal(withLens('/cluster/c-207?lens=dining#top', 'safety'), '/cluster/c-207?lens=safety#top');
 });

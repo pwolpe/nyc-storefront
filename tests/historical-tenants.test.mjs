@@ -179,7 +179,7 @@ test('buildRoomLineage orders Somssi <- Acru <- Mermaid Mexicana <- Mermaid Oyst
 			relocatedTo: {
 				bbl: '1005260025',
 				address: '188 Bleecker St',
-				href: '/cluster/c-207/block/seg-58053/building/1005260025?tenant=Mermaid%20Oyster%20Bar',
+				href: '/building/1005260025/188-bleecker-st?tenant=Mermaid%20Oyster%20Bar',
 				distanceM: 52,
 				kind: 'nearby_move'
 			}

@@ -9,16 +9,25 @@
 		SegmentSummary
 	} from '$lib/types';
 	import { pct, rateTone, deltaPts, deltaTone } from '$lib/format';
-	import { getClusterShard, warmAcris, warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
+	import {
+		getClusterShard,
+		rememberBlockRoute,
+		rememberBuildingRoute,
+		warmAcris,
+		warmBuilding,
+		warmClusterShard,
+		warmResidential
+	} from '$lib/clientCache';
 	import { frontageSlugFromAddress } from '$lib/buildingSpaces';
 	import { parseManagerSearchQuery } from '$lib/managingAgent';
 	import { withLens, type MapLens } from '$lib/lens';
+	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 
 	interface Props {
 		cityRate: number;
 		clustersData: ClustersFile;
 		cluster?: { id: string; name: string; rate: number } | null;
-		block?: { id: string; label: string; rate: number } | null;
+		block?: { id: string; label: string; rate: number; href?: string } | null;
 		building?: { bbl: string; label: string } | null;
 		section?: string | null;
 		lens?: MapLens;
@@ -425,21 +434,35 @@
 
 			if (bestSeg && bestScore < 0.0025) {
 				if (/^[1-5]\d{9}$/.test(preferredBbl)) {
-					const qs = new URLSearchParams();
 					const spaceSlug = searchedAddress ? frontageSlugFromAddress(searchedAddress) : '';
-					if (spaceSlug) qs.set('space', spaceSlug);
-					if (tenantHint) qs.set('tenant', tenantHint);
-					const suffix = qs.toString() ? `?${qs.toString()}` : '';
-					await goto(`/cluster/${cid}/block/${bestSeg.id}/building/${preferredBbl}${suffix}`);
+					rememberBuildingRoute(preferredBbl, cid, bestSeg.id);
+					await goto(
+						buildingHref(preferredBbl, {
+							address: searchedAddress,
+							space: spaceSlug || null,
+							tenant: tenantHint || null
+						})
+					);
 				} else {
-					await goto(withLens(`/cluster/${cid}/block/${bestSeg.id}`, lens));
+					const boro = shard.cluster.borough || hitCluster.properties.borough;
+					rememberBlockRoute(boro, bestSeg.streetName, bestSeg.between, cid, bestSeg.id);
+					await goto(
+						withLens(
+							blockHref({
+								borough: boro,
+								streetName: bestSeg.streetName,
+								between: bestSeg.between
+							}),
+							lens
+						)
+					);
 				}
 				closeSearch();
 				return true;
 			}
 		}
 
-		await goto(withLens(`/cluster/${cid}`, lens));
+		await goto(withLens(clusterHref(hitCluster.properties), lens));
 		closeSearch();
 		return true;
 	}
@@ -585,7 +608,7 @@
 		if (!/^\d/.test(q) && localClusters.length > 0 && geoHits.length === 0) {
 			const c = localClusters[0].c;
 			closeSearch();
-			await goto(`/cluster/${c.id}`);
+			await goto(clusterHref(c));
 			return;
 		}
 
@@ -741,12 +764,12 @@
 			items.push({ id: navId, run: () => selectGeoHit(hit, navId) });
 		}
 		for (let i = 0; i < localClusters.length; i++) {
-			const cid = localClusters[i].c.id;
+			const c = localClusters[i].c;
 			items.push({
 				id: `cluster:${i}`,
 				run: async () => {
 					closeSearch();
-					await goto(withLens(`/cluster/${cid}`, lens));
+					await goto(withLens(clusterHref(c), lens));
 				}
 			});
 		}
@@ -903,7 +926,7 @@
 
 			{#if cluster}
 				<span class="sep" aria-hidden="true">/</span>
-				<a href={withLens(`/cluster/${cluster.id}`, lens)} class="crumb" class:current={!block} title={cluster.name}>
+				<a href={withLens(clusterHref(cluster), lens)} class="crumb" class:current={!block} title={cluster.name}>
 					<span class="crumb-name">{cluster.name}</span>
 					<span class="rate-mono {rateTone(cluster.rate)}">{pct(cluster.rate, 1)}</span>
 				</a>
@@ -913,7 +936,7 @@
 				<span class="sep" aria-hidden="true">/</span>
 				{#if building}
 					<a
-						href={withLens(`/cluster/${cluster.id}/block/${block.id}`, lens)}
+						href={withLens(block.href || clusterHref(cluster), lens)}
 						class="crumb"
 						title={block.label}
 					>
@@ -1321,7 +1344,7 @@
 								{#each localClusters as { c, matchedStreet }, i}
 									{@const navId = `cluster:${i}`}
 									<a
-										href="/cluster/{c.id}"
+										href={clusterHref(c)}
 										role="option"
 										aria-selected={activeNavId === navId}
 										data-nav-id={navId}

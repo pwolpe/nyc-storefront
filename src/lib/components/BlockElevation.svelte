@@ -1,16 +1,19 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { warmBlock, warmBuilding } from '$lib/clientCache';
+	import { rememberBlockRoute, rememberBuildingRoute, warmBlock, warmBuilding } from '$lib/clientCache';
 	import { withLens, type MapLens } from '$lib/lens';
+	import { blockHref, buildingHref } from '$lib/urls';
 	import type {
 		BlockLot,
 		BlockNavLinks,
 		BlockNavTarget,
 		BlockTenantInfo,
 		ClosingSignal,
+		ClustersFile,
 		LiveReconciliation,
 		OpeningSignal,
+		SafetyHotspot,
 		SegmentDetail,
 		SegmentSummary,
 		TenantRecord
@@ -21,6 +24,18 @@
 		getLivePeriodLabels,
 		type AdjustedLotResult
 	} from '$lib/currentVacancy';
+
+	interface BlockSafetyPayload {
+		segmentId: string;
+		sinceDate: string;
+		latestCrashDate: string;
+		segment: { pedInjured: number; cycInjured: number; killed: number; crashes: number };
+		hotspots: SafetyHotspot[];
+		neighbors?: Record<
+			string,
+			{ pedInjured: number; cycInjured: number; killed: number; crashes: number }
+		>;
+	}
 
 	interface Props {
 		segment: SegmentDetail;
@@ -36,8 +51,15 @@
 		plutoLoaded: boolean;
 		loading: boolean;
 		clusterId: string;
+		borough?: string;
+		clustersData?: ClustersFile | null;
 		lens?: MapLens;
 		diningBbls?: Set<string>;
+		safetyData?: BlockSafetyPayload | null;
+		vzCorridorName?: string | null;
+		vzPriorityCorner?: string | null;
+		vzSegmentCorridor?: Record<string, string>;
+		vzSegmentCorner?: Record<string, string>;
 	}
 
 	let {
@@ -54,8 +76,15 @@
 		plutoLoaded,
 		loading,
 		clusterId,
+		borough = 'Manhattan',
+		clustersData = null,
 		lens = 'storefronts',
-		diningBbls = new Set()
+		diningBbls = new Set(),
+		safetyData = null,
+		vzCorridorName = null,
+		vzPriorityCorner = null,
+		vzSegmentCorridor = {},
+		vzSegmentCorner = {}
 	}: Props = $props();
 
 	const liveLabels = $derived(getLivePeriodLabels(dofYear));
@@ -175,6 +204,36 @@
 		});
 	});
 
+	function navTargetBorough(target: BlockNavTarget): string {
+		if (clustersData) {
+			const hit = clustersData.clusters.features.find((f) => f.properties.id === target.clusterId);
+			if (hit?.properties?.borough) return hit.properties.borough;
+		}
+		return borough;
+	}
+
+	function navTargetHref(target: BlockNavTarget): string {
+		return withLens(
+			blockHref({
+				borough: navTargetBorough(target),
+				streetName: target.streetName,
+				between: target.between
+			}),
+			lens
+		);
+	}
+
+	function primeNavTarget(target: BlockNavTarget) {
+		rememberBlockRoute(
+			navTargetBorough(target),
+			target.streetName,
+			target.between,
+			target.clusterId,
+			target.segId
+		);
+		warmBlock(target.clusterId, target.segId);
+	}
+
 	onMount(() => {
 		const onKey = (e: KeyboardEvent) => {
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -183,16 +242,20 @@
 
 			if (e.key === 'ArrowLeft' && spatialNav.left) {
 				e.preventDefault();
-				goto(withLens(`/cluster/${spatialNav.left.clusterId}/block/${spatialNav.left.segId}`, lens));
+				primeNavTarget(spatialNav.left);
+				goto(navTargetHref(spatialNav.left));
 			} else if (e.key === 'ArrowRight' && spatialNav.right) {
 				e.preventDefault();
-				goto(withLens(`/cluster/${spatialNav.right.clusterId}/block/${spatialNav.right.segId}`, lens));
+				primeNavTarget(spatialNav.right);
+				goto(navTargetHref(spatialNav.right));
 			} else if (e.key === 'ArrowUp' && spatialNav.up) {
 				e.preventDefault();
-				goto(withLens(`/cluster/${spatialNav.up.clusterId}/block/${spatialNav.up.segId}`, lens));
+				primeNavTarget(spatialNav.up);
+				goto(navTargetHref(spatialNav.up));
 			} else if (e.key === 'ArrowDown' && spatialNav.down) {
 				e.preventDefault();
-				goto(withLens(`/cluster/${spatialNav.down.clusterId}/block/${spatialNav.down.segId}`, lens));
+				primeNavTarget(spatialNav.down);
+				goto(navTargetHref(spatialNav.down));
 			} else if (e.key === ' ' && timelineYears.length >= 2) {
 				if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return;
 				e.preventDefault();
@@ -374,14 +437,180 @@
 			}
 			if (!priorActivity && info.priorActivity) priorActivity = info.priorActivity;
 			for (const t of info.tenants) {
-				const key = t.name.toLowerCase();
+				const key = t.name.toLowerCase().replace(/[^a-z0-9]/g, '');
 				if (!seen.has(key)) {
 					seen.add(key);
 					tenants.push(t);
 				}
 			}
 		}
-		return { tenants: tenants.slice(0, 3), vacantYears, vacantSinceYear, priorActivity };
+		// Keep Michelin/Beard honors first, then active, then recent, then former
+		const rank = { active: 3, recent: 2, former: 1 };
+		tenants.sort(
+			(a, b) =>
+				(b.honor ? 1 : 0) - (a.honor ? 1 : 0) ||
+				rank[b.status] - rank[a.status] ||
+				(b.lastDate || '').localeCompare(a.lastDate || '')
+		);
+		return { tenants: tenants.slice(0, 4), vacantYears, vacantSinceYear, priorActivity };
+	}
+
+	const FOOD_CATEGORY_RE =
+		/\b(restaurant|food|drink|cafe|coffee|bakery|bar|pub|pizza|sushi|ramen|steak|bistro|diner|ice\s*cream|dessert|juice|tea|bagel|sandwich|brunch|burger|seafood|noodle|taco|korean|japanese|italian|french|chinese|mexican|thai|indian|mediterranean|american|spanish|tapas|wine\s*bar|cocktail|brewery|deli|trattoria|osteria|pizzeria|taqueria|patisserie|gelato)\b/i;
+
+	function isFoodTenant(t: TenantRecord): boolean {
+		if (t.honor || t.source === 'HONOR' || t.source === 'DOHMH' || t.source === 'DINING_OUT') {
+			return true;
+		}
+		if (t.source === 'PLACES' && FOOD_CATEGORY_RE.test(t.category || '')) {
+			return true;
+		}
+		return false;
+	}
+
+	type StorefrontCategory = 'vacant' | 'mixed' | 'dining' | 'retail' | 'none';
+
+	function classifyLotStorefront(
+		lot: BlockLot,
+		ctx: ReturnType<typeof getLotContext>
+	): StorefrontCategory {
+		if (lot.kind === 'vacant') return 'vacant';
+		if (lot.kind === 'mixed') return 'mixed';
+		const activeOrRecent = ctx.tenants.filter(
+			(t) => t.status === 'active' || t.status === 'recent'
+		);
+		const hasDiningTenant = activeOrRecent.some(isFoodTenant);
+		if (lot.kind === 'occupied') {
+			return hasDiningTenant ? 'dining' : 'retail';
+		}
+		// Unfiled mixed-use / residential buildings that DO have a confirmed active ground-floor business
+		// (e.g. Jeju Noodle Bar at 679 Greenwich St) should show their storefront band instead of looking blank!
+		if (hasDiningTenant) return 'dining';
+		if (activeOrRecent.length > 0 || lot.kind === 'commercial') return 'retail';
+		return 'none';
+	}
+
+	function lotHonor(lot: BlockLot, ctx: ReturnType<typeof getLotContext>): TenantRecord['honor'] {
+		return ctx.tenants.find((t) => Boolean(t.honor))?.honor ?? null;
+	}
+
+	function activeTenantCount(ctx: ReturnType<typeof getLotContext>): number {
+		return ctx.tenants.filter((t) => t.status === 'active' || t.status === 'recent').length;
+	}
+
+	function safetyLevel(
+		stats: { pedInjured: number; cycInjured: number; killed: number; crashes: number } | null | undefined,
+		hasPriority = false
+	): 'fatal' | 'high' | 'warn' | 'safe' {
+		if (stats) {
+			if (stats.killed > 0) return 'fatal';
+			const inj = stats.pedInjured + stats.cycInjured;
+			if (inj >= 4) return 'high';
+			if (inj >= 1 || stats.crashes >= 1) return 'warn';
+		}
+		if (hasPriority) return 'warn';
+		return 'safe';
+	}
+
+	function normCrossStreet(raw: string | null | undefined): string {
+		return (raw || '')
+			.toLowerCase()
+			.replace(/\bavenue of the americas\b/g, '6 ave')
+			.replace(/\bstreet\b/g, 'st')
+			.replace(/\bavenue\b/g, 'ave')
+			.replace(/\bwest\b/g, 'w')
+			.replace(/\beast\b/g, 'e')
+			.replace(/\bsouth\b/g, 's')
+			.replace(/\bnorth\b/g, 'n')
+			.replace(/\b(\d+)(?:st|nd|rd|th)\b/g, '$1')
+			.replace(/[^a-z0-9]/g, '');
+	}
+
+	function cornerSafetyForEnd(
+		endLabel: string,
+		turnTarget: BlockNavTarget | null
+	): {
+		level: 'fatal' | 'high' | 'warn' | 'safe';
+		badge: string | null;
+		title: string;
+	} {
+		const normEnd = normCrossStreet(endLabel);
+		const matchingHotspots = (safetyData?.hotspots ?? []).filter((h) => {
+			if (!normEnd || normEnd.length < 3) return false;
+			return normCrossStreet(h.label).includes(normEnd);
+		});
+		const hotspot = matchingHotspots[0] ?? null;
+		const turnStats = turnTarget?.segId ? safetyData?.neighbors?.[turnTarget.segId] ?? null : null;
+		const isPriorityCorner = Boolean(
+			(vzPriorityCorner && normEnd && normCrossStreet(vzPriorityCorner).includes(normEnd)) ||
+				(turnTarget?.segId && vzSegmentCorner[turnTarget.segId])
+		);
+
+		const killed = Math.max(hotspot?.killed ?? 0, turnStats?.killed ?? 0);
+		const inj = Math.max(
+			hotspot ? hotspot.pedInjured + hotspot.cycInjured : 0,
+			turnStats ? turnStats.pedInjured + turnStats.cycInjured : 0
+		);
+
+		let level: 'fatal' | 'high' | 'warn' | 'safe' = 'safe';
+		if (killed > 0) level = 'fatal';
+		else if (inj >= 4) level = 'high';
+		else if (inj >= 1 || isPriorityCorner) level = 'warn';
+
+		let badge: string | null = null;
+		if (killed > 0) badge = `${killed} fatal`;
+		else if (inj > 0) badge = `${inj} inj`;
+		else if (isPriorityCorner) badge = 'DOT';
+
+		const parts: string[] = [`Corner: ${endLabel}`];
+		if (hotspot) {
+			parts.push(
+				`Hotspot (${hotspot.label}): ${hotspot.pedInjured} ped, ${hotspot.cycInjured} cyc${hotspot.killed > 0 ? `, ${hotspot.killed} fatal` : ''} (24 mo)`
+			);
+		} else if (turnStats && (inj > 0 || killed > 0)) {
+			parts.push(
+				`Crossing block: ${turnStats.pedInjured} ped, ${turnStats.cycInjured} cyc${turnStats.killed > 0 ? `, ${turnStats.killed} fatal` : ''} (24 mo)`
+			);
+		}
+		if (isPriorityCorner) parts.push('NYC DOT Vision Zero Priority Corner');
+		if (turnTarget) parts.push(`Click to turn onto ${turnTarget.streetName}`);
+
+		return { level, badge, title: parts.join(' · ') };
+	}
+
+	const blockRoadSafety = $derived.by(() => {
+		const segStats = safetyData?.segment ?? null;
+		const level = safetyLevel(segStats, Boolean(vzCorridorName));
+		const inj = segStats ? segStats.pedInjured + segStats.cycInjured : 0;
+		const killed = segStats?.killed ?? 0;
+		let summary: string | null = null;
+		if (segStats) {
+			if (killed > 0) {
+				summary = `${killed} fatal · ${inj} inj (24m)`;
+			} else if (inj > 0) {
+				summary = `${segStats.pedInjured} ped · ${segStats.cycInjured} cyc (24m)`;
+			} else {
+				summary = '0 injuries (24m)';
+			}
+		}
+		return { level, summary, isCorridor: Boolean(vzCorridorName) };
+	});
+
+	function navArrowSafety(target: BlockNavTarget | null): {
+		level: 'fatal' | 'high' | 'warn' | 'safe';
+		note: string;
+	} {
+		if (lens !== 'safety' || !target) return { level: 'safe', note: '' };
+		const st = safetyData?.neighbors?.[target.segId] ?? null;
+		const hasVz = Boolean(vzSegmentCorridor[target.segId] || vzSegmentCorner[target.segId]);
+		const level = safetyLevel(st, hasVz);
+		const bits: string[] = [];
+		if (st && (st.killed > 0 || st.pedInjured + st.cycInjured > 0)) {
+			const inj = st.pedInjured + st.cycInjured;
+			bits.push(st.killed > 0 ? `${st.killed} fatal, ${inj} inj` : `${inj} inj`);
+		}
+		if (hasVz) bits.push('DOT 2029');
+		return { level, note: bits.length ? ` · ${bits.join(' · ')}` : '' };
 	}
 
 	function vacancyStreakLabel(ctx: ReturnType<typeof getLotContext>): string | null {
@@ -504,10 +733,12 @@
 		return lot.address.split(' ')[0] || '—';
 	}
 
-	function kindBadge(lot: BlockLot): string {
+	function kindBadge(lot: BlockLot, sfCat?: StorefrontCategory): string {
 		if (lot.kind === 'vacant') return `${lot.vacantCount} Vacant`;
-		if (lot.kind === 'occupied') return `${lot.occupiedCount} Open`;
+		if (lot.kind === 'occupied') return sfCat === 'dining' ? `${lot.occupiedCount} Dining` : `${lot.occupiedCount} Open`;
 		if (lot.kind === 'mixed') return `${lot.occupiedCount} Open · ${lot.vacantCount} Vacant`;
+		if (sfCat === 'dining') return 'Dining';
+		if (sfCat === 'retail' && lot.kind === 'residential') return 'Storefront';
 		if (lot.kind === 'residential') return 'Residential';
 		if (lot.kind === 'civic') return 'Civic';
 		if (lot.kind === 'park') return 'Park';
@@ -557,9 +788,7 @@
 		}
 		const lotCtx = getLotContext(lot);
 		return lotCtx.tenants.some(
-			(t) =>
-				(t.status === 'active' || t.status === 'recent') &&
-				(t.source === 'DOHMH' || t.source === 'DINING_OUT')
+			(t) => (t.status === 'active' || t.status === 'recent') && isFoodTenant(t)
 		);
 	}
 
@@ -567,23 +796,21 @@
 		selectedLotId = lot.id;
 		const cleanBbl = (lot.bbl || '').split('.')[0].trim();
 		if (!/^[1-5]\d{9}$/.test(cleanBbl)) return;
-		const base = `/cluster/${clusterId}/block/${segment.id}/building/${cleanBbl}`;
+		rememberBuildingRoute(cleanBbl, clusterId, segment.id);
 		if (lens === 'safety') {
-			goto(`${base}?from=safety`);
+			goto(buildingHref(cleanBbl, { address: lot.address, from: 'safety' }));
 			return;
 		}
 		if (lens === 'dining') {
 			const foodTenant = getLotContext(lot).tenants.find(
-				(t) =>
-					(t.status === 'active' || t.status === 'recent') &&
-					(t.source === 'DOHMH' || t.source === 'DINING_OUT')
+				(t) => (t.status === 'active' || t.status === 'recent') && isFoodTenant(t)
 			);
 			if (foodTenant?.name) {
-				goto(`${base}?tenant=${encodeURIComponent(foodTenant.name)}`);
+				goto(buildingHref(cleanBbl, { address: lot.address, tenant: foodTenant.name }));
 				return;
 			}
 		}
-		goto(base);
+		goto(buildingHref(cleanBbl, { address: lot.address }));
 	}
 
 	const rawEndA = $derived(flipHoriz ? segment.endB : segment.endA);
@@ -594,14 +821,35 @@
 	const rightCompass = $derived(segment.isHoriz ? 'E' : 'N');
 	const sideALabel = $derived(segment.sideLabels[0] || (segment.isHoriz ? 'North' : 'West'));
 	const sideBLabel = $derived(segment.sideLabels[1] || (segment.isHoriz ? 'South' : 'East'));
+	const leftCornerSafety = $derived(
+		lens === 'safety' ? cornerSafetyForEnd(endALabel, spatialNav.turnLeft) : null
+	);
+	const rightCornerSafety = $derived(
+		lens === 'safety' ? cornerSafetyForEnd(endBLabel, spatialNav.turnRight) : null
+	);
 
 	// Interactive legend spotlight filter: click any legend pill to isolate matching buildings on the block
-	type SpotlightKey = 'vacant' | 'chronic' | 'closed' | 'reopened' | 'redev' | 'filing' | 'occupied' | 'mixed' | 'residential' | 'rentstab' | 'civic';
+	type SpotlightKey =
+		| 'vacant'
+		| 'chronic'
+		| 'closed'
+		| 'reopened'
+		| 'redev'
+		| 'filing'
+		| 'dining'
+		| 'honor'
+		| 'retail'
+		| 'mixed'
+		| 'residential'
+		| 'rentstab'
+		| 'civic';
 	let spotlight = $state<SpotlightKey | null>(null);
 
 	$effect(() => {
 		const _sid = segment.id;
+		const _lens = lens;
 		void _sid;
+		void _lens;
 		spotlight = null;
 	});
 
@@ -612,6 +860,7 @@
 		const isClosed = Boolean(lotClosing);
 		const isRedev = isRedevOpening(lotOpening);
 		const lotCtx = getLotContext(lot);
+		const sfCat = classifyLotStorefront(lot, lotCtx);
 		const yrStreak = !isViewingNow && selectedYear < latestAvailYear ? lotStreakAtYear(lot, selectedYear) : lotCtx.vacantYears;
 		const isChronic = lot.vacantCount > 0 && yrStreak >= 3 && !isReopened && !isRedev && !isClosed;
 		if (key === 'closed') return isClosed;
@@ -620,21 +869,41 @@
 		if (key === 'filing') return Boolean(lotOpening && !isReopened && !isRedev);
 		if (key === 'chronic') return isChronic;
 		if (key === 'vacant') return lot.kind === 'vacant' || lot.vacantCount > 0;
-		if (key === 'occupied') return lot.kind === 'occupied';
+		if (key === 'honor') return Boolean(lotHonor(lot, lotCtx));
+		if (key === 'dining') return sfCat === 'dining' || (lens === 'dining' && isLotDining(lot));
+		if (key === 'retail') return sfCat === 'retail';
 		if (key === 'mixed') return lot.kind === 'mixed';
-		if (key === 'residential') return lot.kind === 'residential';
+		if (key === 'residential') return sfCat === 'none' && lot.kind === 'residential';
 		if (key === 'rentstab') return (lot.rentStabUnits ?? 0) > 0;
-		if (key === 'civic') return lot.kind === 'civic' || lot.kind === 'park';
+		if (key === 'civic') return sfCat === 'none' && (lot.kind === 'civic' || lot.kind === 'park');
 		return true;
 	}
 
 	const legendGroups = $derived.by(() => {
 		const all = [...displaySideA, ...displaySideB];
+		const mapGroup = (
+			defs: Array<{ key: SpotlightKey; sw: string; label: string; title: string }>
+		) =>
+			defs
+				.map((d) => ({ ...d, count: all.filter((l) => lotMatchesSpotlight(l, d.key)).length }))
+				.filter((d) => d.count > 0);
+
+		if (lens === 'dining') {
+			return {
+				status: mapGroup([
+					{ key: 'honor', sw: 'honor', label: '★ Michelin / Beard', title: 'Michelin Guide & James Beard honored restaurants' },
+					{ key: 'dining', sw: 'dining', label: 'Restaurant / Bar', title: 'Active dining & hospitality storefronts' }
+				]),
+				signals: [] as Array<{ key: SpotlightKey; sw: string; label: string; title: string; count: number }>
+			};
+		}
+
 		const statusDefs: Array<{ key: SpotlightKey; sw: string; label: string; title: string }> = [
-			{ key: 'vacant', sw: 'vacant', label: 'Vacant', title: 'Vacant storefronts' },
-			{ key: 'occupied', sw: 'occupied', label: 'Open', title: 'Occupied storefronts' },
+			{ key: 'vacant', sw: 'vacant', label: 'Empty', title: 'Vacant storefronts' },
+			{ key: 'dining', sw: 'dining', label: 'Dining', title: 'Restaurants, cafes & bars' },
+			{ key: 'retail', sw: 'occupied', label: 'Retail / Other', title: 'Non-restaurant occupied storefronts' },
 			{ key: 'mixed', sw: 'mixed', label: 'Mixed', title: 'Mixed open & vacant storefronts' },
-			{ key: 'residential', sw: 'residential', label: 'Res', title: 'Residential-only buildings' },
+			{ key: 'residential', sw: 'residential', label: 'No Storefront', title: 'Residential-only buildings' },
 			{ key: 'civic', sw: 'civic', label: 'Civic', title: 'Civic / institutional / park lots' }
 		];
 		const signalDefs: Array<{ key: SpotlightKey; sw: string; label: string; title: string }> = [
@@ -645,10 +914,6 @@
 			{ key: 'filing', sw: 'filing', label: `${liveLabels.shortRange} Filing`, title: `Post-${dofYear} commercial filing` },
 			{ key: 'rentstab', sw: 'rentstab', label: 'Rent-Stab', title: 'Buildings with registered rent-stabilized units' }
 		];
-		const mapGroup = (defs: typeof statusDefs) =>
-			defs
-				.map((d) => ({ ...d, count: all.filter((l) => lotMatchesSpotlight(l, d.key)).length }))
-				.filter((d) => d.count > 0);
 		return {
 			status: mapGroup(statusDefs),
 			signals: mapGroup(signalDefs)
@@ -659,44 +924,53 @@
 <section class="elevation-card surface">
 	<!-- Compact Top Meta + Grouped Interactive Spotlight Legend Row -->
 	<div class="elev-meta-bar">
-		<div class="elev-legend" role="group" aria-label="Spotlight buildings by status">
-			{#each legendGroups.status as item (item.key)}
-				<button
-					type="button"
-					class="leg leg-btn"
-					class:active={spotlight === item.key}
-					class:dimmed={spotlight !== null && spotlight !== item.key}
-					onclick={() => (spotlight = spotlight === item.key ? null : item.key)}
-					title="Click to spotlight: {item.title}"
-				>
-					<i class="sw {item.sw}"></i>
-					<span>{item.label}</span>
-					<em class="leg-cnt">{item.count}</em>
-				</button>
-			{/each}
-			{#if legendGroups.status.length > 0 && legendGroups.signals.length > 0}
-				<span class="leg-div" aria-hidden="true"></span>
-			{/if}
-			{#each legendGroups.signals as item (item.key)}
-				<button
-					type="button"
-					class="leg leg-btn"
-					class:active={spotlight === item.key}
-					class:dimmed={spotlight !== null && spotlight !== item.key}
-					onclick={() => (spotlight = spotlight === item.key ? null : item.key)}
-					title="Click to spotlight: {item.title}"
-				>
-					<i class="sw {item.sw}"></i>
-					<span>{item.label}</span>
-					<em class="leg-cnt">{item.count}</em>
-				</button>
-			{/each}
-			{#if spotlight}
-				<button type="button" class="leg-clear" onclick={() => (spotlight = null)}>
-					All ×
-				</button>
-			{/if}
-		</div>
+		{#if lens === 'safety'}
+			<div class="elev-legend" aria-label="Street safety severity legend">
+				<span class="leg"><i class="sw safety-ok"></i><span>0 injuries</span></span>
+				<span class="leg"><i class="sw safety-warn"></i><span>Injuries / DOT Corner</span></span>
+				<span class="leg"><i class="sw safety-high"></i><span>4+ inj / Fatal</span></span>
+				<span class="leg"><i class="sw safety-corridor"></i><span>DOT 2029 Corridor</span></span>
+			</div>
+		{:else}
+			<div class="elev-legend" role="group" aria-label="Spotlight buildings by status">
+				{#each legendGroups.status as item (item.key)}
+					<button
+						type="button"
+						class="leg leg-btn"
+						class:active={spotlight === item.key}
+						class:dimmed={spotlight !== null && spotlight !== item.key}
+						onclick={() => (spotlight = spotlight === item.key ? null : item.key)}
+						title="Click to spotlight: {item.title}"
+					>
+						<i class="sw {item.sw}"></i>
+						<span>{item.label}</span>
+						<em class="leg-cnt">{item.count}</em>
+					</button>
+				{/each}
+				{#if legendGroups.status.length > 0 && legendGroups.signals.length > 0}
+					<span class="leg-div" aria-hidden="true"></span>
+				{/if}
+				{#each legendGroups.signals as item (item.key)}
+					<button
+						type="button"
+						class="leg leg-btn"
+						class:active={spotlight === item.key}
+						class:dimmed={spotlight !== null && spotlight !== item.key}
+						onclick={() => (spotlight = spotlight === item.key ? null : item.key)}
+						title="Click to spotlight: {item.title}"
+					>
+						<i class="sw {item.sw}"></i>
+						<span>{item.label}</span>
+						<em class="leg-cnt">{item.count}</em>
+					</button>
+				{/each}
+				{#if spotlight}
+					<button type="button" class="leg-clear" onclick={() => (spotlight = null)}>
+						All ×
+					</button>
+				{/if}
+			</div>
+		{/if}
 		<div class="pluto-status">
 			{#if loading}
 				Loading NYC PLUTO lots…
@@ -712,6 +986,7 @@
 	<div class="readout-bar" aria-live="polite">
 		{#if activeLot}
 			{@const ctx = getLotContext(activeLot)}
+			{@const activeSfCat = classifyLotStorefront(activeLot, ctx)}
 			{@const activeOpening = getLotOpening(activeLot)}
 			{@const activeClosing = getLotClosing(activeLot)}
 			{@const dofShort = String(dofYear).slice(-2)}
@@ -730,7 +1005,7 @@
 				{:else if activeOpening?.kind === 'redevelopment'}
 					<span class="rb-badge kind-redev">Redevelopment</span>
 				{:else}
-					<span class="rb-badge kind-{activeLot.kind}">{kindBadge(activeLot)}</span>
+					<span class="rb-badge kind-{activeSfCat === 'dining' ? 'dining' : activeLot.kind}">{kindBadge(activeLot, activeSfCat)}</span>
 				{/if}
 				{#if activeLot.isCorner}
 					<span class="rb-tag">Corner</span>
@@ -771,17 +1046,18 @@
 				{/if}
 				{#if ctx.tenants.length > 0}
 					<span class="rb-sfs">
-						{#each ctx.tenants.slice(0, 2) as t}
+						{#each ctx.tenants.slice(0, 3) as t}
 							<span
 								class="tenant-chip"
+								class:is-honor={Boolean(t.honor)}
 								class:former={t.status === 'former' || activeLot.kind === 'vacant'}
-								title="{t.name} ({t.category} · NYC {t.source}{t.lastDate ? ` · ${t.lastDate}` : ''})"
+								title="{t.name} ({t.category} · {t.source === 'HONOR' ? 'Michelin / James Beard' : t.source === 'PLACES' ? 'Google Places' : `NYC ${t.source}`}{t.lastDate ? ` · ${t.lastDate}` : ''})"
 							>
-								{tenantChipLabel(t, activeLot)}
+								{#if t.honor}★ {/if}{tenantChipLabel(t, activeLot)}
 							</span>
 						{/each}
-						{#if ctx.tenants.length > 2}
-							<span class="sf-more">+{ctx.tenants.length - 2}</span>
+						{#if ctx.tenants.length > 3}
+							<span class="sf-more">+{ctx.tenants.length - 3}</span>
 						{/if}
 					</span>
 				{:else if activeLot.storefronts.length > 0 && activeOpening?.kind !== 'reopened' && !isRedevOpening(activeOpening)}
@@ -811,32 +1087,37 @@
 	</div>
 
 	<!-- Spatial 4-Way Whisper-Quiet Navigation Surrounding the Elevation -->
-	<div class="spatial-wrap">
+	<div class="spatial-wrap" class:is-safety-lens={lens === 'safety'} class:is-dining-lens={lens === 'dining'}>
 		{#if spatialNav.up}
+			{@const upSafety = navArrowSafety(spatialNav.up)}
 			<div class="edge-row top-edge">
 				<a
-					href={withLens(`/cluster/${spatialNav.up.clusterId}/block/${spatialNav.up.segId}`, lens)}
-					class="edge-link"
-					title="Step up to {spatialNav.up.streetName} ({spatialNav.up.between})"
+					href={navTargetHref(spatialNav.up)}
+					onmouseenter={() => primeNavTarget(spatialNav.up!)}
+					class="edge-link safety-{upSafety.level}"
+					title="Step up to {spatialNav.up.streetName} ({spatialNav.up.between}){upSafety.note}"
 				>
 					<span class="el-arr">↑</span>
 					<span>{spatialNav.up.streetName}</span>
+					{#if upSafety.level !== 'safe'}<i class="nav-sdot level-{upSafety.level}" aria-hidden="true"></i>{/if}
 				</a>
 			</div>
 		{/if}
 
 		<div class="stage-row">
 			{#if spatialNav.left || spatialNav.right}
+				{@const leftSafety = navArrowSafety(spatialNav.left)}
 				<div class="side-rail">
 					{#if spatialNav.left}
 						<a
-							href={withLens(`/cluster/${spatialNav.left.clusterId}/block/${spatialNav.left.segId}`, lens)}
-							class="side-arrow left"
+							href={navTargetHref(spatialNav.left)}
+							onmouseenter={() => primeNavTarget(spatialNav.left!)}
+							class="side-arrow left safety-{leftSafety.level}"
 							aria-label="Previous block: {spatialNav.left.streetName} ({spatialNav.left.between})"
-							title="← {spatialNav.left.streetName} ({spatialNav.left.between})"
+							title="← {spatialNav.left.streetName} ({spatialNav.left.between}){leftSafety.note}"
 						>
 							<span>←</span>
-							<em class="side-tip">{spatialNav.left.between}</em>
+							<em class="side-tip">{spatialNav.left.between}{leftSafety.note}</em>
 						</a>
 					{/if}
 				</div>
@@ -847,9 +1128,9 @@
 				<div class="street-stage">
 					<!-- TOP SIDEWALK (Side A: North or West) -->
 					<div class="side-banner top">
-						<span>{sideALabel} Side · {segment.streetName}{#if !isViewingNow} · {selectedYear}{/if}</span>
+						<span>{sideALabel} Side · {segment.streetName}{#if !isViewingNow && lens === 'storefronts'} · {selectedYear}{/if}</span>
 						<span>
-							{displaySideA.length} bldgs · {displaySideA.reduce((s, l) => s + l.vacantCount, 0)}/{displaySideA.reduce((s, l) => s + l.vacantCount + l.occupiedCount, 0)} vacant
+							{displaySideA.length} bldgs{#if lens === 'storefronts'} · {displaySideA.reduce((s, l) => s + l.vacantCount, 0)}/{displaySideA.reduce((s, l) => s + l.vacantCount + l.occupiedCount, 0)} vacant{/if}
 						</span>
 					</div>
 
@@ -861,6 +1142,9 @@
 							{@const isNarrow = widthPct < 3.6}
 							{@const isOtherCluster = Boolean(lot.clusterId && lot.clusterId !== clusterId)}
 							{@const lotCtx = getLotContext(lot)}
+							{@const sfCat = classifyLotStorefront(lot, lotCtx)}
+							{@const honorKind = lotHonor(lot, lotCtx)}
+							{@const extraActiveCount = Math.max(0, activeTenantCount(lotCtx) - 1)}
 							{@const topTenant = lotCtx.tenants[0] ?? null}
 							{@const lotOpening = getLotOpening(lot)}
 							{@const lotClosing = getLotClosing(lot)}
@@ -872,21 +1156,22 @@
 							{@const flipState = flippedByLotId.get(lot.id) ?? null}
 							<button
 								type="button"
-								class="lot-bldg top-bldg kind-{lot.kind}"
+								class="lot-bldg top-bldg kind-{lot.kind} sfcat-{sfCat}"
 								class:selected={isSel}
 								class:corner={lot.isCorner}
 								class:narrow={isNarrow}
-								class:chronic={isChronic && !lotOpening}
-								class:has-filing={Boolean(lotOpening && !isReopened && !isRedev)}
-								class:is-reopened={isReopened}
-								class:is-closed-live={isClosedLive}
-								class:is-redev={isRedev}
-								class:flip-emptied={flipState === 'emptied'}
-								class:flip-filled={flipState === 'filled'}
-								class:spot-dim={(spotlight !== null && !lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && !isLotDining(lot))}
-								class:spot-hit={(spotlight !== null && lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && isLotDining(lot))}
+								class:is-honor={Boolean(honorKind)}
+								class:chronic={lens === 'storefronts' && isChronic && !lotOpening}
+								class:has-filing={lens === 'storefronts' && Boolean(lotOpening && !isReopened && !isRedev)}
+								class:is-reopened={lens === 'storefronts' && isReopened}
+								class:is-closed-live={lens === 'storefronts' && isClosedLive}
+								class:is-redev={lens === 'storefronts' && isRedev}
+								class:flip-emptied={lens === 'storefronts' && flipState === 'emptied'}
+								class:flip-filled={lens === 'storefronts' && flipState === 'filled'}
+								class:spot-dim={lens !== 'safety' && ((spotlight !== null && !lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && !isLotDining(lot)))}
+								class:spot-hit={lens !== 'safety' && ((spotlight !== null && lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && isLotDining(lot)))}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
-								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isClosedLive && lotClosing ? ` · ${lotClosing.kind === 'evicted' ? 'Evicted' : 'Closed'} since ${dofYear}: ${lotClosing.label} (${lotClosing.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
+								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isClosedLive && lotClosing ? ` · ${lotClosing.kind === 'evicted' ? 'Evicted' : 'Closed'} since ${dofYear}: ${lotClosing.label} (${lotClosing.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${honorKind ? '★ ' : ''}${tenantChipLabel(topTenant, lot)}${extraActiveCount > 0 ? ` (+${extraActiveCount})` : ''}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
 								onpointerdown={() => warmLotFull(lot)}
 								onmouseleave={handleLotLeave}
@@ -898,29 +1183,31 @@
 									{#if isOtherCluster}
 										<span class="other-dot" title="Across cluster border"></span>
 									{/if}
-									{#if flipState && widthPct >= 3.6}
+									{#if lens === 'storefronts' && flipState && widthPct >= 3.6}
 										<span class="flip-pill {flipState}" title="{flipState === 'emptied' ? 'Went vacant' : 'Filled'} in {formatStopLabel(selectedYear)}">
 											{flipState === 'emptied' ? '+EMPTY' : 'FILLED'}
 										</span>
-									{:else if lotClosing && widthPct >= 3.6}
+									{:else if lens === 'storefronts' && lotClosing && widthPct >= 3.6}
 										<span class="filing-badge closed" title="{lotClosing.detail}">
 											{lotClosing.kind === 'evicted' ? 'EVICT' : 'CLOSED'}
 										</span>
-									{:else if lotOpening && widthPct >= 3.6}
+									{:else if lens === 'storefronts' && lotOpening && widthPct >= 3.6}
 										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
 											{openingShortTag(lotOpening)}
 										</span>
-									{:else if isChronic && widthPct >= 2.2}
+									{:else if lens === 'storefronts' && isChronic && widthPct >= 2.2}
 										<span class="age-pill" title="Empty {yrStreak} consecutive years">{yrStreak}y</span>
+									{:else if lens !== 'safety' && honorKind && widthPct >= 2.6}
+										<span class="honor-star" title="Michelin / James Beard">★</span>
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
-									{#if lotClosing && widthPct >= 5.2}
+									{#if lens === 'storefronts' && lotClosing && widthPct >= 4.4}
 										<span class="bldg-tenant closed-live">{lotClosing.label}</span>
-									{:else if lotOpening && widthPct >= 5.2}
+									{:else if lens === 'storefronts' && lotOpening && widthPct >= 4.4}
 										<span class="bldg-tenant" class:filing={!isReopened && !isRedev} class:reopened={isReopened} class:redev={isRedev}>{lotOpening.label}</span>
-									{:else if topTenant && widthPct >= 5.2}
-										<span class="bldg-tenant" class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
-											{topTenant.name}
+									{:else if topTenant && widthPct >= 4.4}
+										<span class="bldg-tenant" class:is-honor={Boolean(honorKind)} class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
+											{topTenant.name}{#if extraActiveCount > 0 && widthPct >= 7.5} +{extraActiveCount}{/if}
 										</span>
 									{:else if !isNarrow}
 										<span class="bldg-meta">{lot.isCorner ? shortStreet(lot) : `${lot.floors}F`}</span>
@@ -928,14 +1215,18 @@
 								</div>
 
 								<div class="ground-floor">
-									{#if lot.kind === 'mixed'}
+									{#if lens === 'safety'}
+										<span class="gf-res full"></span>
+									{:else if sfCat === 'mixed'}
 										{@const sfTot = Math.max(1, lot.occupiedCount + lot.vacantCount)}
 										{@const occPct = (lot.occupiedCount / sfTot) * 100}
-										<span class="gf-occ" style="width:{occPct}%"></span>
+										<span class={lotCtx.tenants.some(isFoodTenant) ? 'gf-dining' : 'gf-occ'} style="width:{occPct}%"></span>
 										<span class="gf-vac" style="width:{100 - occPct}%"></span>
-									{:else if lot.kind === 'vacant'}
+									{:else if sfCat === 'vacant'}
 										<span class="gf-vac full"></span>
-									{:else if lot.kind === 'occupied'}
+									{:else if sfCat === 'dining'}
+										<span class="gf-dining full" class:is-honor={Boolean(honorKind)}></span>
+									{:else if sfCat === 'retail'}
 										<span class="gf-occ full"></span>
 									{:else}
 										<span class="gf-res full"></span>
@@ -949,41 +1240,82 @@
 					</div>
 
 					<!-- MIDDLE ROADWAY -->
-					<div class="roadway">
+					<div
+						class="roadway"
+						class:safety-road={lens === 'safety'}
+						class:safety-warn={lens === 'safety' && blockRoadSafety.level === 'warn'}
+						class:safety-high={lens === 'safety' && blockRoadSafety.level === 'high'}
+						class:safety-fatal={lens === 'safety' && blockRoadSafety.level === 'fatal'}
+						class:safety-corridor={lens === 'safety' && blockRoadSafety.isCorridor}
+					>
 						{#if spatialNav.turnLeft}
 							<a
-								href={withLens(`/cluster/${spatialNav.turnLeft.clusterId}/block/${spatialNav.turnLeft.segId}`, lens)}
+								href={navTargetHref(spatialNav.turnLeft)}
 								class="cross-end left clickable"
-								onmouseenter={() => warmBlock(spatialNav.turnLeft!.clusterId, spatialNav.turnLeft!.segId)}
-								title="Turn onto {spatialNav.turnLeft.streetName} ({spatialNav.turnLeft.between})"
+								class:corner-warn={leftCornerSafety?.level === 'warn'}
+								class:corner-high={leftCornerSafety?.level === 'high'}
+								class:corner-fatal={leftCornerSafety?.level === 'fatal'}
+								onmouseenter={() => primeNavTarget(spatialNav.turnLeft!)}
+								title={leftCornerSafety ? leftCornerSafety.title : `Turn onto ${spatialNav.turnLeft.streetName} (${spatialNav.turnLeft.between})`}
 							>
 								<em class="compass-tag">{leftCompass}</em>
 								<span>{endALabel}</span>
+								{#if leftCornerSafety?.badge}
+									<b class="corner-pill level-{leftCornerSafety.level}">{leftCornerSafety.badge}</b>
+								{/if}
 							</a>
 						{:else}
-							<div class="cross-end left">
+							<div
+								class="cross-end left"
+								class:corner-warn={leftCornerSafety?.level === 'warn'}
+								class:corner-high={leftCornerSafety?.level === 'high'}
+								class:corner-fatal={leftCornerSafety?.level === 'fatal'}
+								title={leftCornerSafety?.title}
+							>
 								<em class="compass-tag">{leftCompass}</em>
 								<span>{endALabel}</span>
+								{#if leftCornerSafety?.badge}
+									<b class="corner-pill level-{leftCornerSafety.level}">{leftCornerSafety.badge}</b>
+								{/if}
 							</div>
 						{/if}
 
 						<div class="road-center">
 							<span class="road-name">{segment.streetName.toUpperCase()}</span>
-							<span class="road-len">{Math.round(segment.lengthM * 3.28084)} ft</span>
+							{#if lens === 'safety' && blockRoadSafety.summary}
+								<span class="road-safety-stat level-{blockRoadSafety.level}">{blockRoadSafety.summary}</span>
+							{:else}
+								<span class="road-len">{Math.round(segment.lengthM * 3.28084)} ft</span>
+							{/if}
 						</div>
 
 						{#if spatialNav.turnRight}
 							<a
-								href={withLens(`/cluster/${spatialNav.turnRight.clusterId}/block/${spatialNav.turnRight.segId}`, lens)}
+								href={navTargetHref(spatialNav.turnRight)}
 								class="cross-end right clickable"
-								onmouseenter={() => warmBlock(spatialNav.turnRight!.clusterId, spatialNav.turnRight!.segId)}
-								title="Turn onto {spatialNav.turnRight.streetName} ({spatialNav.turnRight.between})"
+								class:corner-warn={rightCornerSafety?.level === 'warn'}
+								class:corner-high={rightCornerSafety?.level === 'high'}
+								class:corner-fatal={rightCornerSafety?.level === 'fatal'}
+								onmouseenter={() => primeNavTarget(spatialNav.turnRight!)}
+								title={rightCornerSafety ? rightCornerSafety.title : `Turn onto ${spatialNav.turnRight.streetName} (${spatialNav.turnRight.between})`}
 							>
+								{#if rightCornerSafety?.badge}
+									<b class="corner-pill level-{rightCornerSafety.level}">{rightCornerSafety.badge}</b>
+								{/if}
 								<span>{endBLabel}</span>
 								<em class="compass-tag">{rightCompass}</em>
 							</a>
 						{:else}
-							<div class="cross-end right">
+							<div
+								class="cross-end right"
+								class:corner-warn={rightCornerSafety?.level === 'warn'}
+								class:corner-high={rightCornerSafety?.level === 'high'}
+								class:corner-fatal={rightCornerSafety?.level === 'fatal'}
+								title={rightCornerSafety?.title}
+							>
+								{#if rightCornerSafety?.badge}
+									<b class="corner-pill level-{rightCornerSafety.level}">{rightCornerSafety.badge}</b>
+								{/if}
 								<span>{endBLabel}</span>
 								<em class="compass-tag">{rightCompass}</em>
 							</div>
@@ -999,6 +1331,9 @@
 							{@const isNarrow = widthPct < 3.6}
 							{@const isOtherCluster = Boolean(lot.clusterId && lot.clusterId !== clusterId)}
 							{@const lotCtx = getLotContext(lot)}
+							{@const sfCat = classifyLotStorefront(lot, lotCtx)}
+							{@const honorKind = lotHonor(lot, lotCtx)}
+							{@const extraActiveCount = Math.max(0, activeTenantCount(lotCtx) - 1)}
 							{@const topTenant = lotCtx.tenants[0] ?? null}
 							{@const lotOpening = getLotOpening(lot)}
 							{@const lotClosing = getLotClosing(lot)}
@@ -1010,21 +1345,22 @@
 							{@const flipState = flippedByLotId.get(lot.id) ?? null}
 							<button
 								type="button"
-								class="lot-bldg bottom-bldg kind-{lot.kind}"
+								class="lot-bldg bottom-bldg kind-{lot.kind} sfcat-{sfCat}"
 								class:selected={isSel}
 								class:corner={lot.isCorner}
 								class:narrow={isNarrow}
-								class:chronic={isChronic && !lotOpening}
-								class:has-filing={Boolean(lotOpening && !isReopened && !isRedev)}
-								class:is-reopened={isReopened}
-								class:is-closed-live={isClosedLive}
-								class:is-redev={isRedev}
-								class:flip-emptied={flipState === 'emptied'}
-								class:flip-filled={flipState === 'filled'}
-								class:spot-dim={(spotlight !== null && !lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && !isLotDining(lot))}
-								class:spot-hit={(spotlight !== null && lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && isLotDining(lot))}
+								class:is-honor={Boolean(honorKind)}
+								class:chronic={lens === 'storefronts' && isChronic && !lotOpening}
+								class:has-filing={lens === 'storefronts' && Boolean(lotOpening && !isReopened && !isRedev)}
+								class:is-reopened={lens === 'storefronts' && isReopened}
+								class:is-closed-live={lens === 'storefronts' && isClosedLive}
+								class:is-redev={lens === 'storefronts' && isRedev}
+								class:flip-emptied={lens === 'storefronts' && flipState === 'emptied'}
+								class:flip-filled={lens === 'storefronts' && flipState === 'filled'}
+								class:spot-dim={lens !== 'safety' && ((spotlight !== null && !lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && !isLotDining(lot)))}
+								class:spot-hit={lens !== 'safety' && ((spotlight !== null && lotMatchesSpotlight(lot, spotlight)) || (spotlight === null && lens === 'dining' && isLotDining(lot)))}
 								style="left:{leftPct}%; width:{widthPct}%; height:{bldgHeight(lot.floors)}px"
-								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isClosedLive && lotClosing ? ` · ${lotClosing.kind === 'evicted' ? 'Evicted' : 'Closed'} since ${dofYear}: ${lotClosing.label} (${lotClosing.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${tenantChipLabel(topTenant, lot)}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
+								title="{lot.address}{isReopened && lotOpening ? ` · Reopened since ${dofYear}: ${lotOpening.label} (${lotOpening.detail})` : isClosedLive && lotClosing ? ` · ${lotClosing.kind === 'evicted' ? 'Evicted' : 'Closed'} since ${dofYear}: ${lotClosing.label} (${lotClosing.detail})` : isRedev && lotOpening ? ` · ${lotOpening.label}: ${lotOpening.detail}` : lotOpening ? ` · Post-${dofYear} ${lotOpening.sources.join('+')}: ${lotOpening.label} (${lotOpening.detail})` : topTenant ? ` · ${honorKind ? '★ ' : ''}${tenantChipLabel(topTenant, lot)}${extraActiveCount > 0 ? ` (+${extraActiveCount})` : ''}` : ''}{isChronic ? ` · Vacant ${yrStreak} yrs` : ''} · {lot.frontFt}ft · {lot.floors}F · {kindBadge(lot)}"
 								onmouseenter={() => handleLotHover(lot)}
 								onpointerdown={() => warmLotFull(lot)}
 								onmouseleave={handleLotLeave}
@@ -1033,14 +1369,18 @@
 								onclick={() => openBuilding(lot)}
 							>
 								<div class="ground-floor">
-									{#if lot.kind === 'mixed'}
+									{#if lens === 'safety'}
+										<span class="gf-res full"></span>
+									{:else if sfCat === 'mixed'}
 										{@const sfTot = Math.max(1, lot.occupiedCount + lot.vacantCount)}
 										{@const occPct = (lot.occupiedCount / sfTot) * 100}
-										<span class="gf-occ" style="width:{occPct}%"></span>
+										<span class={lotCtx.tenants.some(isFoodTenant) ? 'gf-dining' : 'gf-occ'} style="width:{occPct}%"></span>
 										<span class="gf-vac" style="width:{100 - occPct}%"></span>
-									{:else if lot.kind === 'vacant'}
+									{:else if sfCat === 'vacant'}
 										<span class="gf-vac full"></span>
-									{:else if lot.kind === 'occupied'}
+									{:else if sfCat === 'dining'}
+										<span class="gf-dining full" class:is-honor={Boolean(honorKind)}></span>
+									{:else if sfCat === 'retail'}
 										<span class="gf-occ full"></span>
 									{:else}
 										<span class="gf-res full"></span>
@@ -1051,29 +1391,31 @@
 									{#if isOtherCluster}
 										<span class="other-dot" title="Across cluster border"></span>
 									{/if}
-									{#if flipState && widthPct >= 3.6}
+									{#if lens === 'storefronts' && flipState && widthPct >= 3.6}
 										<span class="flip-pill {flipState}" title="{flipState === 'emptied' ? 'Went vacant' : 'Filled'} in {formatStopLabel(selectedYear)}">
 											{flipState === 'emptied' ? '+EMPTY' : 'FILLED'}
 										</span>
-									{:else if lotClosing && widthPct >= 3.6}
+									{:else if lens === 'storefronts' && lotClosing && widthPct >= 3.6}
 										<span class="filing-badge closed" title="{lotClosing.detail}">
 											{lotClosing.kind === 'evicted' ? 'EVICT' : 'CLOSED'}
 										</span>
-									{:else if lotOpening && widthPct >= 3.6}
+									{:else if lens === 'storefronts' && lotOpening && widthPct >= 3.6}
 										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
 											{openingShortTag(lotOpening)}
 										</span>
-									{:else if isChronic && widthPct >= 2.2}
+									{:else if lens === 'storefronts' && isChronic && widthPct >= 2.2}
 										<span class="age-pill" title="Empty {yrStreak} consecutive years">{yrStreak}y</span>
+									{:else if lens !== 'safety' && honorKind && widthPct >= 2.6}
+										<span class="honor-star" title="Michelin / James Beard">★</span>
 									{/if}
 									<span class="bldg-num">{shortLabel(lot)}</span>
-									{#if lotClosing && widthPct >= 5.2}
+									{#if lens === 'storefronts' && lotClosing && widthPct >= 4.4}
 										<span class="bldg-tenant closed-live">{lotClosing.label}</span>
-									{:else if lotOpening && widthPct >= 5.2}
+									{:else if lens === 'storefronts' && lotOpening && widthPct >= 4.4}
 										<span class="bldg-tenant" class:filing={!isReopened && !isRedev} class:reopened={isReopened} class:redev={isRedev}>{lotOpening.label}</span>
-									{:else if topTenant && widthPct >= 5.2}
-										<span class="bldg-tenant" class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
-											{topTenant.name}
+									{:else if topTenant && widthPct >= 4.4}
+										<span class="bldg-tenant" class:is-honor={Boolean(honorKind)} class:former={topTenant.status === 'former' || lot.kind === 'vacant'}>
+											{topTenant.name}{#if extraActiveCount > 0 && widthPct >= 7.5} +{extraActiveCount}{/if}
 										</span>
 									{:else if !isNarrow}
 										<span class="bldg-meta">{lot.isCorner ? shortStreet(lot) : `${lot.floors}F`}</span>
@@ -1088,25 +1430,27 @@
 
 					<!-- BOTTOM SIDEWALK (Side B: South or East) -->
 					<div class="side-banner bottom">
-						<span>{sideBLabel} Side · {segment.streetName}{#if !isViewingNow} · {selectedYear}{/if}</span>
+						<span>{sideBLabel} Side · {segment.streetName}{#if !isViewingNow && lens === 'storefronts'} · {selectedYear}{/if}</span>
 						<span>
-							{displaySideB.length} bldgs · {displaySideB.reduce((s, l) => s + l.vacantCount, 0)}/{displaySideB.reduce((s, l) => s + l.vacantCount + l.occupiedCount, 0)} vacant
+							{displaySideB.length} bldgs{#if lens === 'storefronts'} · {displaySideB.reduce((s, l) => s + l.vacantCount, 0)}/{displaySideB.reduce((s, l) => s + l.vacantCount + l.occupiedCount, 0)} vacant{/if}
 						</span>
 					</div>
 				</div>
 			</div>
 
 			{#if spatialNav.left || spatialNav.right}
+				{@const rightSafety = navArrowSafety(spatialNav.right)}
 				<div class="side-rail">
 					{#if spatialNav.right}
 						<a
-							href={withLens(`/cluster/${spatialNav.right.clusterId}/block/${spatialNav.right.segId}`, lens)}
-							class="side-arrow right"
+							href={navTargetHref(spatialNav.right)}
+							onmouseenter={() => primeNavTarget(spatialNav.right!)}
+							class="side-arrow right safety-{rightSafety.level}"
 							aria-label="Next block: {spatialNav.right.streetName} ({spatialNav.right.between})"
-							title="{spatialNav.right.streetName} ({spatialNav.right.between}) →"
+							title="{spatialNav.right.streetName} ({spatialNav.right.between}){rightSafety.note} →"
 						>
 							<span>→</span>
-							<em class="side-tip">{spatialNav.right.between}</em>
+							<em class="side-tip">{spatialNav.right.between}{rightSafety.note}</em>
 						</a>
 					{/if}
 				</div>
@@ -1114,21 +1458,24 @@
 		</div>
 
 		{#if spatialNav.down}
+			{@const downSafety = navArrowSafety(spatialNav.down)}
 			<div class="edge-row bottom-edge">
 				<a
-					href={withLens(`/cluster/${spatialNav.down.clusterId}/block/${spatialNav.down.segId}`, lens)}
-					class="edge-link"
-					title="Step down to {spatialNav.down.streetName} ({spatialNav.down.between})"
+					href={navTargetHref(spatialNav.down)}
+					onmouseenter={() => primeNavTarget(spatialNav.down!)}
+					class="edge-link safety-{downSafety.level}"
+					title="Step down to {spatialNav.down.streetName} ({spatialNav.down.between}){downSafety.note}"
 				>
 					<span class="el-arr">↓</span>
 					<span>{spatialNav.down.streetName}</span>
+					{#if downSafety.level !== 'safe'}<i class="nav-sdot level-{downSafety.level}" aria-hidden="true"></i>{/if}
 				</a>
 			</div>
 		{/if}
 	</div>
 
-	<!-- ⏳ Block Time Machine: Playable 2019–Now Street History Scrubber -->
-	{#if timelineYears.length >= 2}
+	<!-- ⏳ Block Time Machine: Playable 2019–Now Street History Scrubber (Storefronts lens) -->
+	{#if lens === 'storefronts' && timelineYears.length >= 2}
 		<div class="time-machine" role="region" aria-label="Block vacancy time machine">
 			<div class="tm-left">
 				<button
@@ -1562,6 +1909,36 @@
 		background: var(--green);
 	}
 
+	.sw.dining {
+		background: #c87a19;
+	}
+
+	.sw.honor {
+		background: linear-gradient(135deg, #b45309 0%, #d97706 100%);
+	}
+
+	.sw.safety-ok {
+		background: #2b2b28;
+	}
+
+	.sw.safety-warn {
+		background: #d97706;
+	}
+
+	.sw.safety-high {
+		background: #c81e1e;
+	}
+
+	.sw.safety-corridor {
+		background: repeating-linear-gradient(
+			90deg,
+			#f59e0b 0px,
+			#f59e0b 4px,
+			#1c1c1a 4px,
+			#1c1c1a 7px
+		);
+	}
+
 	.sw.rentstab {
 		background: #52525b;
 	}
@@ -1646,6 +2023,12 @@
 	.rb-badge.kind-occupied {
 		background: var(--green-bg);
 		color: var(--green);
+	}
+
+	.rb-badge.kind-dining {
+		background: #fff8eb;
+		color: #92400e;
+		border: 1px solid rgba(200, 122, 25, 0.32);
 	}
 
 	.rb-badge.kind-mixed {
@@ -1980,9 +2363,40 @@
 		border-color: #b4dfc7;
 	}
 
+	.lot-bldg.sfcat-dining {
+		background: #fffcf6;
+		border-color: #e6c697;
+	}
+
+	.lot-bldg.sfcat-dining.is-honor {
+		background: #fffaf0;
+		border-color: #c97a16;
+	}
+
+	.lot-bldg.sfcat-retail {
+		background: #f7fcf9;
+		border-color: #b4dfc7;
+	}
+
 	.lot-bldg.kind-mixed {
 		background: #ffffff;
 		border-color: #c6c6be;
+	}
+
+	/* Safety lens: mute building storefront colors so red strictly means crash danger */
+	.is-safety-lens .lot-bldg {
+		background: #f3f3ef;
+		border-color: #dadad4;
+	}
+
+	.is-safety-lens .lot-bldg:hover,
+	.is-safety-lens .lot-bldg.selected {
+		background: #ffffff;
+		border-color: var(--ink);
+	}
+
+	.is-dining-lens .lot-bldg.is-honor {
+		box-shadow: inset 0 0 0 1px rgba(180, 83, 9, 0.35);
 	}
 
 	.lot-bldg.corner {
@@ -2067,6 +2481,28 @@
 		font-weight: 600;
 	}
 
+	.bldg-tenant.is-honor {
+		color: #92400e;
+		font-weight: 600;
+	}
+
+	.honor-star {
+		position: absolute;
+		top: 2px;
+		right: 3px;
+		font-size: 8.5px;
+		line-height: 1;
+		color: #b45309;
+		pointer-events: none;
+	}
+
+	.tenant-chip.is-honor {
+		background: #fff8eb;
+		border-color: #e6c387;
+		color: #92400e;
+		font-weight: 600;
+	}
+
 	.ground-floor {
 		flex: none;
 		height: 10px;
@@ -2078,6 +2514,16 @@
 		display: block;
 		height: 100%;
 		background: var(--green);
+	}
+
+	.gf-dining {
+		display: block;
+		height: 100%;
+		background: #c87a19;
+	}
+
+	.gf-dining.is-honor {
+		background: linear-gradient(90deg, #b45309 0%, #d97706 100%);
 	}
 
 	.gf-vac {
@@ -2273,6 +2719,7 @@
 	}
 
 	.gf-occ.full,
+	.gf-dining.full,
 	.gf-vac.full,
 	.gf-res.full {
 		width: 100%;
@@ -2291,6 +2738,104 @@
 		padding: 0 12px;
 		color: #f4f4f2;
 		overflow: hidden;
+	}
+
+	.roadway.safety-warn {
+		background: #382817;
+		box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.45);
+	}
+
+	.roadway.safety-high {
+		background: #471717;
+		box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.55);
+	}
+
+	.roadway.safety-fatal {
+		background: #591114;
+		box-shadow: inset 0 0 0 1.5px rgba(248, 113, 113, 0.72);
+	}
+
+	.roadway.safety-corridor::before {
+		border-top: 2px dashed rgba(251, 191, 36, 0.65);
+	}
+
+	.roadway.safety-warn .cross-end,
+	.roadway.safety-warn .road-center {
+		background: #382817;
+	}
+
+	.roadway.safety-high .cross-end,
+	.roadway.safety-high .road-center {
+		background: #471717;
+	}
+
+	.roadway.safety-fatal .cross-end,
+	.roadway.safety-fatal .road-center {
+		background: #591114;
+	}
+
+	.corner-pill {
+		font-family: var(--font-mono);
+		font-size: 9px;
+		font-weight: 700;
+		padding: 1.5px 5px;
+		border-radius: 3px;
+		line-height: 1.1;
+		white-space: nowrap;
+	}
+
+	.corner-pill.level-warn {
+		background: #d97706;
+		color: #ffffff;
+	}
+
+	.corner-pill.level-high,
+	.corner-pill.level-fatal {
+		background: #dc2626;
+		color: #ffffff;
+	}
+
+	.road-safety-stat {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		color: #a8a8a0;
+	}
+
+	.road-safety-stat.level-warn {
+		color: #fcd34d;
+	}
+
+	.road-safety-stat.level-high,
+	.road-safety-stat.level-fatal {
+		color: #fca5a5;
+	}
+
+	.nav-sdot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		display: inline-block;
+	}
+
+	.nav-sdot.level-warn {
+		background: #d97706;
+	}
+
+	.nav-sdot.level-high,
+	.nav-sdot.level-fatal {
+		background: #dc2626;
+	}
+
+	.side-arrow.safety-warn {
+		border-color: rgba(217, 119, 6, 0.55);
+		color: #b45309;
+	}
+
+	.side-arrow.safety-high,
+	.side-arrow.safety-fatal {
+		border-color: rgba(220, 38, 38, 0.6);
+		color: #b91c1c;
 	}
 
 	.roadway::before {

@@ -26,21 +26,21 @@ test('linkifyProse links buildings and streets from cluster prose without overla
 		{
 			key: 'bldg:3006820001',
 			aliases: expandStreetVariants('581 2ND AVE'),
-			href: '/cluster/c-200/block/seg-1/building/3006820001',
+			href: '/building/3006820001/581-2nd-ave',
 			kind: 'building',
 			priority: 70
 		},
 		{
 			key: 'street:2nd-ave',
 			aliases: expandStreetVariants('2ND AVE'),
-			href: '/cluster/c-200/block/seg-1',
+			href: '/block/brooklyn/2nd-ave/32nd-st-to-33rd-st',
 			kind: 'block',
 			priority: 40
 		},
 		{
 			key: 'street:33rd-st',
 			aliases: expandStreetVariants('33RD ST', true),
-			href: '/cluster/c-200/block/seg-2',
+			href: '/block/brooklyn/33rd-st/2nd-ave-to-3rd-ave',
 			kind: 'block',
 			priority: 40
 		}
@@ -52,9 +52,9 @@ test('linkifyProse links buildings and streets from cluster prose without overla
 	// First mention of "581 2nd Ave" linked to building, NOT "2nd Ave", and second mention NOT linked
 	assert.equal(links.length, 2);
 	assert.equal(links[0].text, '581 2nd Ave');
-	assert.equal(links[0].href, '/cluster/c-200/block/seg-1/building/3006820001');
+	assert.equal(links[0].href, '/building/3006820001/581-2nd-ave');
 	assert.equal(links[1].text, '33rd Street');
-	assert.equal(links[1].href, '/cluster/c-200/block/seg-2');
+	assert.equal(links[1].href, '/block/brooklyn/33rd-st/2nd-ave-to-3rd-ave');
 });
 
 test('linkifyProse never links street names immediately preceded by an unmapped house number', () => {
@@ -63,7 +63,7 @@ test('linkifyProse never links street names immediately preceded by an unmapped 
 		{
 			key: 'street:33rd-st',
 			aliases: expandStreetVariants('33RD ST', true),
-			href: '/cluster/c-200/block/seg-2',
+			href: '/block/brooklyn/33rd-st/2nd-ave-to-3rd-ave',
 			kind: 'block',
 			priority: 40
 		}

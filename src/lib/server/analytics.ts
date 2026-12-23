@@ -269,14 +269,13 @@ export function classifyPath(path: string): {
 } {
 	if (path === '/') return { section: 'City Map', clusterId: null, isBuilding: false };
 	if (path === '/trends') return { section: 'Trends', clusterId: null, isBuilding: false };
+	if (path === '/pulse') return { section: 'Pulse', clusterId: null, isBuilding: false };
 	if (path === '/about') return { section: 'About', clusterId: null, isBuilding: false };
-	const buildingMatch = path.match(/^\/cluster\/([^/]+)\/block\/([^/]+)\/building\/([^/]+)/);
-	if (buildingMatch) {
-		return { section: 'Buildings', clusterId: buildingMatch[1], isBuilding: true };
+	if (/^\/building\/[1-5]\d{9}(?:\/[^/]+)?$/.test(path)) {
+		return { section: 'Buildings', clusterId: null, isBuilding: true };
 	}
-	const blockMatch = path.match(/^\/cluster\/([^/]+)\/block\/([^/]+)/);
-	if (blockMatch) {
-		return { section: 'Blocks', clusterId: blockMatch[1], isBuilding: false };
+	if (/^\/block\/[^/]+\/[^/]+\/[^/]+$/.test(path)) {
+		return { section: 'Blocks', clusterId: null, isBuilding: false };
 	}
 	const clusterMatch = path.match(/^\/cluster\/([^/]+)/);
 	if (clusterMatch) {

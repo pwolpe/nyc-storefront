@@ -18,9 +18,11 @@
 		blockTenantsClientCache,
 		getBlockLots,
 		getMergedLiveReconciliations,
+		rememberBuildingRoute,
 		warmBlock,
 		warmBuilding
 	} from '$lib/clientCache';
+	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import { adjustLotForCurrentTruth, getLivePeriodLabels } from '$lib/currentVacancy';
 	import TopBar from '$lib/components/TopBar.svelte';
@@ -46,6 +48,10 @@
 		latestCrashDate: string;
 		segment: { pedInjured: number; cycInjured: number; killed: number; crashes: number };
 		hotspots: SafetyHotspot[];
+		neighbors?: Record<
+			string,
+			{ pedInjured: number; cycInjured: number; killed: number; crashes: number }
+		>;
 	} | null>(null);
 
 	let blockSafetyError = $state(false);
@@ -76,10 +82,15 @@
 		blockSafetyAbort = ctrl;
 		blockSafetyError = false;
 		try {
-			const res = await fetch(
-				`/api/safety?segment=${encodeURIComponent(sid)}&cluster=${encodeURIComponent(cid)}`,
-				{ signal: ctrl.signal }
-			);
+			const nav = seg.nav;
+			const neighborSids = nav
+				? [nav.left, nav.right, nav.up, nav.down, nav.turnLeft, nav.turnRight]
+						.map((n) => n?.segId)
+						.filter((id): id is string => Boolean(id && id !== sid))
+				: [];
+			const params = new URLSearchParams({ segment: sid, cluster: cid });
+			if (neighborSids.length > 0) params.set('sids', [...new Set(neighborSids)].join(','));
+			const res = await fetch(`/api/safety?${params.toString()}`, { signal: ctrl.signal });
 			if (res.ok) {
 				const raw = await res.json();
 				if (!ctrl.signal.aborted && seg.id === sid) {
@@ -577,13 +588,20 @@
 			if (!info?.tenants) continue;
 			for (const t of info.tenants) {
 				if (t.status !== 'active' && t.status !== 'recent') continue;
-				if (t.source !== 'DOHMH' && t.source !== 'DINING_OUT') continue;
+				if (t.source !== 'DOHMH' && t.source !== 'DINING_OUT' && t.source !== 'HONOR') continue;
 				push({
 					name: t.name,
 					bbl: lot.bbl || b,
 					address: lot.address,
-					tag: t.category || 'Restaurant',
-					tone: 'food'
+					tag:
+						t.honor === 'michelin'
+							? '★ Michelin'
+							: t.honor === 'bib'
+								? 'Bib Gourmand'
+								: t.honor === 'beard'
+									? 'James Beard'
+									: t.category || 'Restaurant',
+					tone: t.honor ? 'honor' : 'food'
 				});
 			}
 		}
@@ -605,7 +623,11 @@
 		const vacSet = new Set<string>();
 		for (const l of lots) {
 			if (/^[1-5]\d{9}$/.test(l.bbl)) {
-				if (l.storefronts.length > 0 || l.kind === 'commercial') bblSet.add(l.bbl);
+				// Query all building lots (except parks/civic with no storefronts) so unfiled
+				// mixed-use lots (like 679 Greenwich St / Jeju Noodle Bar) still pick up DOHMH/DCWP/honors!
+				if (l.storefronts.length > 0 || (l.kind !== 'park' && l.kind !== 'civic')) {
+					bblSet.add(l.bbl);
+				}
 				if (l.vacantCount > 0) vacSet.add(l.bbl);
 			}
 			for (const sf of l.storefronts) {
@@ -664,7 +686,7 @@
 			const b = (l.bbl || '').split('.')[0].trim();
 			if (!b || !/^[1-5]\d{9}$/.test(b) || seenBbl.has(b)) continue;
 			seenBbl.add(b);
-			const href = `/cluster/${cluster.id}/block/${seg.id}/building/${b}`;
+			const href = buildingHref(b, { address: l.address });
 			const addrAliases = expandStreetVariants(l.address, false);
 			if (addrAliases.length > 0) {
 				targets.push({
@@ -708,7 +730,7 @@
 			targets.push({
 				key: `cluster:${dc.id}`,
 				aliases,
-				href: `/cluster/${dc.id}`,
+				href: clusterHref(dc),
 				title: `Open ${dc.name} (${pct(dc.vacancy_rate, 1)} vacancy)`,
 				kind: 'cluster',
 				priority: 25
@@ -754,7 +776,10 @@
 		name="description"
 		content="{seg.vacant} of {seg.total} storefronts vacant on {seg.streetName} between {seg.between} ({cluster.borough})."
 	/>
-	<meta property="og:url" content="https://nycstorefront.com/cluster/{cluster.id}/block/{seg.id}" />
+	<meta
+		property="og:url"
+		content="https://nycstorefront.com{blockHref({ borough: cluster.borough, streetName: seg.streetName, between: seg.between })}"
+	/>
 	<meta property="og:title" content="{seg.streetName} ({seg.between}) · {pct(seg.rate, 1)} Vacant" />
 	<meta
 		property="og:description"
@@ -779,7 +804,8 @@
 		block={{
 			id: seg.id,
 			label: `${seg.streetName} (${seg.between})`,
-			rate: blockCurrentStats.rate
+			rate: blockCurrentStats.rate,
+			href: blockHref({ borough: cluster.borough, streetName: seg.streetName, between: seg.between })
 		}}
 		lens={activeLens}
 		onLensChange={setLens}
@@ -790,7 +816,7 @@
 		<header class="block-hero">
 			<div class="hero-top-row">
 				<div class="hero-crumb">
-					<a href={withLens(`/cluster/${cluster.id}`, activeLens)} class="back-link">← {cluster.name}</a>
+					<a href={withLens(clusterHref(cluster), activeLens)} class="back-link">← {cluster.name}</a>
 					<span class="dot-sep">·</span>
 					<span>{cluster.borough}</span>
 					{#if seg.dividingClusters.length > 0}
@@ -799,7 +825,7 @@
 							Borders
 							{#each seg.dividingClusters as dc, i}
 								{#if i > 0}, {/if}
-								<a href={withLens(`/cluster/${dc.id}`, activeLens)} class="border-link" title="{dc.name} ({pct(dc.vacancy_rate, 1)} vacancy)">
+								<a href={withLens(clusterHref(dc), activeLens)} class="border-link" title="{dc.name} ({pct(dc.vacancy_rate, 1)} vacancy)">
 									{dc.name.split(':')[0].trim()} ↗
 								</a>
 							{/each}
@@ -908,8 +934,12 @@
 					<div class="lb-chips">
 						{#each blockDiningRoster.slice(0, 14) as spot (spot.bbl + spot.name)}
 							<a
-								href="/cluster/{cluster.id}/block/{seg.id}/building/{spot.bbl}?tenant={encodeURIComponent(spot.name)}"
+								href={buildingHref(spot.bbl, { address: spot.address, tenant: spot.name })}
 								class="lb-chip tone-{spot.tone}"
+								onmouseenter={() => {
+									rememberBuildingRoute(spot.bbl, cluster.id, seg.id);
+									warmBuilding(spot.bbl);
+								}}
 								title="{spot.name} at {spot.address}{spot.previousTenant ? ` · Previously: ${spot.previousTenant}` : ''}"
 							>
 								<strong>{spot.name}</strong>
@@ -973,6 +1003,11 @@
 			sideB={activeSideB}
 			lens={activeLens}
 			diningBbls={blockDiningBbls}
+			safetyData={activeBlockSafety}
+			{vzCorridorName}
+			{vzPriorityCorner}
+			vzSegmentCorridor={vzCluster?.segmentCorridor ?? {}}
+			vzSegmentCorner={vzCluster?.segmentCorner ?? {}}
 			{tenantsByBbl}
 			{openingsByBbl}
 			{closingsByBbl}
@@ -982,6 +1017,8 @@
 			{plutoLoaded}
 			loading={loadingLots}
 			clusterId={cluster.id}
+			borough={cluster.borough}
+			clustersData={data.clustersData}
 		/>
 	</main>
 </div>

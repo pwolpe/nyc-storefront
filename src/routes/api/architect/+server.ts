@@ -17,6 +17,7 @@ import {
 } from '$lib/server/openrouter';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { buildingHref, clusterHref } from '$lib/urls';
 import { isStatsAuthorized } from '$lib/server/statsAuth';
 import type {
 	ArchitectBuilding,
@@ -184,7 +185,7 @@ async function resolveBuildingHref(
 	let shard = shardCache.get(cid);
 	if (!shard) {
 		const sRes = await fetchFn(`/data/clusters/${cid}.json`);
-		if (!sRes.ok) return `/cluster/${cid}`;
+		if (!sRes.ok) return clusterHref(hit.properties);
 		shard = (await sRes.json()) as ClusterShard;
 		shardCache.set(cid, shard);
 	}
@@ -199,9 +200,9 @@ async function resolveBuildingHref(
 		}
 	}
 	if (bestSegId && bestD < 0.008) {
-		return `/cluster/${cid}/block/${bestSegId}/building/${bbl}`;
+		return buildingHref(bbl);
 	}
-	return `/cluster/${cid}`;
+	return clusterHref(hit.properties);
 }
 
 type LpcVariantGroup = {
@@ -416,8 +417,9 @@ export const GET: RequestHandler = async ({ url, fetch, platform, cookies }) => 
 			const bbl = String(r.bbl || '').replace(/\D/g, '').slice(0, 10);
 			const locHit = bblLocMap.get(bbl);
 			const centroid = locHit ? null : extractCentroid(r.the_geom);
+			const addrHint = isCleanLpcField(r.des_addres) || locHit?.address || null;
 			const href =
-				(locHit ? `/cluster/${locHit.cid}/block/${locHit.sid}/building/${bbl}` : null) ||
+				(locHit ? buildingHref(bbl, { address: addrHint }) : null) ||
 				(centroid ? await resolveBuildingHref(bbl, centroid.lat, centroid.lng, fetch) : null);
 
 			const boroRaw = (r.borough || '').trim().toUpperCase();

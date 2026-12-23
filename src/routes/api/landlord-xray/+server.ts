@@ -4,6 +4,7 @@ import { dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
 import { PersistentCache } from '$lib/server/cache';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { buildingHref, clusterHref } from '$lib/urls';
 import type { RequestHandler } from './$types';
 import type {
 	ClustersFile,
@@ -168,7 +169,7 @@ async function resolveBuildingHref(
 	let shard = shardCache.get(cid);
 	if (!shard) {
 		const sRes = await fetchFn(`/data/clusters/${cid}.json`);
-		if (!sRes.ok) return `/cluster/${cid}`;
+		if (!sRes.ok) return clusterHref(hit.properties);
 		shard = (await sRes.json()) as ClusterShard;
 		shardCache.set(cid, shard);
 	}
@@ -177,7 +178,7 @@ async function resolveBuildingHref(
 	for (const seg of shard.segments) {
 		const det = shard.segmentDetails[seg.id];
 		if (det?.storefronts?.some((sf) => (sf.bbl || '').split('.')[0] === bbl)) {
-			return `/cluster/${cid}/block/${seg.id}/building/${bbl}`;
+			return buildingHref(bbl);
 		}
 	}
 
@@ -192,9 +193,9 @@ async function resolveBuildingHref(
 		}
 	}
 	if (bestSegId && bestD < 0.002) {
-		return `/cluster/${cid}/block/${bestSegId}/building/${bbl}`;
+		return buildingHref(bbl);
 	}
-	return `/cluster/${cid}`;
+	return clusterHref(hit.properties);
 }
 
 export const GET: RequestHandler = async ({ url, fetch }) => {
@@ -658,7 +659,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 	const buildings: LandlordPortfolioBuilding[] = await Promise.all(
 		topBuildings.map(async (b) => {
 			const loc = locMap.get(b.bbl);
-			const fastHref = loc ? `/cluster/${loc.cid}/block/${loc.sid}/building/${b.bbl}` : null;
+			const fastHref = loc ? buildingHref(b.bbl, { address: b.address }) : null;
 			return {
 				bbl: b.bbl,
 				address: b.address,
@@ -683,7 +684,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 				bbl: m.bbl,
 				address: m.address,
 				borough: m.borough,
-				href: loc ? `/cluster/${loc.cid}/block/${loc.sid}/building/${m.bbl}` : null,
+				href: loc ? buildingHref(m.bbl, { address: m.address }) : null,
 				isCurrent: m.bbl === rawBbl
 			};
 		});

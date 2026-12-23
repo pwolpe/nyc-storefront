@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/stores';
-	import { replaceState } from '$app/navigation';
+	import { goto, replaceState } from '$app/navigation';
 	import type { PageData } from './$types';
 	import type {
 		ClusterProps,
@@ -15,7 +15,15 @@
 	import { computeCurrentCityState } from '$lib/currentCityState';
 	import { getLivePeriodLabels } from '$lib/currentVacancy';
 	import { liveSignals } from '$lib/liveSignals.svelte';
-	import { warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
+	import {
+		getClusterShard,
+		rememberBlockRoute,
+		rememberBuildingRoute,
+		warmBuilding,
+		warmClusterShard,
+		warmResidential
+	} from '$lib/clientCache';
+	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
@@ -95,9 +103,34 @@
 		return 'James Beard';
 	}
 
-	function buildingHrefForTenant(cid: string, sid: string, bbl: string, name?: string | null): string {
-		const base = `/cluster/${cid}/block/${sid}/building/${bbl}`;
-		return name ? `${base}?tenant=${encodeURIComponent(name)}` : base;
+	function buildingHrefForTenant(
+		bbl: string,
+		address?: string | null,
+		name?: string | null
+	): string {
+		return buildingHref(bbl, { address, tenant: name });
+	}
+
+	function clusterUrlForId(cid: string, fallbackName?: string | null): string {
+		const c = clusterById.get(cid);
+		return clusterHref(c ?? { id: cid, name: fallbackName || undefined });
+	}
+
+	async function openPulseBlock(cid: string, sid: string) {
+		const shard = await getClusterShard(cid);
+		const seg = shard?.segmentDetails?.[sid] ?? shard?.segments?.find((x) => x.id === sid);
+		if (shard && seg) {
+			rememberBlockRoute(shard.cluster.borough, seg.streetName, seg.between, cid, sid);
+			await goto(
+				blockHref({
+					borough: shard.cluster.borough,
+					streetName: seg.streetName,
+					between: seg.between
+				})
+			);
+			return;
+		}
+		await goto(clusterUrlForId(cid));
 	}
 
 	const BOROUGHS = ['All', 'Manhattan', 'Brooklyn', 'Queens', 'Bronx', 'Staten Island'];
@@ -541,7 +574,7 @@
 						{:else}
 							<div class="site-list">
 								{#each filteredHonors.slice(0, showCount) as h (h.bbl + h.name)}
-									{@const href = buildingHrefForTenant(h.cid, h.sid, h.bbl, h.name)}
+									{@const href = buildingHrefForTenant(h.bbl, h.address, h.name)}
 									<div class="site-row dining-row">
 										<span
 											class="badge {h.michelin === '3-star' ||
@@ -621,7 +654,7 @@
 					{:else}
 						<div class="site-list">
 							{#each filteredDiningRadar.slice(0, showCount) as it (it.bbl + it.name + it.stage)}
-								{@const href = buildingHrefForTenant(it.cid, it.sid, it.bbl, it.name)}
+								{@const href = buildingHrefForTenant(it.bbl, it.address, it.name)}
 								<div class="site-row dining-row">
 									<span
 										class="badge {it.stage === 'just_opened'
@@ -675,13 +708,21 @@
 												{href}
 												class="sr-btn"
 												onmouseenter={() => {
+													rememberBuildingRoute(it.bbl, it.cid, it.sid);
 													warmBuilding(it.bbl);
 													warmResidential(it.bbl);
 												}}
 											>
 												Building →
 											</a>
-											<a href="/cluster/{it.cid}/block/{it.sid}" class="sr-btn subtle">Block</a>
+											<button
+												type="button"
+												class="sr-btn subtle"
+												onmouseenter={() => warmClusterShard(it.cid)}
+												onclick={() => openPulseBlock(it.cid, it.sid)}
+											>
+												Block
+											</button>
 										</div>
 									</div>
 								</div>
@@ -704,7 +745,7 @@
 					<div class="corr-list">
 						{#each buzzingDiningCorridors as c (c.cid)}
 							<a
-								href="/cluster/{c.cid}?lens=dining"
+								href="{clusterUrlForId(c.cid, c.clusterName)}?lens=dining"
 								class="corr-row"
 								onmouseenter={() => warmClusterShard(c.cid)}
 							>
@@ -795,9 +836,10 @@
 								</span>
 								<div class="sr-main">
 									<a
-										href="/cluster/{s.cid}/block/{s.sid}/building/{s.bbl}"
+										href={buildingHref(s.bbl, { address: s.address })}
 										class="sr-title"
 										onmouseenter={() => {
+											rememberBuildingRoute(s.bbl, s.cid, s.sid);
 											warmBuilding(s.bbl);
 											warmResidential(s.bbl);
 										}}
@@ -824,16 +866,24 @@
 									{/if}
 									<div class="sr-links">
 										<a
-											href="/cluster/{s.cid}/block/{s.sid}/building/{s.bbl}"
+											href={buildingHref(s.bbl, { address: s.address })}
 											class="sr-btn"
 											onmouseenter={() => {
+												rememberBuildingRoute(s.bbl, s.cid, s.sid);
 												warmBuilding(s.bbl);
 												warmResidential(s.bbl);
 											}}
 										>
 											Building →
 										</a>
-										<a href="/cluster/{s.cid}/block/{s.sid}" class="sr-btn subtle">Block</a>
+										<button
+											type="button"
+											class="sr-btn subtle"
+											onmouseenter={() => warmClusterShard(s.cid)}
+											onclick={() => openPulseBlock(s.cid, s.sid)}
+										>
+											Block
+										</button>
 									</div>
 								</div>
 							</div>
@@ -891,7 +941,7 @@
 					{#each topCorridors as item (item.cid)}
 						{#if item.cluster}
 							<a
-								href="/cluster/{item.cid}?overlay=activity"
+								href="{clusterHref(item.cluster)}?overlay=activity"
 								class="corr-row"
 								onmouseenter={() => warmClusterShard(item.cid)}
 							>

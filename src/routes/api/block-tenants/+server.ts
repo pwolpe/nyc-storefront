@@ -3,7 +3,10 @@ import { dev } from '$app/environment';
 import { cleanDofActivity, dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
 import { classifyDohmhTenant } from '$lib/tenantStatus';
 import { PersistentCache } from '$lib/server/cache';
-import { lookupPrebakedTenants } from '$lib/server/tenantsIndex';
+import {
+	enrichBlockTenantsWithHonorsAndPlaces,
+	lookupPrebakedTenants
+} from '$lib/server/tenantsIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import type { RequestHandler } from './$types';
 import type { BlockTenantInfo, BlockTenantsResponse, TenantRecord } from '$lib/types';
@@ -25,18 +28,19 @@ function cleanBusinessName(raw: string): string {
 }
 
 async function fetchJsonWithTimeout<T>(url: string, ms = 6000): Promise<T | null> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), ms);
 	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), ms);
 		const res = await globalThis.fetch(url, {
 			signal: controller.signal,
 			headers: socrataHeaders(url)
 		});
-		clearTimeout(timer);
 		if (!res.ok) return null;
 		return (await res.json()) as T;
 	} catch {
 		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -73,7 +77,11 @@ export const GET: RequestHandler = async ({ url }) => {
 		if (cached.stale) {
 			tenantCache.revalidate(cacheKey, () => fetchBlockTenants(uniqueBbls));
 		}
-		return json(cached.data, {
+		const enriched: BlockTenantsResponse = {
+			...cached.data,
+			byBbl: enrichBlockTenantsWithHonorsAndPlaces(cached.data.byBbl, uniqueBbls)
+		};
+		return json(enriched, {
 			headers: {
 				'Cache-Control': dev ? 'no-store' : 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400'
 			}
@@ -290,5 +298,8 @@ async function fetchBlockTenants(uniqueBbls: string[]): Promise<BlockTenantsResp
 
 	const maxYr = new Date().getFullYear() + 1;
 	const availableYears = [...allYearsSet].filter((y) => y >= 2019 && y <= maxYr).sort((a, b) => a - b);
-	return { byBbl, years: availableYears };
+	return {
+		byBbl: enrichBlockTenantsWithHonorsAndPlaces(byBbl, uniqueBbls),
+		years: availableYears
+	};
 }

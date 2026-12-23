@@ -26,6 +26,7 @@ import {
 } from '$lib/server/openrouter';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { buildingHref, clusterHref } from '$lib/urls';
 import { isStatsAuthorized } from '$lib/server/statsAuth';
 import type {
 	ClustersFile,
@@ -190,7 +191,7 @@ async function resolveBuildingHref(
 	let shard = shardCache.get(cid);
 	if (!shard) {
 		const sRes = await fetchFn(`/data/clusters/${cid}.json`);
-		if (!sRes.ok) return `/cluster/${cid}`;
+		if (!sRes.ok) return clusterHref(hit.properties);
 		shard = (await sRes.json()) as ClusterShard;
 		shardCache.set(cid, shard);
 	}
@@ -198,7 +199,7 @@ async function resolveBuildingHref(
 	for (const seg of shard.segments) {
 		const det = shard.segmentDetails[seg.id];
 		if (det?.storefronts?.some((sf) => (sf.bbl || '').split('.')[0] === bbl)) {
-			return `/cluster/${cid}/block/${seg.id}/building/${bbl}`;
+			return buildingHref(bbl);
 		}
 	}
 
@@ -212,9 +213,9 @@ async function resolveBuildingHref(
 		}
 	}
 	if (bestSegId && bestD < 0.008) {
-		return `/cluster/${cid}/block/${bestSegId}/building/${bbl}`;
+		return buildingHref(bbl);
 	}
-	return `/cluster/${cid}`;
+	return clusterHref(hit.properties);
 }
 
 type ContactGroupRow = {
@@ -1045,8 +1046,9 @@ export const GET: RequestHandler = async ({ url, fetch, platform, cookies }) => 
 			const lat = pl?.latitude ? parseFloat(pl.latitude) : null;
 			const lng = pl?.longitude ? parseFloat(pl.longitude) : null;
 			const locHit = bblLocMap.get(raw.bbl);
+			const displayAddr = pl?.address ? titleCaseAgentName(pl.address) : raw.address;
 			const href =
-				(locHit ? `/cluster/${locHit.cid}/block/${locHit.sid}/building/${raw.bbl}` : null) ||
+				(locHit ? buildingHref(raw.bbl, { address: displayAddr }) : null) ||
 				(lat !== null && lng !== null ? await resolveBuildingHref(raw.bbl, lat, lng, fetch) : null);
 
 			const bldgClass = (pl?.bldgclass || '').trim().toUpperCase() || null;

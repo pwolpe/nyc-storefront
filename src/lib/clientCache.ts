@@ -1,4 +1,5 @@
 import { ClientCache } from '$lib/ttlCache';
+import { blockSlugParts } from '$lib/urls';
 
 import type {
 	BlockLotsResponse,
@@ -115,6 +116,55 @@ export const historicPhotoClientCache = new ClientCache<import('$lib/types').His
 );
 export const clusterBriefClientCache = new ClientCache<CachedClusterBrief>(1000 * 60 * 30, 80);
 
+// Lightweight client-side route lookup caches so flat /block/... and /building/... navigations
+// resolve their parent { cid, sid } in 0ms without hitting /api/resolve-route.
+const blockRouteClientMap = new Map<string, { cid: string; sid: string }>();
+const bblRouteClientMap = new Map<string, { cid: string; sid: string }>();
+
+export function rememberBlockRoute(
+	borough: string,
+	streetName: string,
+	between: string,
+	cid: string,
+	sid: string
+): void {
+	if (!borough || !streetName || !cid || !sid) return;
+	const { key } = blockSlugParts({ borough, streetName, between });
+	blockRouteClientMap.set(key, { cid, sid });
+}
+
+export function resolveBlockRouteClient(
+	borough: string,
+	street: string,
+	between: string
+): { cid: string; sid: string } | null {
+	const { key } = blockSlugParts({ borough, streetName: street, between });
+	return blockRouteClientMap.get(key) ?? null;
+}
+
+export function rememberBuildingRoute(bbl: string, cid: string, sid: string): void {
+	const clean = (bbl || '').split('.')[0].trim();
+	if (!/^[1-5]\d{9}$/.test(clean) || !cid || !sid) return;
+	bblRouteClientMap.set(clean, { cid, sid });
+}
+
+export function resolveBuildingRouteClient(bbl: string): { cid: string; sid: string } | null {
+	const clean = (bbl || '').split('.')[0].trim();
+	return bblRouteClientMap.get(clean) ?? null;
+}
+
+function indexShardRoutes(shard: ClusterShard | null): void {
+	if (!shard?.cluster?.id || !shard.segmentDetails) return;
+	const cid = shard.cluster.id;
+	const borough = shard.cluster.borough || 'New York';
+	for (const [sid, det] of Object.entries(shard.segmentDetails)) {
+		rememberBlockRoute(borough, det.streetName, det.between, cid, sid);
+		for (const sf of det.storefronts || []) {
+			if (sf.bbl) rememberBuildingRoute(sf.bbl, cid, sid);
+		}
+	}
+}
+
 export function getClusterShard(
 	clusterId: string,
 	fetchFn: typeof fetch = fetch
@@ -123,7 +173,9 @@ export function getClusterShard(
 	return clusterShardCache.getOrFetch(clusterId, async () => {
 		const res = await fetchFn(`/data/clusters/${encodeURIComponent(clusterId)}.json`);
 		if (!res.ok) return null;
-		return (await res.json()) as ClusterShard;
+		const shard = (await res.json()) as ClusterShard;
+		indexShardRoutes(shard);
+		return shard;
 	});
 }
 
@@ -134,7 +186,9 @@ export function warmClusterShard(clusterId: string): void {
 			priority: 'low' as RequestPriority
 		});
 		if (!res.ok) return null;
-		return (await res.json()) as ClusterShard;
+		const shard = (await res.json()) as ClusterShard;
+		indexShardRoutes(shard);
+		return shard;
 	});
 }
 
@@ -219,7 +273,14 @@ export function getBlockLots(
 			`/api/block-lots?cluster=${encodeURIComponent(clusterId)}&segment=${encodeURIComponent(segmentId)}`
 		);
 		if (!res.ok) return null;
-		return (await res.json()) as BlockLotsResponse;
+		const lots = (await res.json()) as BlockLotsResponse;
+		for (const l of [...(lots.sideA || []), ...(lots.sideB || [])]) {
+			if (l.bbl) rememberBuildingRoute(l.bbl, clusterId, segmentId);
+			for (const sf of l.storefronts || []) {
+				if (sf.bbl) rememberBuildingRoute(sf.bbl, clusterId, segmentId);
+			}
+		}
+		return lots;
 	});
 }
 
@@ -232,6 +293,13 @@ export function warmBlock(clusterId: string, segmentId: string): void {
 			{ priority: 'low' as RequestPriority }
 		);
 		if (!res.ok) return null;
-		return (await res.json()) as BlockLotsResponse;
+		const lots = (await res.json()) as BlockLotsResponse;
+		for (const l of [...(lots.sideA || []), ...(lots.sideB || [])]) {
+			if (l.bbl) rememberBuildingRoute(l.bbl, clusterId, segmentId);
+			for (const sf of l.storefronts || []) {
+				if (sf.bbl) rememberBuildingRoute(sf.bbl, clusterId, segmentId);
+			}
+		}
+		return lots;
 	});
 }

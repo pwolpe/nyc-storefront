@@ -34,11 +34,32 @@ export const GET: RequestHandler = async ({ url }) => {
 	const cid = (url.searchParams.get('cluster') || '').trim();
 	const sid = (url.searchParams.get('segment') || '').trim();
 
-	// Fast single-block lookup for Block/Building auto-context
+	// Fast single-block lookup for Block/Building auto-context (plus optional adjacent/crossing segments)
 	if (sid) {
 		const row = idx.bySegment[sid] ?? null;
 		const clusterStats = cid ? idx.byCluster[cid] ?? null : null;
-		const cornerHotspots = idx.hotspots.filter((h) => h.sid === sid);
+		const extraSids = (url.searchParams.get('sids') || '')
+			.split(',')
+			.map((s) => s.trim())
+			.filter((s) => /^seg-\d+$/.test(s) && s !== sid)
+			.slice(0, 8);
+		const neighbors: Record<
+			string,
+			{ pedInjured: number; cycInjured: number; killed: number; crashes: number }
+		> = {};
+		for (const nSid of extraSids) {
+			const nr = idx.bySegment[nSid];
+			if (nr) {
+				neighbors[nSid] = {
+					pedInjured: nr[0],
+					cycInjured: nr[1],
+					killed: nr[2],
+					crashes: nr[3]
+				};
+			}
+		}
+		const sidSet = new Set([sid, ...extraSids]);
+		const cornerHotspots = idx.hotspots.filter((h) => sidSet.has(h.sid));
 		return json(
 			{
 				sinceDate: idx.sinceDate,
@@ -47,7 +68,8 @@ export const GET: RequestHandler = async ({ url }) => {
 					? { pedInjured: row[0], cycInjured: row[1], killed: row[2], crashes: row[3] }
 					: { pedInjured: 0, cycInjured: 0, killed: 0, crashes: 0 },
 				cluster: clusterStats,
-				hotspots: cornerHotspots
+				hotspots: cornerHotspots,
+				neighbors
 			},
 			{ headers: { 'Cache-Control': 'public, max-age=1800, stale-while-revalidate=3600' } }
 		);

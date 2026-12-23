@@ -23,6 +23,7 @@ import { getDiningRadarIndex } from '$lib/server/diningRadarIndex';
 import { getAllPrebakedTenants } from '$lib/server/tenantsIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import { normalizeFrontageAddress } from '$lib/buildingSpaces';
+import { buildingHref } from '$lib/urls';
 
 export interface BusinessSearchHit {
 	name: string;
@@ -142,24 +143,25 @@ function scoreMatch(qNorm: string, qTokens: string[], item: IndexedBiz): number 
 }
 
 function buildingHrefWithTenant(
-	cid: string,
-	sid: string,
+	_cid: string,
+	_sid: string,
 	bbl: string,
 	name: string,
 	spaceAddress?: string | null,
 	primaryLotAddress?: string | null
 ): string {
-	const base = `/cluster/${cid}/block/${sid}/building/${bbl}`;
-	const params = new URLSearchParams();
 	const spaceNorm = normalizeFrontageAddress(spaceAddress);
 	const primaryNorm = normalizeFrontageAddress(primaryLotAddress);
-	if (spaceNorm && (!primaryNorm || spaceNorm.compactKey !== primaryNorm.compactKey)) {
-		params.set('space', spaceNorm.slug);
-	}
-	const clean = (name || '').trim();
-	if (clean) params.set('tenant', clean);
-	const qs = params.toString();
-	return qs ? `${base}?${qs}` : base;
+	const space =
+		spaceNorm && (!primaryNorm || spaceNorm.compactKey !== primaryNorm.compactKey)
+			? spaceNorm.slug
+			: null;
+	const clean = (name || '').trim() || null;
+	return buildingHref(bbl, {
+		address: primaryLotAddress || spaceAddress || null,
+		space,
+		tenant: clean
+	});
 }
 
 function getStaticBizIndex(): IndexedBiz[] {

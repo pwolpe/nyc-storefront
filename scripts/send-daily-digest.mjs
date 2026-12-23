@@ -75,13 +75,24 @@ function buildBblLookup() {
 						const bbl = String(sf.bbl || '').split('.')[0].trim();
 						if (!bbl) continue;
 						if (!bblMap.has(bbl) || sf.vacant) {
+							const addr = sf.address || `BBL ${bbl}`;
+							const slug = addr
+								.split(',')[0]
+								.trim()
+								.toLowerCase()
+								.replace(/[^a-z0-9]+/g, '-')
+								.replace(/^-+|-+$/g, '')
+								.slice(0, 80);
 							bblMap.set(bbl, {
 								cid,
 								sid,
-								address: sf.address || `BBL ${bbl}`,
+								address: addr,
 								borough: cm?.borough || 'NYC',
 								clusterName: cm?.name || cid,
-								url: `${SITE_URL}/cluster/${cid}/block/${sid}/building/${bbl}`
+								url:
+									slug && !/^bbl-\d+$/.test(slug)
+										? `${SITE_URL}/building/${bbl}/${slug}`
+										: `${SITE_URL}/building/${bbl}`
 							});
 						}
 					}

@@ -85,5 +85,5 @@ test('static/data/nyc-oldest-sheds.json ships valid ranked active sheds with sit
 	assert.ok(/^[1-5]\d{9}$/.test(top.bbl));
 	assert.ok(top.ageYears >= 5);
 	assert.ok(top.renewals >= 2);
-	assert.ok(top.href && top.href.startsWith('/cluster/'));
+	assert.ok(top.href && top.href.startsWith('/building/'));
 });

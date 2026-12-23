@@ -159,71 +159,33 @@ async function main() {
 		}
 	}
 
-	// Load local clusters + shards for exact internal building links
-	const clustersData = JSON.parse(fs.readFileSync(CLUSTERS_PATH, 'utf8'));
-	const shardMap = new Map();
-	const exactBblHref = new Map();
-	for (const file of fs.readdirSync(CLUSTERS_DIR)) {
-		if (!file.endsWith('.json')) continue;
-		const cid = file.replace(/\.json$/, '');
-		const shard = JSON.parse(fs.readFileSync(path.join(CLUSTERS_DIR, file), 'utf8'));
-		shardMap.set(cid, shard);
-		for (const seg of shard.segments || []) {
-			const det = shard.segmentDetails?.[seg.id];
-			for (const sf of det?.storefronts || []) {
-				const b = (sf.bbl || '').split('.')[0].trim();
-				if (b && !exactBblHref.has(b)) {
-					exactBblHref.set(b, `/cluster/${cid}/block/${seg.id}/building/${b}`);
-				}
-			}
-		}
+	function slugifyAddress(addr) {
+		const clean = String(addr || '').split(',')[0].trim();
+		if (!clean || /^bbl\s+\d+/i.test(clean)) return '';
+		return clean
+			.normalize('NFD')
+			.replace(/[\u0300-\u036f]/g, '')
+			.toLowerCase()
+			.replace(/&/g, ' and ')
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-+|-+$/g, '')
+			.slice(0, 80);
 	}
 
-	function resolveHref(bbl, lat, lng) {
-		if (exactBblHref.has(bbl)) return exactBblHref.get(bbl);
-		if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-		let hit = clustersData.clusters.features.find((f) => {
-			const b = f.properties.bbox;
-			if (lng < b[0] || lng > b[2] || lat < b[1] || lat > b[3]) return false;
-			return pointInGeom(lng, lat, f.geometry);
-		});
-		if (!hit) {
-			let bestD = Infinity;
-			for (const f of clustersData.clusters.features) {
-				const d = Math.hypot(f.properties.center[0] - lng, f.properties.center[1] - lat);
-				if (d < bestD) {
-					bestD = d;
-					hit = f;
-				}
-			}
-			if (bestD > 0.025) return null;
-		}
-		if (!hit) return null;
-		const cid = hit.properties.id;
-		const shard = shardMap.get(cid);
-		if (!shard) return `/cluster/${cid}`;
-		let bestSegId = null;
-		let bestD = Infinity;
-		for (const seg of shard.segments || []) {
-			const d = distToLine(lng, lat, seg.line);
-			if (d < bestD) {
-				bestD = d;
-				bestSegId = seg.id;
-			}
-		}
-		return bestSegId && bestD < 0.01 ? `/cluster/${cid}/block/${bestSegId}/building/${bbl}` : `/cluster/${cid}`;
+	function resolveHref(bbl, address) {
+		const slug = slugifyAddress(address);
+		return slug ? `/building/${bbl}/${slug}` : `/building/${bbl}`;
 	}
 
 	const sheds = entries.map((e) => {
 		const pl = plutoByBbl.get(e.bbl);
-		const lat = pl?.latitude ? parseFloat(pl.latitude) : NaN;
-		const lng = pl?.longitude ? parseFloat(pl.longitude) : NaN;
+		const addr = pl?.address ? titleCase(pl.address) : e.address;
 		return {
 			...e,
-			address: pl?.address ? titleCase(pl.address) : e.address,
+			address: addr,
 			ownerName: pl?.ownername ? titleCase(pl.ownername) : null,
 			buildingClass: (pl?.bldgclass || '').trim().toUpperCase() || null,
-			href: resolveHref(e.bbl, lat, lng)
+			href: resolveHref(e.bbl, addr)
 		};
 	});
 

@@ -48,17 +48,27 @@ test('path sanitization & classification filters internal routes and extracts cl
 	assert.equal(sanitizePath('/health'), null);
 	assert.equal(sanitizePath('//evil.com/phish'), null);
 	assert.equal(sanitizePath('/\\evil.com'), null);
-	assert.equal(sanitizePath('/cluster/c-102/?foo=1#bar'), '/cluster/c-102');
+	assert.equal(sanitizePath('/cluster/west-village-hudson-st-and-bleecker-st/?foo=1#bar'), '/cluster/west-village-hudson-st-and-bleecker-st');
 
 	assert.deepEqual(classifyPath('/'), { section: 'City Map', clusterId: null, isBuilding: false });
-	assert.deepEqual(classifyPath('/cluster/c-102'), {
+	assert.deepEqual(classifyPath('/cluster/west-village-hudson-st-and-bleecker-st'), {
 		section: 'Clusters',
-		clusterId: 'c-102',
+		clusterId: 'west-village-hudson-st-and-bleecker-st',
 		isBuilding: false
 	});
-	assert.deepEqual(classifyPath('/cluster/c-4/block/seg-75586/building/1007297508'), {
+	assert.deepEqual(classifyPath('/block/manhattan/christopher-st/hudson-st-to-greenwich-st'), {
+		section: 'Blocks',
+		clusterId: null,
+		isBuilding: false
+	});
+	assert.deepEqual(classifyPath('/building/1007297508/424-west-33-street'), {
 		section: 'Buildings',
-		clusterId: 'c-4',
+		clusterId: null,
+		isBuilding: true
+	});
+	assert.deepEqual(classifyPath('/building/1007297508'), {
+		section: 'Buildings',
+		clusterId: null,
 		isBuilding: true
 	});
 });
@@ -113,7 +123,7 @@ test('AnalyticsStore tracks unique visitors, dedupes across days, and persists a
 		);
 		assert.equal(
 			store.record({
-				path: '/cluster/c-4/block/seg-75586/building/1007297508',
+				path: '/building/1007297508/424-west-33-street',
 				title: '424 West 33 Street | NYC Storefront Vacancy',
 				ip: '203.0.113.10',
 				userAgent: browserUa,

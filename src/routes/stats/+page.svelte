@@ -4,6 +4,7 @@
 	import type { LiveReconciliation } from '$lib/types';
 	import { browser } from '$app/environment';
 	import { numFmt } from '$lib/format';
+	import { buildingHref, clusterHref } from '$lib/urls';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
@@ -601,7 +602,7 @@
 								{@const info = clusterLookup.get(item.id)}
 								<li class="rank-row">
 									<div class="rank-bar accent" style="width: {(item.views / maxCl) * 100}%"></div>
-									<a href={`/cluster/${item.id}`} class="rank-name link">
+									<a href={clusterHref({ id: item.id, name: info?.name })} class="rank-name link">
 										{info ? `${info.name}` : item.id}
 										{#if info}
 											<span class="boro-tag">{info.boro}</span>
@@ -752,8 +753,8 @@
 										<span class="mod-st">{rec.status}</span>
 										<strong>{rec.businessName}</strong>
 										<span class="mod-meta">
-											{#if rec.clusterId && rec.segmentId}
-												<a href="/cluster/{rec.clusterId}/block/{rec.segmentId}/building/{rec.bbl}">
+											{#if rec.bbl}
+												<a href={buildingHref(rec.bbl, { address: rec.address })}>
 													{rec.address || `BBL ${rec.bbl}`} ↗
 												</a>
 											{:else}

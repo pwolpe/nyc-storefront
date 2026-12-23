@@ -254,7 +254,7 @@ export function findLocationByAddressOrCoord(
 /**
  * Returns the nearest commercial cluster + street segment context for any NYC coordinate
  * (used so valid NYC BBLs not filed in DOF — e.g. Pastis at 52 Gansevoort St — still open
- * directly at `/cluster/{cid}/block/{sid}/building/{exactBbl}`).
+ * directly at `/building/{exactBbl}/{address-slug}`).
  */
 export function findNearestClusterContext(
 	lat: number,

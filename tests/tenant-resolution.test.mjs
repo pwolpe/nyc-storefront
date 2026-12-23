@@ -71,7 +71,7 @@ test('Decision 2 resolves opaque NYC corporate-to-DBA aliases that regex can nev
 			relocatedTo: {
 				bbl: '2029330061',
 				address: '649 E 169th St',
-				href: '/cluster/c-172/block/seg-20704/building/2029330061',
+				href: '/building/2029330061/649-e-169th-st',
 				distanceM: 13267,
 				kind: 'other_location'
 			}
@@ -88,7 +88,7 @@ test('Decision 2 resolves opaque NYC corporate-to-DBA aliases that regex can nev
 			relocatedTo: {
 				bbl: '3012340001',
 				address: '200 Bedford Ave',
-				href: '/cluster/c-10/block/seg-1/building/3012340001',
+				href: '/building/3012340001/200-bedford-ave',
 				distanceM: 5400,
 				kind: 'other_location'
 			}

@@ -19,6 +19,7 @@ import {
 	type DecisionChoiceAnswer
 } from '$lib/server/openrouter';
 import { isOffTopicSearchQuery, OFF_TOPIC_REPLY } from '$lib/searchGuard';
+import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 
 const ipSearchHits = new Map<string, number[]>();
 
@@ -318,14 +319,18 @@ async function resolveAddressToTarget(
 			if (bestSeg && bestScore < 0.0025) {
 				if (/^[1-5]\d{9}$/.test(padBbl)) {
 					return {
-						href: `/cluster/${cid}/block/${bestSeg.id}/building/${padBbl}`,
+						href: buildingHref(padBbl, { address: label }),
 						type: 'building',
 						label,
 						subtitle: `${bestSeg.streetName} (${bestSeg.between}) · ${boro || hitCluster.properties.borough}`
 					};
 				}
 				return {
-					href: `/cluster/${cid}/block/${bestSeg.id}`,
+					href: blockHref({
+						borough: hitCluster.properties.borough,
+						streetName: bestSeg.streetName,
+						between: bestSeg.between
+					}),
 					type: 'block',
 					label: `${bestSeg.streetName} (${bestSeg.between})`,
 					subtitle: `${hitCluster.properties.name} · ${boro || hitCluster.properties.borough}`
@@ -333,7 +338,7 @@ async function resolveAddressToTarget(
 			}
 		}
 		return {
-			href: `/cluster/${cid}`,
+			href: clusterHref(hitCluster.properties),
 			type: 'cluster',
 			label: hitCluster.properties.name,
 			subtitle: hitCluster.properties.borough
@@ -378,7 +383,7 @@ export const POST: RequestHandler = async ({ request, fetch, platform, getClient
 					subtitle: 'W 32nd St (Broadway – 5th Ave) · Koreatown, Manhattan',
 					badge: '0/3 empty',
 					tone: 'thriving',
-					href: '/cluster/c-133/block/seg-7153/building/1008330060',
+					href: '/building/1008330060/28-w-32nd-st',
 					reason: 'Former 2nd-floor K-Town Korean fried chicken pub'
 				}
 			]
@@ -396,7 +401,7 @@ export const POST: RequestHandler = async ({ request, fetch, platform, getClient
 					subtitle: '9th Ave & W 24th St · Chelsea, Manhattan',
 					badge: '1/4 empty',
 					tone: 'steady',
-					href: '/cluster/c-102/block/seg-19757/building/1007220037',
+					href: '/building/1007220037/229-9th-ave',
 					reason: 'Former Chelsea Sichuan mainstay on 9th Ave'
 				}
 			]
@@ -567,7 +572,7 @@ ${catalog}`;
 				subtitle: `${c.borough} · ${c.vacant_storefronts}/${c.total_storefronts} empty`,
 				badge: `${(c.vacancy_rate * 100).toFixed(1)}%`,
 				tone: rateTone(c.vacancy_rate),
-				href: `/cluster/${c.id}`,
+				href: clusterHref(c),
 				reason: p.reason || ''
 			});
 			if (results.length >= 6) break;

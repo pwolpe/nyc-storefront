@@ -6,6 +6,7 @@
 	import type { DistrictScorecardResponse } from '../../api/district/[id]/+server';
 	import { numFmt, pct, ptsDiff } from '$lib/format';
 	import { warmBuilding, warmClusterShard, warmResidential } from '$lib/clientCache';
+	import { clusterHref } from '$lib/urls';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 
@@ -174,7 +175,7 @@
 									{@const c = clusterById.get(item.id)}
 									{#if c}
 										<a
-											href="/cluster/{item.id}"
+											href={clusterHref(c)}
 											class="row"
 											onmouseenter={() => warmClusterShard(item.id)}
 										>
