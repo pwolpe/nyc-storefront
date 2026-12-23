@@ -232,6 +232,16 @@ export function generateBuildingQuestions(opts: {
 		});
 	}
 
+	// 3b. NYC Sheriff unlicensed cannabis raid on record
+	const cannabisEnf = dossier.cannabisEnforcement ?? residential?.cannabisEnforcement ?? null;
+	if (cannabisEnf && cannabisEnf.count > 0 && cannabisEnf.isCannabis !== false) {
+		push({
+			id: 'cannabis-raid',
+			label: 'Tell me about the unlicensed cannabis raid',
+			question: `Summarize the NYC Sheriff / OATH unlicensed cannabis enforcement at ${dossier.address}${cannabisEnf.respondent ? ` (${cannabisEnf.respondent})` : ''}, when it occurred, and what has happened to the storefront since.`
+		});
+	}
+
 	// 4. Unused air rights / redevelopment play (historic-district aware!)
 	if (
 		!isLandmarked &&

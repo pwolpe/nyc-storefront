@@ -166,15 +166,16 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 	},
 	cannabis_enforcement: {
 		id: 'cannabis_enforcement',
-		name: 'NYC Sheriff / OATH Cannabis Enforcement',
+		name: 'NYC Sheriff / OATH Unlicensed Cannabis Enforcement',
 		shortName: 'NYC Sheriff / OATH',
 		agency: 'NYC OATH & Office of the Sheriff',
-		cadence: 'Regularly updated',
+		cadence: 'Regularly updated (citywide ABE* index)',
 		trustTier: 'official_record',
 		portal: 'nyc',
 		datasetId: 'jz4z-kudi',
+		caveat: 'Covers NYC Sheriff OATH cannabis violation summonses (ABE1/ABE2). Does not include landlord Civil Court evictions or actions without an OATH summons.',
 		aboutGroup: 'vacancy',
-		aboutLabel: 'NYC Sheriff / OATH Cannabis Enforcement'
+		aboutLabel: 'NYC Sheriff / OATH Unlicensed Cannabis Enforcement (2,090 buildings)'
 	},
 	google_places: {
 		id: 'google_places',

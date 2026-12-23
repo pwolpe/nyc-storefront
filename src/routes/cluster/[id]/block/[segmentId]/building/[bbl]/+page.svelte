@@ -2773,7 +2773,7 @@
 					}
 				: null,
 			stopWorkOrders: resProf?.dobComplaints?.stopWorkOrders ?? 0,
-			cannabisEnforcementCount: resProf?.cannabisEnforcement?.count ?? 0,
+			cannabisEnforcementCount: (dossier?.cannabisEnforcement ?? resProf?.cannabisEnforcement)?.count ?? 0,
 			coIssuedYear: resProf?.certificateOfOccupancy?.issuedDate?.slice(0, 4) ?? null
 		};
 
@@ -3226,6 +3226,12 @@
 					.join(' | ')}.`
 			);
 		}
+		const activeCannabis = dossier.cannabisEnforcement ?? residentialProfile?.cannabisEnforcement ?? null;
+		if (activeCannabis) {
+			lines.push(
+				`NYC Sheriff / OATH ${activeCannabis.isCannabis !== false ? 'Unlicensed Cannabis' : ''} Enforcement: ${activeCannabis.count} summons(es)${activeCannabis.respondent ? ` naming ${activeCannabis.respondent}` : ''}${activeCannabis.address ? ` at ${activeCannabis.address}` : ''}${activeCannabis.latestDate ? ` (latest ${activeCannabis.latestDate})` : ''}${activeCannabis.totalPenalty > 0 ? `, $${numFmt(activeCannabis.totalPenalty)} assessed` : ''}.`
+			);
+		}
 		if (residentialProfile) {
 			const rp = residentialProfile;
 			const bits: string[] = [];
@@ -3260,7 +3266,7 @@
 			if (rp.lpcPermits && rp.lpcPermits.length > 0) {
 				bits.push(`LPC Landmarks Permits (${rp.lpcPermits.length}): latest ${rp.lpcPermits[0].docket} ${rp.lpcPermits[0].date} (${rp.lpcPermits[0].workTypes})`);
 			}
-			if (rp.cannabisEnforcement) bits.push(`NYC Sheriff/Cannabis enforcement: ${rp.cannabisEnforcement.count} record(s), latest ${rp.cannabisEnforcement.latestDate || 'recent'}`);
+			if (rp.cannabisEnforcement && !dossier.cannabisEnforcement) bits.push(`NYC Sheriff/Cannabis enforcement: ${rp.cannabisEnforcement.count} record(s), latest ${rp.cannabisEnforcement.latestDate || 'recent'}`);
 			if (rp.ll97Exposure) {
 				const ll = rp.ll97Exposure;
 				bits.push(
@@ -3545,7 +3551,7 @@
 			elevators: residentialProfile?.elevators ?? null,
 			boilers: residentialProfile?.boilers ?? null,
 			lpcPermits: residentialProfile?.lpcPermits ?? null,
-			cannabisEnforcement: residentialProfile?.cannabisEnforcement ?? null,
+			cannabisEnforcement: dossier.cannabisEnforcement ?? residentialProfile?.cannabisEnforcement ?? null,
 			ll97Exposure: residentialProfile?.ll97Exposure ?? null,
 			floodRiskTier: data.corridorContext?.byCluster?.[cluster.id]?.floodRisk?.tier ?? null
 		});
@@ -5702,7 +5708,8 @@
 					{:else if activeTab === 'health'}
 						<div class="tab-stack">
 							<!-- Quick Building Health Summary Strip -->
-							{#if dossier.activeSidewalkShed || residentialProfile?.energyGrade || residentialProfile?.facadeSafety || residentialProfile?.hpdViolations || residentialProfile?.taxLien || residentialProfile?.certificateOfOccupancy || residentialProfile?.elevators || residentialProfile?.boilers || residentialProfile?.hpdLitigation || residentialProfile?.dobComplaints || residentialProfile?.cannabisEnforcement || (residentialProfile?.marshalEvictions && residentialProfile.marshalEvictions.total > 0)}
+							{#if dossier.activeSidewalkShed || dossier.cannabisEnforcement || residentialProfile?.energyGrade || residentialProfile?.facadeSafety || residentialProfile?.hpdViolations || residentialProfile?.taxLien || residentialProfile?.certificateOfOccupancy || residentialProfile?.elevators || residentialProfile?.boilers || residentialProfile?.hpdLitigation || residentialProfile?.dobComplaints || residentialProfile?.cannabisEnforcement || (residentialProfile?.marshalEvictions && residentialProfile.marshalEvictions.total > 0)}
+								{@const healthCannabis = dossier.cannabisEnforcement ?? residentialProfile?.cannabisEnforcement ?? null}
 								<div class="health-glance">
 									{#if dossier.activeSidewalkShed}
 										{@const shed = dossier.activeSidewalkShed}
@@ -5751,10 +5758,22 @@
 											</span>
 										</div>
 									{/if}
-									{#if residentialProfile?.cannabisEnforcement}
-										<div class="hg-chip warn" use:cite={{ source: 'cannabis_enforcement', field: 'Unlicensed cannabis enforcement actions' }}>
-											<strong>Sheriff Enforcement</strong>
-											<span>{residentialProfile.cannabisEnforcement.count} record{residentialProfile.cannabisEnforcement.count === 1 ? '' : 's'}{residentialProfile.cannabisEnforcement.latestDate ? ` (${residentialProfile.cannabisEnforcement.latestDate.slice(0, 7)})` : ''}</span>
+									{#if healthCannabis}
+										<div
+											class="hg-chip warn"
+											use:cite={{
+												source: 'cannabis_enforcement',
+												field: healthCannabis.isCannabis !== false ? 'OATH ABE* unlicensed cannabis summonses' : 'NYC Sheriff OATH enforcement',
+												detail: healthCannabis.respondent
+													? `${healthCannabis.respondent}${healthCannabis.address ? ` · ${healthCannabis.address}` : ''}${healthCannabis.totalPenalty > 0 ? ` · $${numFmt(healthCannabis.totalPenalty)} assessed` : ''}`
+													: undefined,
+												asOf: healthCannabis.latestDate || undefined
+											}}
+										>
+											<strong>{healthCannabis.isCannabis !== false ? 'Unlicensed Cannabis Raid' : 'Sheriff Enforcement'}</strong>
+											<span>
+												{healthCannabis.respondent ? `${healthCannabis.respondent} · ` : ''}{healthCannabis.count} {healthCannabis.count === 1 ? 'summons' : 'summonses'}{healthCannabis.latestDate ? ` (${healthCannabis.latestDate.slice(0, 7)})` : ''}
+											</span>
 										</div>
 									{/if}
 									{#if residentialProfile?.facadeSafety}

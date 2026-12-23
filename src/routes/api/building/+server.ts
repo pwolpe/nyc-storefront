@@ -30,6 +30,7 @@ import { socrataHeaders } from '$lib/server/socrata';
 import { findActiveRelocationForTenant, lookupPrebakedTenants } from '$lib/server/tenantsIndex';
 import { lookupTenantHistory } from '$lib/server/tenantHistoryIndex';
 import { lookupDiningHonors } from '$lib/server/diningHonorsIndex';
+import { lookupCannabisRaid } from '$lib/server/cannabisIndex';
 import type { RequestHandler } from './$types';
 import type {
 	BuildingDossier,
@@ -234,7 +235,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v34:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v35:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -1547,6 +1548,8 @@ async function fetchFreshDossier(
 	const landmarkName = (pluto.landmark || '').trim() || null;
 
 	const diningHonors = lookupDiningHonors(allMatchedBbls);
+	const cannabisEnforcement =
+		[...allMatchedBbls].map((b) => lookupCannabisRaid(b)).find((c) => Boolean(c)) ?? null;
 
 	const dossier: BuildingDossier = {
 		bbl: rawBbl,
@@ -1597,7 +1600,8 @@ async function fetchFreshDossier(
 		permits,
 		activeSidewalkShed,
 		diningOutCafe,
-		...(diningHonors.length > 0 ? { diningHonors } : {})
+		...(diningHonors.length > 0 ? { diningHonors } : {}),
+		...(cannabisEnforcement ? { cannabisEnforcement } : {})
 	};
 
 	if (dofFailed) dossier.dofUnavailable = true;

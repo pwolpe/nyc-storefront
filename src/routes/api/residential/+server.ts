@@ -3,6 +3,7 @@ import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
+import { lookupCannabisRaid } from '$lib/server/cannabisIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import {
 	computeLl97Exposure,
@@ -628,7 +629,22 @@ async function fetchFreshResidential(
 	const hpdLitigation = parseHpdLitigationRows(hpdLitRows);
 	const lpcPermits = parseLpcPermitRows(lpcRows);
 	const lpcArchitecture = parseLpcArchitectureRow(lpcArchRows[0]);
-	const cannabisEnforcement = parseCannabisEnforcementRows(sheriffOathRows);
+	const liveCannabis = parseCannabisEnforcementRows(sheriffOathRows);
+	const indexedCannabis = lookupCannabisRaid(rawBbl);
+	const cannabisEnforcement =
+		indexedCannabis && liveCannabis
+			? {
+					...indexedCannabis,
+					count: Math.max(indexedCannabis.count, liveCannabis.count),
+					latestDate:
+						(liveCannabis.latestDate || '') > (indexedCannabis.latestDate || '')
+							? liveCannabis.latestDate
+							: indexedCannabis.latestDate,
+					respondent: indexedCannabis.respondent || liveCannabis.respondent,
+					totalPenalty: Math.max(indexedCannabis.totalPenalty, liveCannabis.totalPenalty),
+					isCannabis: Boolean(indexedCannabis.isCannabis || liveCannabis.isCannabis)
+				}
+			: indexedCannabis || liveCannabis;
 
 	// Resolve 7-digit NYC BIN from HPD Registration, Elevators, or Certificates of Occupancy
 	const resolvedBin = [

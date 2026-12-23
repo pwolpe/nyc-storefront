@@ -777,29 +777,65 @@ export function parseLpcPermitRows(
 const CANNABIS_CHARGE_RE =
 	/\b(cannabis|marijuana|unlicensed\s+cannabis|sealing\s+order|padlock|ocm|unlawful\s+sale\s+of\s+cannabis|flavored\s+vapor)\b/i;
 
+function isGenericOathRespondent(raw: string): boolean {
+	const s = raw.trim();
+	if (!s || s.length < 3) return true;
+	return /^(to\s+the\s+business|business\s+operating\s+at|owner\s+of|occupant|unknown|john\s+doe|jane\s+doe|premises\s+at|n\/a)/i.test(
+		s
+	);
+}
+
 export function parseCannabisEnforcementRows(
 	oathRows: Array<Record<string, string | undefined>>
 ): BuildingCannabisEnforcement | null {
 	let count = 0;
 	let latestDate = '';
+	let earliestDate = '';
 	let agency: string | null = null;
 	let respondent: string | null = null;
+	let address: string | null = null;
+	let chargeLabel: string | null = null;
+	let isCannabisAny = false;
 	let totalPenalty = 0;
 
 	for (const r of oathRows) {
 		const ag = (r.issuing_agency || '').trim();
-		const charge = `${r.charge_1_code_description || ''} ${r.violation_details || ''}`;
+		const codes = `${r.charge_1_code || ''} ${r.charge_2_code || ''} ${r.charge_3_code || ''}`;
+		const charge = `${r.charge_1_code_description || ''} ${r.charge_2_code_description || ''} ${r.violation_details || ''}`;
 		const isSheriff = /sheriff/i.test(ag);
-		const isCannabis = CANNABIS_CHARGE_RE.test(charge) || /ocm|cannabis/i.test(ag);
+		const isCannabis = /\bABE\d/i.test(codes) || CANNABIS_CHARGE_RE.test(charge) || /ocm|cannabis/i.test(ag);
 		if (!isSheriff && !isCannabis) continue;
 		count++;
+		if (isCannabis) {
+			isCannabisAny = true;
+			if (!chargeLabel) {
+				chargeLabel = /OWNER\s+OR\s+PERSON\s+IN\s+CHARGE/i.test(charge)
+					? 'Unlicensed cannabis violation (owner/operator)'
+					: 'Unlicensed cannabis sale by place of business';
+			}
+		}
 		const dt = toIsoDate(r.violation_date);
+		const rawResp = (r.respondent_last_name || '').trim().replace(/^THE\s+BUSINESS\s+OPERATING\s+AS\s+/i, '').trim();
+		const cleanResp = rawResp && !isGenericOathRespondent(rawResp) ? rawResp : null;
+		const house = (r.violation_location_house || '').trim();
+		const street = (r.violation_location_street_name || '').trim();
+		const rowAddr = house && street ? `${house} ${street}` : null;
+
 		if (dt && dt > latestDate) {
 			latestDate = dt;
 			agency = ag || 'NYC Sheriff';
-			respondent = (r.respondent_last_name || '').trim() || respondent;
+			if (cleanResp) respondent = cleanResp;
+			if (rowAddr) address = rowAddr;
 		}
-		const pen = parseFloat(String(r.total_violation_amount || r.balance_due || '0').replace(/,/g, ''));
+		if (dt && (!earliestDate || dt < earliestDate)) {
+			earliestDate = dt;
+		}
+		if (!respondent && cleanResp) respondent = cleanResp;
+		if (!address && rowAddr) address = rowAddr;
+		if (!agency && ag) agency = ag;
+		const pen = parseFloat(
+			String(r.penalty_imposed || r.total_violation_amount || r.balance_due || '0').replace(/,/g, '')
+		);
 		if (Number.isFinite(pen) && pen > 0) totalPenalty += pen;
 	}
 
@@ -807,9 +843,13 @@ export function parseCannabisEnforcementRows(
 	return {
 		count,
 		latestDate: latestDate || null,
+		earliestDate: earliestDate || null,
 		agency: agency || 'NYC Sheriff',
 		respondent,
-		totalPenalty: Math.round(totalPenalty)
+		address,
+		charge: chargeLabel,
+		totalPenalty: Math.round(totalPenalty),
+		isCannabis: isCannabisAny
 	};
 }
 
@@ -934,11 +974,16 @@ export function extractNotableBuildingSignals(
 	}
 
 	if (input.cannabisEnforcement && input.cannabisEnforcement.count > 0) {
+		const ce = input.cannabisEnforcement;
+		const isCannabis = ce.isCannabis !== false;
+		const yr = ce.latestDate ? ce.latestDate.slice(0, 4) : '';
 		out.push({
 			key: 'sheriff-cannabis',
-			label: 'Sheriff enforcement',
+			label: isCannabis
+				? `Unlicensed cannabis raid${yr ? ` (${yr})` : ''}`
+				: 'Sheriff enforcement',
 			tone: 'warn',
-			detail: `${input.cannabisEnforcement.count} ${input.cannabisEnforcement.agency || 'NYC Sheriff'} / cannabis enforcement ${input.cannabisEnforcement.count === 1 ? 'record' : 'records'}${input.cannabisEnforcement.latestDate ? ` (latest ${input.cannabisEnforcement.latestDate.slice(0, 7)})` : ''}`,
+			detail: `${ce.count} ${ce.agency || 'NYC Sheriff'} ${isCannabis ? 'unlicensed cannabis enforcement' : 'enforcement'} ${ce.count === 1 ? 'summons' : 'summonses'}${ce.respondent ? ` · ${ce.respondent}` : ''}${ce.latestDate ? ` (latest ${ce.latestDate.slice(0, 7)})` : ''}${ce.totalPenalty > 0 ? ` · $${ce.totalPenalty.toLocaleString()} assessed` : ''}`,
 			action: 'health'
 		});
 	}

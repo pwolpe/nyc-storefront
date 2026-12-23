@@ -822,19 +822,24 @@ export function buildUnifiedTimeline(params: {
 		});
 	}
 
-	if (residential?.cannabisEnforcement?.latestDate) {
-		const ce = residential.cannabisEnforcement;
-		const yr = parseYearFromDate(ce.latestDate!) || 2025;
+	const cannabisEnf = dossier.cannabisEnforcement ?? residential?.cannabisEnforcement ?? null;
+	if (cannabisEnf && cannabisEnf.count > 0) {
+		const ce = cannabisEnf;
+		const dt = ce.latestDate || ce.earliestDate || '2024-06-01';
+		const yr = parseYearFromDate(dt) || 2024;
+		const isCannabis = ce.isCannabis !== false;
 		events.push({
-			id: `sheriff-${ce.latestDate}`,
-			date: ce.latestDate!,
-			dateLabel: formatEventDate(ce.latestDate!),
+			id: `sheriff-${dt}`,
+			date: dt,
+			dateLabel: ce.latestDate ? formatEventDate(ce.latestDate) : 'OATH Record',
 			year: yr,
 			kind: 'permit',
 			tone: 'warning',
-			title: `${ce.agency || 'NYC Sheriff'} Enforcement (${ce.count} ${ce.count === 1 ? 'record' : 'records'})`,
-			detail: `${ce.respondent ? `${ce.respondent} · ` : ''}${ce.totalPenalty > 0 ? `$${ce.totalPenalty.toLocaleString()} assessed` : 'Unlicensed retail / padlock enforcement'}`,
-			badge: 'Sheriff'
+			title: isCannabis
+				? `NYC Sheriff Unlicensed Cannabis Raid${ce.respondent ? ` · ${ce.respondent}` : ''}`
+				: `${ce.agency || 'NYC Sheriff'} Enforcement (${ce.count} ${ce.count === 1 ? 'record' : 'records'})`,
+			detail: `${ce.count} OATH ${ce.count === 1 ? 'summons' : 'summonses'}${ce.address ? ` at ${ce.address}` : ''}${ce.totalPenalty > 0 ? ` · $${ce.totalPenalty.toLocaleString()} assessed` : ce.charge ? ` · ${ce.charge}` : ''}`,
+			badge: isCannabis ? 'Cannabis Raid' : 'Sheriff'
 		});
 	}
 

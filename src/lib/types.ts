@@ -1290,6 +1290,7 @@ export interface BuildingDossier {
 	acris?: BuildingAcrisItem[];
 	lastSale?: { date: string; amount: number } | null;
 	latestMortgage?: { date: string; amount: number; label: string } | null;
+	cannabisEnforcement?: BuildingCannabisEnforcement | null;
 }
 
 export interface StreetViewAlternate {
@@ -1475,9 +1476,13 @@ export interface BuildingLpcArchitecture {
 export interface BuildingCannabisEnforcement {
 	count: number;
 	latestDate: string | null;
+	earliestDate?: string | null;
 	agency: string | null;
 	respondent: string | null;
+	address?: string | null;
+	charge?: string | null;
 	totalPenalty: number;
+	isCannabis?: boolean;
 }
 
 export interface StackingPlanFloor {
