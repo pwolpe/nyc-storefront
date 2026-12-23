@@ -6,12 +6,24 @@
 	interface Props {
 		bbl: string;
 		address: string;
+		focusKey?: string;
+		focusLabel?: string | null;
+		placeholder?: string;
 		suggestions: SuggestedBuildingQuestion[];
 		buildContext: () => string;
 		proseTargets?: ProseLinkTarget[];
 	}
 
-	let { bbl, address, suggestions, buildContext, proseTargets = [] }: Props = $props();
+	let {
+		bbl,
+		address,
+		focusKey = '',
+		focusLabel = null,
+		placeholder = 'Ask about debt, permits, tenants, history, or asking rent…',
+		suggestions,
+		buildContext,
+		proseTargets = []
+	}: Props = $props();
 
 	let query = $state('');
 	let loading = $state(false);
@@ -22,9 +34,10 @@
 	let errorMsg = $state('');
 	let abortCtrl: AbortController | null = null;
 
-	// Reset cleanly when navigating to a different building
+	// Reset cleanly when navigating to a different building or switching storefront lenses
 	$effect(() => {
 		void bbl;
+		void focusKey;
 		abortCtrl?.abort();
 		abortCtrl = null;
 		query = '';
@@ -103,9 +116,12 @@
 	}
 </script>
 
-<div class="ask-box" role="region" aria-label="Ask AI about {address}">
+<div class="ask-box" role="region" aria-label="Ask AI about {focusLabel || address}">
 	<div class="ask-top">
-		<span class="ask-kicker"><span class="ask-spark" aria-hidden="true">✦</span> Ask this building</span>
+		<span class="ask-kicker">
+			<span class="ask-spark" aria-hidden="true">✦</span>
+			{focusLabel ? `Ask about ${focusLabel}` : 'Ask this building'}
+		</span>
 		<span class="ask-sub">NYC records + live web</span>
 	</div>
 
@@ -114,8 +130,8 @@
 			type="text"
 			bind:value={query}
 			maxlength="240"
-			placeholder="Ask about debt, permits, tenants, history, or asking rent…"
-			aria-label="Ask a question about {address}"
+			{placeholder}
+			aria-label="Ask a question about {focusLabel || address}"
 			disabled={loading}
 		/>
 		<button type="submit" class="ask-send" disabled={loading || query.trim().length < 3}>

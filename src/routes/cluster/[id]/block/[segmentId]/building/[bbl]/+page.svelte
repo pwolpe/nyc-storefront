@@ -2623,14 +2623,6 @@
 		return list.filter((x) => x.mins <= 12).slice(0, 6);
 	});
 
-	let askBarRef: { askQuestion: (q: string) => void } | undefined = $state();
-	let askBarWrapEl: HTMLDivElement | undefined = $state();
-
-	function triggerInlineAsk(prompt: string) {
-		askBarRef?.askQuestion(prompt);
-		askBarWrapEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-	}
-
 	const tenantEras = $derived.by(() => {
 		if (!dossier) return [];
 		return buildTenantEras(
@@ -3067,8 +3059,38 @@
 		evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 	}
 
+	const askFocusLabel = $derived.by(() => {
+		if (isTenantScopedView && focusedTenantScope?.displayName) return focusedTenantScope.displayName;
+		if (soleSpaceTenant?.name) return soleSpaceTenant.name;
+		if (isSpaceScopedView && focusedFrontage) return focusedFrontage.display;
+		return null;
+	});
+
+	const askPlaceholder = $derived.by(() => {
+		if (isTenantScopedView && focusedTenantScope?.displayName) {
+			return `Ask about ${focusedTenantScope.displayName}’s history, inspections, liquor license, or building…`;
+		}
+		if (soleSpaceTenant?.name) {
+			return `Ask about ${soleSpaceTenant.name}’s history, permits, inspections, or owner…`;
+		}
+		if (isSpaceScopedView && focusedFrontage) {
+			return `Ask about ${focusedFrontage.display}’s turnover, permits, tenants, or owner…`;
+		}
+		if (isResidentialOnly) {
+			return 'Ask about sales, taxes, violations, permits, or building history…';
+		}
+		return 'Ask about debt, permits, tenants, history, or asking rent…';
+	});
+
 	const suggestedQuestions = $derived.by(() => {
 		if (!dossier) return [];
+		const focusedBiz =
+			(isTenantScopedView ? focusedTenantScope?.displayName : null) ||
+			soleSpaceTenant?.name ||
+			null;
+		const focusedBizRecord = focusedBiz
+			? activeTenantsList.find((t) => tenantNamesMatch(t.name, focusedBiz)) ?? null
+			: null;
 		return generateBuildingQuestions({
 			dossier,
 			xray,
@@ -3077,13 +3099,25 @@
 			latestMortgage: activeLatestMortgage,
 			lastSale: activeLastSale,
 			hasOpeningSignal: Boolean(openingSignal),
-			hasClosingSignal: Boolean(closingSignal)
+			hasClosingSignal: Boolean(closingSignal),
+			focusedTenantName: focusedBiz,
+			focusedTenantCategory: focusedBizRecord?.category ?? focusedRestaurantPlace?.primaryType ?? null,
+			focusedTenantHasGrade: Boolean(focusedBizRecord?.healthGrade || focusedBizRecord?.awaitingInspection),
+			focusedSpaceAddress: focusedFrontage?.display ?? null,
+			isFocusedSpaceEvicted: Boolean(focusedFrontage?.hasMarshalEviction),
+			isFocusedSpaceReopened: Boolean(focusedFrontage?.hasMarshalEviction && isEvictionReopened),
+			reopenedBusinessName: reopenedSpaceBizName || liveReconciliation?.businessName || null,
+			activeTenantNames: activeTenantsList.map((t) => t.name),
+			formerTenantNames: formerTenantsList.map((t) => t.name)
 		});
 	});
 
 	function buildAskContext(): string {
 		if (!dossier) return '';
 		const lines: string[] = [
+			...(askFocusLabel
+				? [`Current view focus: ${askFocusLabel}${focusedFrontage ? ` at ${focusedFrontage.fullDisplay}` : ''} (inside building ${dossier.address}). Prioritize this specific storefront/doorway in your answer.`]
+				: []),
 			`Address: ${focusedFrontage ? `${focusedFrontage.fullDisplay} (corner storefront inside ${dossier.address})` : dossier.address} (${dossier.borough}, ZIP ${dossier.zipcode || 'n/a'}), BBL ${dossier.bbl}, Block ${seg.streetName} (${seg.between}), Cluster ${cluster.name} (${pct(cluster.vacancy_rate, 1)} vacancy; block ${pct(seg.rate, 1)}).`,
 			`Structure: built ${dossier.yearBuilt || 'n/a'}, ${dossier.floors || 'n/a'} floors, class ${dossier.bldgClass || 'n/a'} (${dossier.landUseLabel}), zoning ${dossier.zoning || 'n/a'}, lot ${dossier.lotFrontFt || '?'}x${dossier.lotDepthFt || '?'} ft, retail area ${dossier.retailAreaSqft ? `${numFmt(dossier.retailAreaSqft)} sq ft` : 'unlisted'}, units ${dossier.unitsRes} res / ${Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm, assessed ${moneyFmt(dossier.assessedTotal)}.`,
 			`Owner: ${dossier.ownerName}.`
@@ -4437,23 +4471,9 @@
 							{/if}
 						{/if}
 
-						<!-- Quiet unified footer inside the single Briefing Card: Sources + Inline Ask + Filing Note + Photo Check-In -->
+						<!-- Quiet unified footer inside the single Briefing Card: Sources + Filing Note + Photo Check-In -->
 						<div class="story-foot">
 							<div class="sf-disclosures">
-								{#if aiConfigured && aiFieldNote && suggestedQuestions.length > 0}
-									<div class="inline-ask-chips" aria-label="Quick questions about this building">
-										{#each suggestedQuestions.slice(0, 2) as sq (sq.label)}
-											<button
-												type="button"
-												class="inline-ask-chip"
-												onclick={() => triggerInlineAsk(sq.question)}
-												title="Ask AI: {sq.question}"
-											>
-												✦ {sq.label}
-											</button>
-										{/each}
-									</div>
-								{/if}
 								{#if aiFieldNote && aiFieldNote.citations.length > 0}
 									<details class="cite-disclosure">
 										<summary class="cite-summary">
@@ -4837,16 +4857,16 @@
 
 					<!-- Context-Aware "Ask This Building" AI over all 25+ loaded datasets + live web -->
 					{#if aiConfigured}
-						<div bind:this={askBarWrapEl}>
-							<BuildingAskBar
-								bind:this={askBarRef}
-								bbl={dossier.bbl}
-								address={focusedFrontage?.fullDisplay || dossier.address}
-								suggestions={suggestedQuestions}
-								buildContext={buildAskContext}
-								proseTargets={buildingProseTargets}
-							/>
-						</div>
+						<BuildingAskBar
+							bbl={dossier.bbl}
+							address={focusedFrontage?.fullDisplay || dossier.address}
+							focusKey="{focusedFrontage?.slug || ''}:{activeTenantBriefKey || ''}"
+							focusLabel={askFocusLabel}
+							placeholder={askPlaceholder}
+							suggestions={suggestedQuestions}
+							buildContext={buildAskContext}
+							proseTargets={buildingProseTargets}
+						/>
 					{/if}
 
 					{#if isTenantScopedView && notableSignals.length > 0}
@@ -9709,32 +9729,6 @@
 	.status-pill.tone-safety-ctx:hover {
 		background: #ffe4e6;
 		border-color: #be123c;
-	}
-
-	.inline-ask-chips {
-		display: inline-flex;
-		flex-wrap: wrap;
-		gap: 5px;
-		align-items: center;
-	}
-
-	.inline-ask-chip {
-		border: 1px solid var(--rule);
-		background: var(--page);
-		color: var(--ink-soft);
-		font-family: var(--font-mono);
-		font-size: 10px;
-		font-weight: 600;
-		padding: 2px 7px;
-		border-radius: 999px;
-		cursor: pointer;
-		transition: border-color 110ms ease, color 110ms ease, background 110ms ease;
-	}
-
-	.inline-ask-chip:hover {
-		border-color: var(--ink);
-		color: var(--ink);
-		background: #ffffff;
 	}
 
 	.htb-tenure {
