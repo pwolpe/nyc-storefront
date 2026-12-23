@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { replaceState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import type { PageData } from './$types';
 	import { pct, ptsDiff, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
 	import { clusterBriefClientCache, getMergedLiveReconciliations, warmBlock } from '$lib/clientCache';
@@ -36,7 +36,7 @@
 	let highlightedSegId = $state<string | null>(null);
 	let highlightedNeighborId = $state<string | null>(null);
 	let highlightedDiningKey = $state<string | null>(null);
-	let activeLens = $state<MapLens>('storefronts');
+	let activeLens = $state<MapLens>(parseMapLens(page.url.searchParams.get('lens')));
 	let mapOverlay = $state<MapOverlayMode>('none');
 	let sidebarTab = $state<'blocks' | 'context' | 'trends'>('blocks');
 	let blockListTab = $state<'hot' | 'worsening' | 'improving' | 'filings'>('hot');
@@ -116,7 +116,7 @@
 			const u = new URL(window.location.href);
 			if (next === 'storefronts') u.searchParams.delete('lens');
 			else u.searchParams.set('lens', next);
-			replaceState(u, page.state);
+			void goto(u, { replaceState: true, keepFocus: true, noScroll: true });
 		}
 		if (next === 'dining') void loadClusterDining(cluster.id);
 		if (next === 'safety') void loadClusterSafety(cluster.id);

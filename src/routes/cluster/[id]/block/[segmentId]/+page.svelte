@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { replaceState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import type { PageData } from './$types';
 	import type {
 		BlockLot,
@@ -34,7 +34,7 @@
 	const cluster = $derived(data.shard.cluster);
 	const seg = $derived(data.segment);
 
-	let activeLens = $state<MapLens>('storefronts');
+	let activeLens = $state<MapLens>(parseMapLens(page.url.searchParams.get('lens')));
 	let blockDiningData = $state<{
 		clusterId: string;
 		honors: DiningHonorItem[];
@@ -101,7 +101,7 @@
 			const u = new URL(window.location.href);
 			if (next === 'storefronts') u.searchParams.delete('lens');
 			else u.searchParams.set('lens', next);
-			replaceState(u, page.state);
+			void goto(u, { replaceState: true, keepFocus: true, noScroll: true });
 		}
 		if (next === 'dining') void loadBlockDining(cluster.id);
 		if (next === 'safety') void loadBlockSafety(seg.id, cluster.id);

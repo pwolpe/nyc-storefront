@@ -1,6 +1,26 @@
 <script lang="ts" module>
 	import type { PulsePointProps } from '$lib/server/pulseIndex';
-	import type { DiningMapPointProps, SafetyHotspotPointProps } from '$lib/types';
+	import type {
+		DiningClusterSummary,
+		DiningMapPointProps,
+		SafetyApiResponse,
+		SafetyHotspotPointProps
+	} from '$lib/types';
+
+	// Module-level session caches so navigating back from a Cluster restores Dining / Safety at 0ms
+	let cachedSafetyData: SafetyApiResponse | null = null;
+	let cachedDiningMap: {
+		mapPoints: GeoJSON.FeatureCollection<GeoJSON.Point, DiningMapPointProps> | null;
+		byCluster: Record<string, DiningClusterSummary>;
+		totals: {
+			michelin: number;
+			beard: number;
+			totalHonors: number;
+			justOpened: number;
+			liquorPending: number;
+			withHistory: number;
+		} | null;
+	} | null = null;
 
 	const EMPTY_PULSE_POINTS: GeoJSON.FeatureCollection<GeoJSON.Point, PulsePointProps> = {
 		type: 'FeatureCollection',
@@ -24,17 +44,14 @@
 </script>
 
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
-	import { goto, replaceState } from '$app/navigation';
-	import { page } from '$app/state';
+	import { onMount, onDestroy, untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import maplibregl from 'maplibre-gl';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type {
 		ClusterProps,
 		ClustersFile,
-		ComptrollerSummary,
-		DiningClusterSummary,
-		SafetyApiResponse
+		ComptrollerSummary
 	} from '$lib/types';
 	import { parseMapLens, withLens, type MapLens } from '$lib/lens';
 	import { pct, numFmt, rateTone, deltaPts, deltaTone, signedNum } from '$lib/format';
@@ -85,9 +102,9 @@
 	let hoveredSafetyPin = $state<SafetyHotspotPointProps | null>(null);
 	type TrendFilter = 'all' | 'improving' | 'worsening' | 'stuck';
 
-	let activeLens = $state<MapLens>('storefronts');
+	let activeLens = $state<MapLens>(untrack(() => propLens));
 	let safetyScope = $state<'severe' | 'all'>('severe');
-	let diningByCluster = $state<Record<string, DiningClusterSummary>>({});
+	let diningByCluster = $state<Record<string, DiningClusterSummary>>(cachedDiningMap?.byCluster ?? {});
 	let diningTotals = $state<{
 		michelin: number;
 		beard: number;
@@ -95,8 +112,8 @@
 		justOpened: number;
 		liquorPending: number;
 		withHistory: number;
-	} | null>(null);
-	let safetyData = $state<SafetyApiResponse | null>(null);
+	} | null>(cachedDiningMap?.totals ?? null);
+	let safetyData = $state<SafetyApiResponse | null>(cachedSafetyData);
 	let safetyLoading = $state<boolean>(false);
 
 	const hoveredPulse = $derived(hovered && livePulse ? livePulse.byCluster[hovered.id] ?? null : null);
@@ -153,8 +170,10 @@
 	let colorMode = $state<'trend' | 'vacancy'>('trend');
 	let showLivePins = $state<boolean>(false);
 	let diningLoading = $state<boolean>(false);
-	let diningPoints = $state<GeoJSON.FeatureCollection<GeoJSON.Point, DiningMapPointProps> | null>(null);
-	let diningTotalCount = $state<number>(0);
+	let diningPoints = $state<GeoJSON.FeatureCollection<GeoJSON.Point, DiningMapPointProps> | null>(
+		cachedDiningMap?.mapPoints ?? null
+	);
+	let diningTotalCount = $state<number>(cachedDiningMap?.mapPoints?.features.length ?? 0);
 	let trendFilter = $state<TrendFilter>('all');
 	let activeBorough = $state<string>('NYC');
 	let walkingLocate = $state(false);
@@ -623,6 +642,11 @@
 					};
 					diningFailed = false;
 				}
+				cachedDiningMap = {
+					mapPoints: diningPoints,
+					byCluster: diningByCluster,
+					totals: diningTotals
+				};
 			} else {
 				diningFailed = true;
 			}
@@ -643,7 +667,9 @@
 		try {
 			const res = await fetch('/api/safety');
 			if (res.ok) {
-				safetyData = (await res.json()) as SafetyApiResponse;
+				const loaded = (await res.json()) as SafetyApiResponse;
+				safetyData = loaded;
+				cachedSafetyData = loaded;
 				safetyFailed = false;
 			} else {
 				safetyFailed = true;
@@ -767,7 +793,7 @@
 			const u = new URL(window.location.href);
 			if (next === 'storefronts') u.searchParams.delete('lens');
 			else u.searchParams.set('lens', next);
-			replaceState(u, page.state);
+			void goto(u, { replaceState: true, keepFocus: true, noScroll: true });
 		}
 		if (next === 'dining') await ensureDiningData();
 		if (next === 'safety') await ensureSafetyData();
@@ -778,7 +804,7 @@
 	// Sync external TopBar lens prop cleanly into the MapLibre layers
 	$effect(() => {
 		const target = propLens;
-		if (target !== activeLens) {
+		if (target !== untrack(() => activeLens)) {
 			void setLens(target, false);
 		}
 	});
@@ -828,6 +854,7 @@
 		const dining = diningPoints;
 		const dinMap = diningByCluster;
 		const saf = safetyData;
+		const lensNow = activeLens;
 		const clusterSrc = map.getSource('clusters') as maplibregl.GeoJSONSource | undefined;
 		if (clusterSrc) clusterSrc.setData(buildEnrichedClustersGeo(st, dinMap, saf?.byCluster ?? {}));
 		const ptsSrc = map.getSource('pulse-points') as maplibregl.GeoJSONSource | undefined;
@@ -838,14 +865,18 @@
 		if (vzSrc) vzSrc.setData(saf?.vzCorridors ?? EMPTY_GEO);
 		const safPtsSrc = map.getSource('safety-hotspots') as maplibregl.GeoJSONSource | undefined;
 		if (safPtsSrc) safPtsSrc.setData(saf?.hotspotPoints ?? EMPTY_SAFETY_POINTS);
+		if (lensNow !== 'storefronts') {
+			applyActiveLensPaint(lensNow);
+		}
 	});
 
 	onMount(() => {
 		void liveSignals.ensurePulse();
-		const initialLens =
+		const urlLens =
 			typeof window !== 'undefined'
 				? parseMapLens(new URLSearchParams(window.location.search).get('lens'))
 				: 'storefronts';
+		const initialLens = propLens !== 'storefronts' ? propLens : urlLens;
 		if (initialLens !== 'storefronts') {
 			activeLens = initialLens;
 			if (initialLens === 'dining') void ensureDiningData();
