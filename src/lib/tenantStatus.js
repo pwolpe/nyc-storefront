@@ -29,7 +29,7 @@ export function hasExplicitStorefrontType(primaryType) {
 }
 
 const TRAILING_LEGAL_SUFFIX_RE =
-	/[,.]?\s+\b(?:inc\.?|incorporated|l\.?l\.?c\.?|corp\.?|corporation|ltd\.?|limited|l\.?p\.?|co\.?|n\.?y\.?)\b(?:\s+(?:i|ii|iii|iv|v|\d{1,2}))?\s*$/i;
+	/[,.]?\s+\b(?:inc|incorporated|l\.?l\.?c|corp|corporation|ltd|limited|l\.?p|co|n\.?y)\b\.?(?:\s+(?:i|ii|iii|iv|v|\d{1,2}))?\s*$/i;
 
 const TRAILING_NYC_LOCATION_RE =
 	/\s+\b(?:on|at|of)\s+(?:\d+[a-z]?\s+)?(?:[ewns]\.?\s+)?(?:\d+(?:st|nd|rd|th)?\s+|(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth)\s+)?(?:ave(?:nue)?|st(?:reet)?|blvd|boulevard|pl(?:ace)?|rd|road|broadway|bway|pkwy|sq(?:uare)?)\b.*$/i;

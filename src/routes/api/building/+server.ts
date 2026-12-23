@@ -103,7 +103,7 @@ function cleanBusinessName(raw: string): string {
 	for (let i = 0; i < 2; i++) {
 		const next = s
 			.replace(
-				/[,.]?\s+\b(INC\.?|INCORPORATED|L\.?L\.?C\.?|CORP\.?|CORPORATION|LTD\.?|LIMITED|L\.?P\.?|CO\.?|N\.?Y\.?)\b(?:\s+(?:I|II|III|IV|V|\d{1,2}))?\s*$/i,
+				/[,.]?\s+\b(INC|INCORPORATED|L\.?L\.?C|CORP|CORPORATION|LTD|LIMITED|L\.?P|CO|N\.?Y)\b\.?(?:\s+(?:I|II|III|IV|V|\d{1,2}))?\s*$/i,
 				''
 			)
 			.trim();
@@ -234,7 +234,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v33:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v34:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {

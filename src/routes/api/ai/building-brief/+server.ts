@@ -19,6 +19,7 @@ import {
 import {
 	buildingBriefCache as briefCache,
 	FAST_BRIEF_TTL_MS as FAST_TTL_MS,
+	lotTruthCache,
 	STABLE_BRIEF_TTL_MS as STABLE_TTL_MS,
 	type BuildingBriefResponse
 } from '$lib/server/briefCache';
@@ -449,7 +450,7 @@ function deriveLiveReconciliation(opts: {
 	}
 
 	// Case 1.5: Post-DOF commercial eviction or closing recorded, but live web / Places confirms a new tenant is NOW OPEN
-	if (opts.hasPostDofClosing && verdictSaysOpen && !verdictSaysNotOpen) {
+	if (opts.hasPostDofClosing && !verdictSaysNotOpen) {
 		const existingTenants = opts.tenants || [];
 		const matchesExisting = (candidate: string) =>
 			existingTenants.some((t) => areTenantsEquivalent(t.name, candidate, opts.tenantResolution));
@@ -459,19 +460,23 @@ function deriveLiveReconciliation(opts: {
 		const summaryCandidate = extractCandidateNamesFromText(summary).find(
 			(n) => n.trim().length >= 3 && !matchesExisting(n)
 		);
-		const businessName =
-			cleanPlaceDisplayName(newOp?.name || summaryCandidate || '') || 'Re-leased storefront';
-		return {
-			bbl: opts.bbl,
-			status: 'reopened',
-			businessName,
-			rating: newOp?.rating ?? null,
-			reviewCount: newOp?.reviewCount ?? null,
-			primaryType: newOp?.primaryType ?? null,
-			source: newOp ? 'google_places' : 'live_web',
-			verifiedAt: new Date().toISOString(),
-			dofYear
-		};
+		// Reconcile to reopened when EITHER the verdict explicitly says open OR a verified new
+		// ground-floor business (not in pre-eviction city records) is already operational on Places.
+		if (verdictSaysOpen || Boolean(newOp)) {
+			const businessName =
+				cleanPlaceDisplayName(newOp?.name || summaryCandidate || '') || 'Re-leased storefront';
+			return {
+				bbl: opts.bbl,
+				status: 'reopened',
+				businessName,
+				rating: newOp?.rating ?? null,
+				reviewCount: newOp?.reviewCount ?? null,
+				primaryType: newOp?.primaryType ?? null,
+				source: newOp ? 'google_places' : 'live_web',
+				verifiedAt: new Date().toISOString(),
+				dofYear
+			};
+		}
 	}
 
 	// Case 2: Single storefront filed OPEN in latest DOF, but confirmed CLOSED_PERMANENTLY today
@@ -763,11 +768,22 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	const wantsStream = (request.headers.get('accept') || '').includes('application/x-ndjson');
 
-	// 1. Check persistent LRU cache (in-memory + disk-backed on Railway) with self-healing temporal check
+	// 1. Check persistent LRU cache (in-memory + disk-backed on Railway) with self-healing temporal check.
+	//    Always overlay the canonical BBL-level lotTruth so every lens on the same building stays 100% consistent.
 	const memHit = briefCache.get(cacheKey);
 	if (memHit && isCacheEntryFresh(memHit, hasPostDofSignal)) {
 		recordReconciliationWithAliases(memHit.liveReconciliation);
-		const cleanedHit = { ...memHit, summary: cleanWebText(memHit.summary).summary };
+		const canonicalLot = lotTruthCache.get(bbl);
+		const cleanedHit: BuildingBriefResponse = {
+			...memHit,
+			summary: cleanWebText(memHit.summary).summary,
+			...(canonicalLot
+				? {
+						livePlaces: canonicalLot.clientPlaces,
+						tenantResolution: canonicalLot.tenantResolution
+					}
+				: {})
+		};
 		if (wantsStream) {
 			return new Response(JSON.stringify({ type: 'done', data: cleanedHit }) + '\n', {
 				headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' }
@@ -779,7 +795,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v25/${encodeURIComponent(cacheKey)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v29/${encodeURIComponent(cacheKey)}`
 	);
 	if (edgeCache) {
 		try {
@@ -882,40 +898,62 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				...(focusAddress ? [focusAddress] : [])
 			])
 		];
-		let livePlaces: LivePlaceSignal[] =
-			mapsKey && !isResidentialOnly
-				? await lookupBuildingPlaces({
-						apiKey: mapsKey,
-						bbl,
+
+		// 3. Resolve lot-level ground truth (live Google Places + Decision 2 entity resolution) ONCE per BBL
+		//    and reuse it identically across Whole Building, ?space=, and ?tenant= lenses so switching tabs
+		//    can never disagree about which businesses exist on this tax lot.
+		const cachedLotTruth = !isResidentialOnly ? lotTruthCache.get(bbl) : null;
+		let livePlaces: LivePlaceSignal[];
+		let tenantResolution: TenantResolutionResult | null;
+		let clientPlaces: BuildingLivePlace[];
+
+		if (cachedLotTruth) {
+			livePlaces = [...cachedLotTruth.rawPlaces];
+			tenantResolution = cachedLotTruth.tenantResolution;
+			clientPlaces = cachedLotTruth.clientPlaces;
+		} else {
+			livePlaces =
+				mapsKey && !isResidentialOnly
+					? await lookupBuildingPlaces({
+							apiKey: mapsKey,
+							bbl,
+							address: payload.address || targetAddress,
+							borough: payload.borough,
+							zipcode: payload.zipcode,
+							lat: payload.lat,
+							lng: payload.lng,
+							candidateNames: initialCandidateNames,
+							alternateAddresses: allFrontageAddrs,
+							strictSingleAddress: false
+						})
+					: [];
+
+			tenantResolution = !isResidentialOnly
+				? await resolveBuildingEntitiesWithDecision({
+						apiKey,
+						platform,
 						address: payload.address || targetAddress,
 						borough: payload.borough,
-						zipcode: payload.zipcode,
-						lat: payload.lat,
-						lng: payload.lng,
-						candidateNames: initialCandidateNames,
-						alternateAddresses: allFrontageAddrs,
-						strictSingleAddress: false
+						floors: payload.floors,
+						landUseLabel: payload.landUseLabel,
+						frontages: allFrontageAddrs,
+						tenants: payload.tenants || [],
+						livePlaces
 					})
-				: [];
+				: null;
 
-		// 3b. Run one fast (~150-300ms) batched Decision 2 Entity & Storefront Resolver pass when
-		// there is genuine ambiguity (unmatched city/Places pairs, 0-review Places, or cross-borough relocations).
-		// Skips the network call completely (returns null in 0ms) on clean, unambiguous buildings.
-		const tenantResolution = !isResidentialOnly
-			? await resolveBuildingEntitiesWithDecision({
-					apiKey,
-					platform,
-					address: targetAddress || payload.address,
-					borough: payload.borough,
-					floors: payload.floors,
-					landUseLabel: payload.landUseLabel,
-					frontages: allFrontageAddrs,
-					tenants: payload.tenants || [],
-					livePlaces
-				})
-			: null;
+			clientPlaces = toClientPlaces(livePlaces, tenantResolution);
 
-		const clientPlaces = toClientPlaces(livePlaces, tenantResolution);
+			if (!isResidentialOnly && (livePlaces.length > 0 || tenantResolution)) {
+				lotTruthCache.set(bbl, {
+					bbl,
+					rawPlaces: livePlaces,
+					clientPlaces,
+					tenantResolution,
+					updatedAt: Date.now()
+				});
+			}
+		}
 
 		// Emit ~250-450ms ground-truth Places + Decision 2 entity resolution immediately so the
 		// Storefront Switcher, hero pill, Live Photo, and Tenants tab reconcile before the LLM streams!
@@ -1378,23 +1416,35 @@ ${JSON.stringify(compactFacts)}`;
 					if (mapsKey && draftNames.length > 0) {
 						const namePlaces = await lookupBuildingPlaces({
 							apiKey: mapsKey,
-							bbl: focusSlug ? `${bbl}:${focusSlug}` : bbl,
-							address: targetAddress,
+							bbl,
+							address: payload.address || targetAddress,
 							borough: payload.borough,
 							zipcode: payload.zipcode,
 							lat: payload.lat,
 							lng: payload.lng,
 							candidateNames: draftNames,
-							alternateAddresses: focusSlug ? [] : allFrontageAddrs,
-							strictSingleAddress: Boolean(focusSlug)
+							alternateAddresses: allFrontageAddrs,
+							strictSingleAddress: false
 						});
 						if (namePlaces.length > 0) {
 							const seenNames = new Set(livePlaces.map((p) => p.name.toLowerCase()));
+							let addedAny = false;
 							for (const np of namePlaces) {
 								if (!seenNames.has(np.name.toLowerCase())) {
 									livePlaces = [...livePlaces, np];
 									seenNames.add(np.name.toLowerCase());
+									addedAny = true;
 								}
+							}
+							if (addedAny) {
+								clientPlaces = toClientPlaces(livePlaces, tenantResolution);
+								lotTruthCache.set(bbl, {
+									bbl,
+									rawPlaces: livePlaces,
+									clientPlaces,
+									tenantResolution,
+									updatedAt: Date.now()
+								});
 							}
 						}
 					}

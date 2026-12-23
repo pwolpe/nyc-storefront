@@ -27,6 +27,13 @@ export interface CachedFieldNote {
 	listing?: import('$lib/types').BuildingListingSignal | null;
 }
 
+export interface CachedLotTruthClient {
+	bbl: string;
+	places: import('$lib/types').BuildingLivePlace[];
+	rec: LiveReconciliation | null;
+	resolution: import('$lib/types').TenantResolutionResult | null;
+}
+
 export const liveReconciliationClientMap = new Map<string, LiveReconciliation>();
 
 export function recordClientReconciliation(rec: LiveReconciliation | null | undefined): void {
@@ -93,6 +100,7 @@ export const residentialClientCache = new ClientCache<import('$lib/types').Resid
 	120
 );
 export const fieldNoteClientCache = new ClientCache<CachedFieldNote>(1000 * 60 * 30, 120);
+export const lotTruthClientCache = new ClientCache<CachedLotTruthClient>(1000 * 60 * 30, 120);
 export const visionAuditClientCache = new ClientCache<StreetViewAuditResult>(1000 * 60 * 30, 120);
 export const streetViewAlternatesClientCache = new ClientCache<StreetViewAlternatesResponse>(
 	1000 * 60 * 30,

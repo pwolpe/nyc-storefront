@@ -3,6 +3,7 @@ import {
 	cleanPlaceDisplayName,
 	effectiveTenantStatus,
 	foldTenantName,
+	hasExplicitStorefrontType,
 	tenantNamesMatch
 } from './tenantStatus.js';
 import type { BuildingLivePlace, BuildingTenantItem, TenantResolutionResult } from './types';
@@ -216,12 +217,17 @@ export function buildTenantResolutionPlan(opts: {
 	}
 
 	// 2. Ambiguous low-review operational Google Places: is this a real walk-in ground-floor storefront?
+	//    NEVER ask Decision 2 to veto an unambiguous explicit storefront type on a clean street address
+	//    (e.g. "Florist", "Deli", "Bakery", "Restaurant") — those are accepted deterministically so
+	//    probabilistic noise around "LLC" in a Google Business name can never randomly delete a real shop.
 	let placeIdx = 0;
 	for (const p of opPlaces) {
 		if (placeIdx >= 6) break;
 		const matchedActiveCity = activeTenants.some((t) => tenantNamesMatch(t.name, p.name));
 		if (matchedActiveCity) continue;
 		const reviews = p.reviewCount ?? 0;
+		const hasExplicitType = hasExplicitStorefrontType(p.primaryType);
+		if (p.isGroundFloorRetail && hasExplicitType) continue;
 		const isAmbiguous =
 			(p.isGroundFloorRetail && (reviews < 5 || !p.primaryType)) ||
 			(!p.isGroundFloorRetail && reviews >= 3);
@@ -229,9 +235,13 @@ export function buildTenantResolutionPlan(opts: {
 
 		const qKey = `place_${placeIdx++}`;
 		placeMeta[qKey] = p.name;
+		const displayPlace = {
+			...p,
+			name: cleanPlaceDisplayName(p.name) || p.name
+		};
 		questions[qKey] = {
 			type: 'noul',
-			instructions: `Is ${fmtPlace(p)} a real walk-in ground-floor retail, food, or consumer storefront operating at street level in this NYC building (including newly opened shops with 0 reviews like a florist, bakery, boutique, tailor, salon, bodega, clinic, or cafe)? Answer FALSE for upstairs corporate/B2B offices, apartments/short-term rentals, residential studios, sidewalk kiosks/ATMs, or spam/placeholder listings.`,
+			instructions: `Is ${fmtPlace(displayPlace)} a real walk-in ground-floor retail, food, or consumer storefront operating at street level in this NYC building (including newly opened shops with 0 reviews like a florist, bakery, boutique, tailor, salon, bodega, clinic, or cafe)? Answer FALSE for upstairs corporate/B2B offices, apartments/short-term rentals, residential studios, sidewalk kiosks/ATMs, or spam/placeholder listings.`,
 			criteria: {
 				true: 'Real walk-in street-level retail, food, or consumer service storefront.',
 				false: 'Upstairs office/B2B suite, apartment/short-term rental, sidewalk kiosk, or non-storefront listing.'

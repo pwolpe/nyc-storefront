@@ -6,8 +6,10 @@ import {
 } from '../src/lib/tenantResolutionPlan.ts';
 import {
 	areTenantsEquivalent,
+	cleanPlaceDisplayName,
 	isPlaceVerifiedGroundFloor,
-	partitionBuildingTenants
+	partitionBuildingTenants,
+	tenantNamesMatch
 } from '../src/lib/tenantStatus.js';
 import { buildTenantEras } from '../src/lib/buildingTimeline.ts';
 import { isRealGroundFloorPlace } from '../src/lib/stackingPlan.ts';
@@ -289,4 +291,54 @@ test('Decision 2 resolves opaque NYC corporate-to-DBA aliases that regex can nev
 		['Old Vintage Tailor', 'Chelsea Sunrise Bodega', 'Atelier Lumiere']
 	);
 	assert.equal(eras.find((e) => e.name === 'Chelsea Sunrise Bodega')?.rangeLabel, '2013–present');
+});
+
+test('explicit ground-floor storefront types (Florist) are never sent to Decision 2 for veto, and trailing "Corp." with period is stripped', () => {
+	assert.equal(cleanPlaceDisplayName('Gourmet Deli On 8th Ave. Corp.'), 'Gourmet Deli On 8th Ave');
+	assert.equal(tenantNamesMatch('Gourmet Deli On 8th Ave. Corp.', 'Gourmet Deli & Pizza'), true);
+
+	const plan = buildTenantResolutionPlan({
+		address: '100 8 Avenue',
+		borough: 'Manhattan',
+		floors: 3,
+		landUseLabel: 'Mixed Residential & Commercial',
+		frontages: ['100 8th Ave', '262 W 15th St'],
+		tenants: [
+			{
+				name: 'Gourmet Deli On 8th Ave. Corp.',
+				category: 'Electronic Cigarette Dealer',
+				source: 'DCWP',
+				status: 'active',
+				address: '100 8th Ave'
+			}
+		],
+		livePlaces: [
+			{
+				name: 'Gourmet Deli & Pizza',
+				formattedAddress: '100 8th Ave, New York, NY 10011, USA',
+				businessStatus: 'OPERATIONAL',
+				rating: 4.2,
+				reviewCount: 81,
+				primaryType: 'Deli',
+				isGroundFloorRetail: true,
+				mapsUrl: 'https://maps.google.com/?cid=1'
+			},
+			{
+				name: 'COMPADRE FLOWER SHOP LLC',
+				formattedAddress: '262 W 15th St, New York, NY 10011, USA',
+				businessStatus: 'OPERATIONAL',
+				rating: null,
+				reviewCount: null,
+				primaryType: 'Florist',
+				isGroundFloorRetail: true,
+				mapsUrl: 'https://maps.google.com/?cid=2'
+			}
+		]
+	});
+
+	assert.ok(plan);
+	assert.ok(
+		!Object.values(plan.placeMeta).includes('COMPADRE FLOWER SHOP LLC'),
+		'explicit Florist storefront must not be put up for probabilistic Decision 2 veto'
+	);
 });

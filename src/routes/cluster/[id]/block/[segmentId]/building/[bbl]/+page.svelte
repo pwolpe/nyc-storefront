@@ -53,6 +53,7 @@
 		clearClientReconciliation,
 		fieldNoteClientCache,
 		getMergedLiveReconciliations,
+		lotTruthClientCache,
 		recordClientReconciliation,
 		residentialClientCache,
 		vacancyDiagnosisClientCache,
@@ -568,8 +569,13 @@
 	}
 
 	// Auto-run unified web-grounded Field Note / Building Note with 2-phase NDJSON streaming.
-	// IMPORTANT: Depend ONLY on `dossierBbl`, `focusedFrontage?.slug`, and `activeTenantBriefKey`
-	// (untracking all other state reads) so streaming updates NEVER abort and re-trigger the effect.
+	// IMPORTANT:
+	// 1. Depend ONLY on `dossierBbl`, `focusedFrontage?.slug`, and `activeTenantBriefKey`
+	//    (untracking all other state reads) so streaming updates NEVER abort and re-trigger the effect.
+	// 2. Decouple BBL-level lot ground truth (`earlyPlaces` / `lotTruthClientCache`, keyed strictly by BBL)
+	//    from per-lens prose (`aiFieldNote` / `fieldNoteClientCache`). Switching tabs on the SAME building
+	//    (e.g. Gourmet Deli -> 262 W 15th St -> Whole building) NEVER wipes `livePlaces`, `tenantResolution`,
+	//    or `liveReconciliation`!
 	$effect(() => {
 		const targetBbl = dossierBbl;
 		const focusSlug = focusedFrontage?.slug ?? '';
@@ -583,6 +589,41 @@
 			return;
 		}
 
+		const updateLotTruth = (incoming: {
+			places?: BuildingLivePlace[];
+			rec?: LiveReconciliation | null;
+			resolution?: import('$lib/types').TenantResolutionResult | null;
+		}) => {
+			const prev =
+				untrack(() => (earlyPlaces?.bbl === targetBbl ? earlyPlaces : null)) ??
+				lotTruthClientCache.get(targetBbl) ??
+				null;
+			const nextPlaces = incoming.places && incoming.places.length > 0 ? incoming.places : prev?.places ?? [];
+			const nextResolution =
+				incoming.resolution !== undefined && incoming.resolution !== null
+					? incoming.resolution
+					: prev?.resolution ?? null;
+			const nextRec = incoming.rec ?? prev?.rec ?? null;
+			if (nextPlaces.length > 0 || nextResolution || nextRec) {
+				const merged = {
+					bbl: targetBbl,
+					places: nextPlaces,
+					rec: nextRec,
+					resolution: nextResolution
+				};
+				earlyPlaces = merged;
+				lotTruthClientCache.set(targetBbl, merged);
+			}
+		};
+
+		// Preserve lot-level ground truth when switching tabs on the SAME building;
+		// only swap/reset `earlyPlaces` when navigating to a DIFFERENT BBL.
+		const currentLot = untrack(() => earlyPlaces);
+		if (!currentLot || currentLot.bbl !== targetBbl) {
+			const cachedLot = lotTruthClientCache.get(targetBbl);
+			earlyPlaces = cachedLot ?? null;
+		}
+
 		const cacheKey = buildBriefCacheKey(targetBbl, focusSlug, tenantBriefKey);
 		const cachedFn = fieldNoteClientCache.get(cacheKey);
 		if (cachedFn) {
@@ -590,15 +631,11 @@
 			aiFieldLoading = false;
 			aiFieldStreaming = false;
 			aiFieldVerifying = false;
-			earlyPlaces =
-				cachedFn.livePlaces?.length || cachedFn.tenantResolution
-					? {
-							bbl: targetBbl,
-							places: cachedFn.livePlaces || [],
-							rec: cachedFn.liveReconciliation ?? null,
-							resolution: cachedFn.tenantResolution ?? null
-						}
-					: null;
+			updateLotTruth({
+				places: cachedFn.livePlaces,
+				rec: cachedFn.liveReconciliation ?? null,
+				resolution: cachedFn.tenantResolution ?? null
+			});
 			return;
 		}
 
@@ -618,7 +655,6 @@
 
 		const controller = new AbortController();
 		aiFieldNote = null;
-		earlyPlaces = null;
 		aiFieldLoading = true;
 		aiFieldStreaming = false;
 		aiFieldVerifying = false;
@@ -631,7 +667,7 @@
 				const rec = (evt.preliminaryReconciliation as LiveReconciliation | null | undefined) ?? null;
 				const resolution =
 					(evt.tenantResolution as import('$lib/types').TenantResolutionResult | null | undefined) ?? null;
-				earlyPlaces = { bbl: targetBbl, places, rec, resolution };
+				updateLotTruth({ places, rec, resolution });
 			} else if (type === 'draft') {
 				const summary = typeof evt.summary === 'string' ? evt.summary : '';
 				const verdictTag = typeof evt.verdictTag === 'string' ? evt.verdictTag : undefined;
@@ -670,14 +706,11 @@
 					aiConfigured = false;
 					return;
 				}
-				if (res.livePlaces?.length || res.tenantResolution) {
-					earlyPlaces = {
-						bbl: targetBbl,
-						places: res.livePlaces || [],
-						rec: res.liveReconciliation ?? null,
-						resolution: res.tenantResolution ?? null
-					};
-				}
+				updateLotTruth({
+					places: res.livePlaces,
+					rec: res.liveReconciliation ?? null,
+					resolution: res.tenantResolution ?? null
+				});
 				if (res.summary) {
 					const note: AiBriefState = {
 						bbl: targetBbl,
@@ -1571,21 +1604,21 @@
 	});
 
 	const activeLivePlaces = $derived.by<BuildingLivePlace[]>(() => {
-		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.livePlaces?.length) {
-			return aiFieldNote.livePlaces;
-		}
 		if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl && earlyPlaces.places.length) {
 			return earlyPlaces.places;
+		}
+		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.livePlaces?.length) {
+			return aiFieldNote.livePlaces;
 		}
 		return [];
 	});
 
 	const activeTenantResolution = $derived.by<import('$lib/types').TenantResolutionResult | null>(() => {
-		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.tenantResolution) {
-			return aiFieldNote.tenantResolution;
-		}
 		if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl && earlyPlaces.resolution) {
 			return earlyPlaces.resolution;
+		}
+		if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl && aiFieldNote.tenantResolution) {
+			return aiFieldNote.tenantResolution;
 		}
 		return null;
 	});
@@ -4362,6 +4395,7 @@
 								onUpdated={(rec) => {
 									if (dossier?.bbl) {
 										fieldNoteClientCache.deleteByPrefix(dossier.bbl);
+										lotTruthClientCache.delete(dossier.bbl);
 									}
 									if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl) {
 										aiFieldNote = { ...aiFieldNote, liveReconciliation: rec };
