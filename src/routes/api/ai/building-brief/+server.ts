@@ -327,9 +327,9 @@ function deriveLiveReconciliation(opts: {
 	hasPostDofClosing?: boolean;
 }): LiveReconciliation | null {
 	const latest = opts.dofYears?.[0];
-	if (!latest || latest.total <= 0) return null;
+	if ((!latest || latest.total <= 0) && !opts.hasPostDofClosing) return null;
 
-	const dofYear = latest.year || 2025;
+	const dofYear = latest?.year || 2025;
 	const verdict = (opts.verdictTag || '').trim();
 	const summary = (opts.summary || '').trim();
 	const verdictSaysOpen = /^(?:now\s+open|open\s*&\s*busy|reopened|newly\s+open)$/i.test(verdict);
@@ -353,7 +353,7 @@ function deriveLiveReconciliation(opts: {
 	);
 
 	// Case 1: Building was filed vacant in latest DOF — check for Demolished, Redevelopment, or Reopened
-	if (latest.vacant > 0) {
+	if (latest && latest.total > 0 && latest.vacant > 0) {
 		const permits = opts.permits || [];
 		const hasDmPermit = permits.some((p) =>
 			/^(?:DM|FULL\s+DEMOLITION|DEMOLITION)$/i.test((p.jobType || '').trim()) ||
@@ -481,6 +481,7 @@ function deriveLiveReconciliation(opts: {
 
 	// Case 2: Single storefront filed OPEN in latest DOF, but confirmed CLOSED_PERMANENTLY today
 	if (
+		latest &&
 		latest.vacant === 0 &&
 		latest.total === 1 &&
 		operationalPlaces.length === 0 &&
@@ -768,15 +769,28 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	const wantsStream = (request.headers.get('accept') || '').includes('application/x-ndjson');
 
-	// 1. Check persistent LRU cache (in-memory + disk-backed on Railway) with self-healing temporal check.
-	//    Always overlay the canonical BBL-level lotTruth so every lens on the same building stays 100% consistent.
-	const memHit = briefCache.get(cacheKey);
-	if (memHit && isCacheEntryFresh(memHit, hasPostDofSignal)) {
-		recordReconciliationWithAliases(memHit.liveReconciliation);
+	const applyCanonicalLotTruth = (entry: BuildingBriefResponse): BuildingBriefResponse => {
 		const canonicalLot = lotTruthCache.get(bbl);
-		const cleanedHit: BuildingBriefResponse = {
-			...memHit,
-			summary: cleanWebText(memHit.summary).summary,
+		const summary = cleanWebText(entry.summary).summary;
+		const effectiveRec =
+			entry.liveReconciliation ??
+			(canonicalLot
+				? deriveLiveReconciliation({
+						bbl,
+						dofYears: payload.dofYears,
+						tenants: normalizedPayloadTenants,
+						permits: payload.permits,
+						livePlaces: canonicalLot.rawPlaces,
+						tenantResolution: canonicalLot.tenantResolution,
+						verdictTag: entry.verdictTag,
+						summary,
+						hasPostDofClosing: Boolean(postDofClosing)
+					})
+				: null);
+		return {
+			...entry,
+			summary,
+			...(effectiveRec !== entry.liveReconciliation ? { liveReconciliation: effectiveRec } : {}),
 			...(canonicalLot
 				? {
 						livePlaces: canonicalLot.clientPlaces,
@@ -784,6 +798,14 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					}
 				: {})
 		};
+	};
+
+	// 1. Check persistent LRU cache (in-memory + disk-backed on Railway) with self-healing temporal check.
+	//    Always overlay the canonical BBL-level lotTruth so every lens on the same building stays 100% consistent.
+	const memHit = briefCache.get(cacheKey);
+	if (memHit && isCacheEntryFresh(memHit, hasPostDofSignal)) {
+		const cleanedHit = applyCanonicalLotTruth(memHit);
+		recordReconciliationWithAliases(cleanedHit.liveReconciliation);
 		if (wantsStream) {
 			return new Response(JSON.stringify({ type: 'done', data: cleanedHit }) + '\n', {
 				headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' }
@@ -795,7 +817,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	// 2. Check Edge Cache if present
 	const edgeCache = getEdgeCache();
 	const edgeKey = new Request(
-		`https://cache.nyc-storefront.internal/ai-brief/v29/${encodeURIComponent(cacheKey)}`
+		`https://cache.nyc-storefront.internal/ai-brief/v30/${encodeURIComponent(cacheKey)}`
 	);
 	if (edgeCache) {
 		try {
@@ -803,17 +825,18 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			if (edgeHit) {
 				const cachedData = (await edgeHit.json()) as BuildingBriefResponse;
 				if (isCacheEntryFresh(cachedData, hasPostDofSignal)) {
-					briefCache.set(cacheKey, cachedData);
-					recordReconciliationWithAliases(cachedData.liveReconciliation);
+					const cleanedHit = applyCanonicalLotTruth(cachedData);
+					briefCache.set(cacheKey, cleanedHit);
+					recordReconciliationWithAliases(cleanedHit.liveReconciliation);
 					if (wantsStream) {
-						return new Response(JSON.stringify({ type: 'done', data: cachedData }) + '\n', {
+						return new Response(JSON.stringify({ type: 'done', data: cleanedHit }) + '\n', {
 							headers: {
 								'Content-Type': 'application/x-ndjson; charset=utf-8',
 								'Cache-Control': 'no-store'
 							}
 						});
 					}
-					return json(cachedData);
+					return json(cleanedHit);
 				}
 			}
 		} catch {
