@@ -1,0 +1,272 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+	computeHeroCandidateScore,
+	isLikelyOwnerPhotoAuthor,
+	rankPlacePhotoCandidates,
+	selectBestHeroCandidate
+} from '../src/lib/heroPhotoPicker.ts';
+
+test('isLikelyOwnerPhotoAuthor matches business owner uploads against place display names', () => {
+	assert.equal(
+		isLikelyOwnerPhotoAuthor('Peppercorn Station 青花椒 纽约', 'Peppercorn Station 青花椒 纽约'),
+		true
+	);
+	assert.equal(isLikelyOwnerPhotoAuthor('Peppercorn Station', 'Peppercorn Station NYC'), true);
+	assert.equal(isLikelyOwnerPhotoAuthor('Foodie Elite', 'Peppercorn Station'), false);
+	assert.equal(isLikelyOwnerPhotoAuthor('Jenna Murray', 'Burger Mania'), false);
+});
+
+test('rankPlacePhotoCandidates prioritizes landscape owner-uploaded exteriors over portrait foodie photos', () => {
+	const ranked = rankPlacePhotoCandidates(
+		[
+			{
+				name: 'places/abc/photos/food_portrait_1',
+				widthPx: 2188,
+				heightPx: 2916,
+				authorAttributions: [{ displayName: 'Foodie Elite' }]
+			},
+			{
+				name: 'places/abc/photos/food_square_2',
+				widthPx: 3000,
+				heightPx: 3000,
+				authorAttributions: [{ displayName: 'Rita L' }]
+			},
+			{
+				name: 'places/abc/photos/customer_landscape_3',
+				widthPx: 4800,
+				heightPx: 3600,
+				authorAttributions: [{ displayName: 'jenn' }]
+			},
+			{
+				name: 'places/abc/photos/owner_storefront_4',
+				widthPx: 1851,
+				heightPx: 1280,
+				authorAttributions: [{ displayName: 'Peppercorn Station 青花椒 纽约' }]
+			}
+		],
+		'Peppercorn Station 青花椒 纽约',
+		4
+	);
+
+	assert.equal(ranked.length, 4);
+	assert.equal(ranked[0].name, 'places/abc/photos/owner_storefront_4');
+	assert.equal(ranked[0].isOwnerUpload, true);
+	assert.equal(ranked[1].name, 'places/abc/photos/customer_landscape_3');
+	// Portrait food photo should drop to the back
+	assert.equal(ranked[3].name, 'places/abc/photos/food_portrait_1');
+});
+
+test('selectBestHeroCandidate promotes verified exterior Place photo for focused restaurant when Street View has parked SUV', () => {
+	const svDoorway = {
+		id: 'sv:doorway:CCR3v4dvdUDb9R5_tcsswg',
+		kind: 'streetview_doorway',
+		viewType: 'storefront_exterior',
+		viewTypeConfidence: 0.9,
+		unobstructed: 0.58,
+		matchesTarget: 0.85,
+		qualityScore: 3.1,
+		compositeScore: computeHeroCandidateScore({
+			kind: 'streetview_doorway',
+			viewType: 'storefront_exterior',
+			viewTypeConfidence: 0.9,
+			unobstructed: 0.58,
+			matchesTarget: 0.85,
+			qualityScore: 3.1,
+			hasFocusedTenant: true
+		}),
+		streetView: {
+			provider: 'google',
+			panoId: 'CCR3v4dvdUDb9R5_tcsswg',
+			heading: 216.6,
+			pitch: 3,
+			cameraLat: 40.75276,
+			cameraLng: -73.98508,
+			date: '2026-04',
+			label: '66 W 39th St',
+			isDoorwayTargeted: true
+		}
+	};
+
+	const placeStorefront = {
+		id: 'place:0:storefront',
+		kind: 'place_photo',
+		viewType: 'storefront_exterior',
+		viewTypeConfidence: 0.98,
+		unobstructed: 0.96,
+		matchesTarget: 0.97,
+		qualityScore: 4.9,
+		isOwnerUpload: true,
+		placePhotoName: 'places/ChIJ5/photos/storefront_exterior_0',
+		compositeScore: computeHeroCandidateScore({
+			kind: 'place_photo',
+			viewType: 'storefront_exterior',
+			viewTypeConfidence: 0.98,
+			unobstructed: 0.96,
+			matchesTarget: 0.97,
+			qualityScore: 4.9,
+			hasFocusedTenant: true,
+			isOwnerUpload: true
+		})
+	};
+
+	const placeFood = {
+		id: 'place:1:food',
+		kind: 'place_photo',
+		viewType: 'interior_or_food',
+		viewTypeConfidence: 0.99,
+		unobstructed: 0.05,
+		matchesTarget: 0.1,
+		qualityScore: 1.0,
+		placePhotoName: 'places/ChIJ5/photos/noodles_1',
+		compositeScore: computeHeroCandidateScore({
+			kind: 'place_photo',
+			viewType: 'interior_or_food',
+			viewTypeConfidence: 0.99,
+			unobstructed: 0.05,
+			matchesTarget: 0.1,
+			qualityScore: 1.0,
+			hasFocusedTenant: true
+		})
+	};
+
+	const res = selectBestHeroCandidate({
+		bbl: '1008400004',
+		candidates: [svDoorway, placeStorefront, placeFood],
+		hasFocusedTenant: true,
+		hasDifferentDoorwayAddress: true
+	});
+
+	assert.equal(res.recommendedMode, 'live');
+	assert.equal(res.bestPlacePhotoName, 'places/ChIJ5/photos/storefront_exterior_0');
+	assert.equal(res.bestPlacePhotoIsExterior, true);
+	assert.equal(res.bestStreetView?.panoId, 'CCR3v4dvdUDb9R5_tcsswg');
+});
+
+test('selectBestHeroCandidate NEVER promotes food/interior Place photos — chooses doorway Street View instead', () => {
+	const svDoorway = {
+		id: 'sv:doorway:DOOR123',
+		kind: 'streetview_doorway',
+		viewType: 'storefront_exterior',
+		viewTypeConfidence: 0.94,
+		unobstructed: 0.88,
+		matchesTarget: 0.9,
+		qualityScore: 4.2,
+		compositeScore: computeHeroCandidateScore({
+			kind: 'streetview_doorway',
+			viewType: 'storefront_exterior',
+			viewTypeConfidence: 0.94,
+			unobstructed: 0.88,
+			matchesTarget: 0.9,
+			qualityScore: 4.2,
+			hasFocusedTenant: true
+		}),
+		streetView: {
+			provider: 'google',
+			panoId: 'DOOR123',
+			heading: 180,
+			pitch: 3,
+			date: '2026-04',
+			label: '66 W 39th St',
+			isDoorwayTargeted: true
+		}
+	};
+
+	const foodOnly = {
+		id: 'place:0:food',
+		kind: 'place_photo',
+		viewType: 'interior_or_food',
+		viewTypeConfidence: 0.99,
+		unobstructed: 0.02,
+		matchesTarget: 0.1,
+		qualityScore: 1.1,
+		placePhotoName: 'places/ChIJ5/photos/pasta_closeup',
+		compositeScore: computeHeroCandidateScore({
+			kind: 'place_photo',
+			viewType: 'interior_or_food',
+			viewTypeConfidence: 0.99,
+			unobstructed: 0.02,
+			matchesTarget: 0.1,
+			qualityScore: 1.1,
+			hasFocusedTenant: true
+		})
+	};
+
+	const res = selectBestHeroCandidate({
+		bbl: '1008400004',
+		candidates: [svDoorway, foodOnly],
+		hasFocusedTenant: true,
+		hasDifferentDoorwayAddress: true
+	});
+
+	assert.equal(res.recommendedMode, 'street');
+	assert.equal(res.bestPlacePhotoIsExterior, false);
+	assert.equal(res.bestStreetView?.panoId, 'DOOR123');
+});
+
+test('selectBestHeroCandidate auto-heals primary Street View blocked by an MTA bus with clear alternate angle', () => {
+	const svBlockedByBus = {
+		id: 'sv:primary:BUS_BLOCKED',
+		kind: 'streetview_primary',
+		viewType: 'blocked_or_unusable',
+		viewTypeConfidence: 0.97,
+		unobstructed: 0.08,
+		matchesTarget: null,
+		qualityScore: 1.2,
+		compositeScore: computeHeroCandidateScore({
+			kind: 'streetview_primary',
+			viewType: 'blocked_or_unusable',
+			viewTypeConfidence: 0.97,
+			unobstructed: 0.08,
+			matchesTarget: null,
+			qualityScore: 1.2,
+			hasFocusedTenant: false
+		}),
+		streetView: {
+			provider: 'google',
+			panoId: 'BUS_BLOCKED',
+			heading: 110,
+			pitch: 3,
+			date: '2026-04',
+			label: 'Primary view'
+		}
+	};
+
+	const svClearAlt = {
+		id: 'sv:alt:CLEAR_ALT_15M',
+		kind: 'streetview_alt',
+		viewType: 'storefront_exterior',
+		viewTypeConfidence: 0.95,
+		unobstructed: 0.91,
+		matchesTarget: null,
+		qualityScore: 4.5,
+		compositeScore: computeHeroCandidateScore({
+			kind: 'streetview_alt',
+			viewType: 'storefront_exterior',
+			viewTypeConfidence: 0.95,
+			unobstructed: 0.91,
+			matchesTarget: null,
+			qualityScore: 4.5,
+			hasFocusedTenant: false
+		}),
+		streetView: {
+			provider: 'google',
+			panoId: 'CLEAR_ALT_15M',
+			heading: 95,
+			pitch: 3,
+			date: '2026-04',
+			label: 'West side (alt)'
+		}
+	};
+
+	const res = selectBestHeroCandidate({
+		bbl: '1008400004',
+		candidates: [svBlockedByBus, svClearAlt],
+		hasFocusedTenant: false,
+		hasDifferentDoorwayAddress: false
+	});
+
+	assert.equal(res.recommendedMode, 'street');
+	assert.equal(res.primaryStreetViewBlocked, true);
+	assert.equal(res.bestStreetView?.panoId, 'CLEAR_ALT_15M');
+});

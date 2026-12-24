@@ -103,6 +103,9 @@ export const residentialClientCache = new ClientCache<import('$lib/types').Resid
 export const fieldNoteClientCache = new ClientCache<CachedFieldNote>(1000 * 60 * 30, 120);
 export const lotTruthClientCache = new ClientCache<CachedLotTruthClient>(1000 * 60 * 30, 120);
 export const visionAuditClientCache = new ClientCache<StreetViewAuditResult>(1000 * 60 * 30, 120);
+export const heroPhotoClientCache = new ClientCache<
+	import('$lib/types').HeroPhotoSelectionResponse
+>(1000 * 60 * 60, 160);
 export const streetViewAlternatesClientCache = new ClientCache<StreetViewAlternatesResponse>(
 	1000 * 60 * 30,
 	120

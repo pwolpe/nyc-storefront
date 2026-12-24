@@ -236,7 +236,7 @@ export const GET: RequestHandler = async ({ url, platform }) => {
 	).trim();
 
 	const aliasKey = aliasBbls.length > 0 ? `:a=${aliasBbls.join(',')}` : '';
-	const cacheKey = `v35:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
+	const cacheKey = `v36:${rawBbl}${aliasKey}:${apiKey ? 'sv' : 'nosv'}`;
 	const cached = dossierCache.getWithStatus(cacheKey);
 	if (cached) {
 		if (cached.stale) {
@@ -410,12 +410,41 @@ async function fetchFreshDossier(
 
 	const normBbl = (v: string | undefined) => (v || '').split('.')[0].trim();
 
-	const fetchSvMeta = (location: string): Promise<StreetViewMetadataRaw | null> => {
+	const fetchSvMetaRaw = (
+		location: string,
+		source: 'outdoor' | 'google' = 'outdoor',
+		radius?: number
+	): Promise<StreetViewMetadataRaw | null> => {
 		if (!apiKey || !location) return Promise.resolve(null);
+		const params: Record<string, string> = { location, source, key: apiKey };
+		if (radius != null) params.radius = String(radius);
 		const metaUrl =
 			'https://maps.googleapis.com/maps/api/streetview/metadata?' +
-			new URLSearchParams({ location, source: 'outdoor', key: apiKey }).toString();
+			new URLSearchParams(params).toString();
 		return fetchObjectSafe<StreetViewMetadataRaw>(metaUrl, 3500);
+	};
+
+	const fetchSvMeta = async (
+		location: string,
+		opts?: { preferGoogleSource?: boolean; radius?: number }
+	): Promise<StreetViewMetadataRaw | null> => {
+		if (!apiKey || !location) return null;
+		if (opts?.preferGoogleSource) {
+			const gMeta = await fetchSvMetaRaw(location, 'google', opts.radius);
+			if (gMeta?.status === 'OK' && isGoogleCapturedPano(gMeta.copyright, gMeta.pano_id)) {
+				return gMeta;
+			}
+			return fetchSvMetaRaw(location, 'outdoor', opts.radius);
+		}
+		const outMeta = await fetchSvMetaRaw(location, 'outdoor', opts?.radius);
+		if (outMeta?.status === 'OK' && isGoogleCapturedPano(outMeta.copyright, outMeta.pano_id)) {
+			return outMeta;
+		}
+		const gMeta = await fetchSvMetaRaw(location, 'google', opts?.radius);
+		if (gMeta?.status === 'OK' && isGoogleCapturedPano(gMeta.copyright, gMeta.pano_id)) {
+			return gMeta;
+		}
+		return outMeta;
 	};
 
 	// Fire PLUTO first and immediately overlap the free ($0) Street View metadata checks
@@ -1458,17 +1487,19 @@ async function fetchFreshDossier(
 			preliminary.cameraLng !== null &&
 			distanceToParcelMeters(preliminary.cameraLat, preliminary.cameraLng, parcelGeometry, lat, lng) === 0;
 		const hasOfficialGoogle = isGoogleCapturedPano(chosenMeta?.copyright, chosenMeta?.pano_id);
+		const isStalePano = Boolean(preliminary.date && preliminary.date < '2019-01');
 		const needsEdgeProbe =
 			Boolean(parcelGeometry) &&
 			(!preliminary.available ||
 				preliminary.heading === null ||
 				landedInsideParcel ||
-				!hasOfficialGoogle);
+				!hasOfficialGoogle ||
+				isStalePano);
 		if (needsEdgeProbe) {
 			// When the address geocode landed on the front street but got hijacked by a third-party
 			// indoor/sidewalk photosphere (e.g. Threshold 360 on W 34th St), probe the FRONT street's
-			// roadway centerline + ±16m curb offsets first so through-block buildings don't snap to a
-			// rear-street loading dock!
+			// roadway centerline + ±16m curb offsets first using `source=google` so through-block
+			// buildings stay on official Street View car panos rather than UGC photospheres or rear alleys.
 			const probes = !hasOfficialGoogle
 				? computeRoadwayEscapeProbePoints(
 						parcelGeometry,
@@ -1481,7 +1512,12 @@ async function fetchFreshDossier(
 				: computeParcelEdgeProbePoints(parcelGeometry, lat, lng, 4);
 			if (probes.length > 0) {
 				edgeMetas = await Promise.all(
-					probes.map((p) => fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`))
+					probes.map((p) =>
+						fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`, {
+							preferGoogleSource: true,
+							radius: 30
+						})
+					)
 				);
 			}
 			const foundGoogleInWave1 = [addressMeta, parcelMeta, ...edgeMetas].some(
@@ -1500,7 +1536,12 @@ async function fetchFreshDossier(
 						);
 				if (fallbackProbes.length > 0) {
 					const escapeMetas = await Promise.all(
-						fallbackProbes.map((p) => fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`))
+						fallbackProbes.map((p) =>
+							fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`, {
+								preferGoogleSource: true,
+								radius: 35
+							})
+						)
 					);
 					edgeMetas = [...edgeMetas, ...escapeMetas];
 				}

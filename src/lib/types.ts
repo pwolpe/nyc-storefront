@@ -987,6 +987,7 @@ export interface BuildingLivePlace {
 	websiteUrl?: string | null;
 	openNow?: boolean | null;
 	photoName?: string | null;
+	photoCandidates?: import('./heroPhotoPicker').PlacePhotoCandidate[];
 	formattedAddress?: string | null;
 }
 
@@ -1313,6 +1314,12 @@ export interface StreetViewAlternatesResponse {
 	alternates: StreetViewAlternate[];
 	mapillaryConfigured: boolean;
 }
+
+export type {
+	HeroPhotoSelectionResponse,
+	HeroStreetViewChoice,
+	PlacePhotoCandidate
+} from './heroPhotoPicker';
 
 export type ResidentialOwnershipKind =
 	| 'condo'

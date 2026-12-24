@@ -35,6 +35,8 @@ const RAD_TO_DEG = 180 / Math.PI;
 export const MAX_ADDRESS_PANO_DIST_M = 28;
 /** Absolute cap beyond which any Street View pano is clearly on a different block/corridor. */
 export const MAX_VALID_PANO_DIST_M = 75;
+/** Valid Street View pano ID format (Google 22-char IDs and base64/protobuf IDs, including `.`). */
+export const VALID_STREET_VIEW_PANO_RE = /^[A-Za-z0-9_.-]{8,128}$/;
 
 export function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
 	const dLat = (lat2 - lat1) * DEG_TO_RAD;
@@ -661,7 +663,7 @@ export function selectBestStreetViewCandidate(opts: {
 		if (a.isGoogle !== b.isGoogle) return a.isGoogle ? -1 : 1;
 		const aInside = a.distM === 0;
 		const bInside = b.distM === 0;
-		if (aInside !== bInside && Math.max(a.distM, b.distM) <= 22) {
+		if (aInside !== bInside && Math.max(a.distM, b.distM) <= 42) {
 			return aInside ? 1 : -1;
 		}
 		if (addrCand && !addrCand.isGoogle && addrCand.distM <= maxAddrDistM) {
@@ -675,9 +677,9 @@ export function selectBestStreetViewCandidate(opts: {
 				return aFrontDist - bFrontDist;
 			}
 		}
-		// Among close exterior street-side panos (<= 22m from curb), prefer newer capture date
-		const aClose = a.distM <= 22;
-		const bClose = b.distM <= 22;
+		// Among close exterior street-side panos (<= 24m from curb), prefer newer capture date
+		const aClose = a.distM <= 24;
+		const bClose = b.distM <= 24;
 		if (aClose !== bClose) return aClose ? -1 : 1;
 		if (aClose && bClose && a.date && b.date && a.date !== b.date) {
 			return b.date.localeCompare(a.date);
@@ -689,14 +691,26 @@ export function selectBestStreetViewCandidate(opts: {
 	let chosen: ParsedCandidate | null = null;
 	if (addrCand) {
 		const addrTooFar = addrCand.distM > maxAddrDistM;
+		const addrInsideButExteriorExists =
+			addrCand.distM === 0 &&
+			bestCoord !== null &&
+			bestCoord.isGoogle &&
+			bestCoord.distM > 0 &&
+			bestCoord.distM <= 42;
 		const coordMuchCloser =
 			bestCoord !== null &&
 			bestCoord.isGoogle &&
+			bestCoord.distM > 0 &&
 			addrCand.distM > bestCoord.distM + 15;
 		const addrNotGoogleButCoordIs =
 			!addrCand.isGoogle && bestCoord !== null && bestCoord.isGoogle && bestCoord.distM <= 55;
 
-		if (!addrTooFar && !coordMuchCloser && !addrNotGoogleButCoordIs) {
+		if (
+			!addrTooFar &&
+			!addrInsideButExteriorExists &&
+			!coordMuchCloser &&
+			!addrNotGoogleButCoordIs
+		) {
 			chosen = addrCand;
 		} else {
 			chosen = bestCoord || (addrTooFar ? null : addrCand);
@@ -972,7 +986,7 @@ export function selectAlternateStreetViewCandidates(opts: {
 			continue;
 		}
 		const distM = distanceToParcelMeters(cLat, cLng, opts.parcelGeometry, opts.lat, opts.lng);
-		if (!Number.isFinite(distM) || distM > maxDistM) continue;
+		if (!Number.isFinite(distM) || distM === 0 || distM > maxDistM) continue;
 
 		const aim = computeFacadeAimPoint(cLat, cLng, opts.parcelGeometry, opts.lat, opts.lng);
 		const heading = aim ? computeCompassBearing(cLat, cLng, aim.lat, aim.lng) : null;
@@ -997,7 +1011,7 @@ export function selectAlternateStreetViewCandidates(opts: {
 			lng: cLng,
 			heading,
 			distM,
-			isGoogle: isGoogleCapturedPano(m.copyright),
+			isGoogle: isGoogleCapturedPano(m.copyright, m.pano_id),
 			kind: item.kind,
 			angleFromPrimary
 		});

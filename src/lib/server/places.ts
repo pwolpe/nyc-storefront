@@ -1,5 +1,10 @@
 import { PersistentCache } from './cache';
 import { normalizeFrontageAddress } from '$lib/buildingSpaces';
+import {
+	rankPlacePhotoCandidates,
+	type PlacePhotoCandidate,
+	type RawPlacePhoto
+} from '$lib/heroPhotoPicker';
 
 export interface LivePlaceSignal {
 	name: string;
@@ -14,16 +19,17 @@ export interface LivePlaceSignal {
 	websiteUrl: string | null;
 	openNow: boolean | null;
 	photoName: string | null;
+	photoCandidates: PlacePhotoCandidate[];
 }
 
 const placesCache = new PersistentCache<LivePlaceSignal[]>(
-	'google-places-live-v11',
+	'google-places-live-v12',
 	1000 * 60 * 60 * 48, // 48h fresh
 	2000
 );
 
 const FIELD_MASK =
-	'places.displayName,places.formattedAddress,places.businessStatus,places.rating,places.userRatingCount,places.primaryTypeDisplayName,places.types,places.location,places.googleMapsUri,places.websiteUri,places.currentOpeningHours.openNow,places.photos.name';
+	'places.displayName,places.formattedAddress,places.businessStatus,places.rating,places.userRatingCount,places.primaryTypeDisplayName,places.types,places.location,places.googleMapsUri,places.websiteUri,places.currentOpeningHours.openNow,places.photos.name,places.photos.widthPx,places.photos.heightPx,places.photos.authorAttributions.displayName';
 
 const AGGREGATOR_HOST_RE =
 	/(?:^|\.)(?:yelp\.com|mapquest\.com|yellowpages\.com|tripadvisor\.com|foursquare\.com|locu\.com|menupages\.com|seamless\.com|grubhub\.com|doordash\.com|ubereats\.com|postmates\.com|allmenus\.com|restaurantguru\.com|singleplatform\.com|groupon\.com|opentable\.com|resy\.com|zomato\.com|facebook\.com|google\.com|goo\.gl)$/i;
@@ -115,7 +121,7 @@ interface RawPlace {
 	googleMapsUri?: string;
 	websiteUri?: string;
 	currentOpeningHours?: { openNow?: boolean };
-	photos?: Array<{ name?: string }>;
+	photos?: RawPlacePhoto[];
 }
 
 async function queryPlacesText(opts: {
@@ -329,6 +335,7 @@ function mapAndFilterPlaces(
 				? rawStatus
 				: 'UNKNOWN';
 
+		const photoCandidates = rankPlacePhotoCandidates(p.photos, name, 6);
 		out.push({
 			name,
 			formattedAddress: fmtAddr,
@@ -344,7 +351,8 @@ function mapAndFilterPlaces(
 				typeof p.currentOpeningHours?.openNow === 'boolean'
 					? p.currentOpeningHours.openNow
 					: null,
-			photoName: p.photos?.[0]?.name?.trim() || null
+			photoName: photoCandidates[0]?.name || p.photos?.[0]?.name?.trim() || null,
+			photoCandidates
 		});
 	}
 

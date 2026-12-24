@@ -12,7 +12,8 @@ import {
 	selectAlternateStreetViewCandidates,
 	selectBestMapillaryImage,
 	selectBestStreetViewCandidate,
-	shouldSkipAddressGeocode
+	shouldSkipAddressGeocode,
+	VALID_STREET_VIEW_PANO_RE
 } from '../src/lib/streetView.ts';
 import { streetViewUrl } from '../src/lib/format.ts';
 
@@ -479,5 +480,76 @@ test('15 W 34th St rejects CAoS indoor business photosphere and prefers front-st
 
 	assert.equal(resolved.available, true);
 	assert.equal(resolved.panoId, 'S69r48bn9U5PXQjp-MjgQQ');
+	assert.equal(resolved.date, '2026-04');
+});
+
+test('1008400004 (1026 6th Ave / 66 W 39th St) rejects interior 2011 Google pano & CAoS photospheres in favor of exterior 2026 Google street car pano', () => {
+	const poly1008400004 = {
+		type: 'Polygon',
+		coordinates: [
+			[
+				[-73.985065, 40.752683],
+				[-73.985219, 40.752472],
+				[-73.98519, 40.75246],
+				[-73.985216, 40.752425],
+				[-73.985288, 40.752455],
+				[-73.985344, 40.752378],
+				[-73.98563, 40.752499],
+				[-73.985516, 40.752655],
+				[-73.985317, 40.75257],
+				[-73.985195, 40.752738],
+				[-73.985065, 40.752683]
+			]
+		]
+	};
+
+	// Trailing periods in base64 Google pano IDs must pass VALID_STREET_VIEW_PANO_RE
+	assert.equal(VALID_STREET_VIEW_PANO_RE.test('CAoSFkNJSE0wb2dLRUlDQWdJQ0JfWldqVlE.'), true);
+	assert.equal(VALID_STREET_VIEW_PANO_RE.test('CCR3v4dvdUDb9R5_tcsswg'), true);
+	assert.equal(VALID_STREET_VIEW_PANO_RE.test('../evil'), false);
+
+	const resolved = selectBestStreetViewCandidate({
+		// Mis-geocoded 350m away
+		addressMeta: {
+			status: 'OK',
+			pano_id: '53qo14XCBnk-dOg3rD8VhA',
+			date: '2026-04',
+			copyright: '© 2026 Google',
+			location: { lat: 40.751302, lng: -73.989269 }
+		},
+		// Interior 2011 Google Business View pano inside the parcel (distM === 0)
+		parcelMeta: {
+			status: 'OK',
+			pano_id: '6o4l9ii2enff7HaqNGlhMw',
+			date: '2011-08',
+			copyright: '© 2026 Google',
+			location: { lat: 40.75255, lng: -73.98542 }
+		},
+		edgeMetas: [
+			// Third-party photosphere on 39th St
+			{
+				status: 'OK',
+				pano_id: 'CAoSFkNJSE0wb2dLRUlDQWdJQ0JfWldqVlE.',
+				date: '2023-01',
+				copyright: '© Andrew Matsuoka',
+				location: { lat: 40.752312, lng: -73.985696 }
+			},
+			// Official 2026 Google Street View car pano outside on 39th St
+			{
+				status: 'OK',
+				pano_id: 'bTwv9T5rNyY4cNI1xYlS6g',
+				date: '2026-04',
+				copyright: '© 2026 Google',
+				location: { lat: 40.752203, lng: -73.985662 }
+			}
+		],
+		parcelGeometry: poly1008400004,
+		lat: 40.7525383,
+		lng: -73.9853463,
+		floors: 5
+	});
+
+	assert.equal(resolved.available, true);
+	assert.equal(resolved.panoId, 'bTwv9T5rNyY4cNI1xYlS6g');
 	assert.equal(resolved.date, '2026-04');
 });

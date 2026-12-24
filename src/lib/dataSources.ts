@@ -187,9 +187,9 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		cadence: 'Live lookup (cached up to 48h)',
 		trustTier: 'live_signal',
 		url: 'https://developers.google.com/maps/documentation/places/web-service/overview',
-		caveat: 'Ratings, review counts, and open/closed status reflect live Google Maps listings.',
+		caveat: 'Ratings, review counts, open/closed status, and Vision AI-screened exterior storefront photos reflect live Google Maps listings.',
 		aboutGroup: 'vacancy',
-		aboutLabel: 'Google Places Live Status & Websites'
+		aboutLabel: 'Google Places Live Status, Websites & Vision AI-Selected Storefront Photos'
 	},
 	community_checkin: {
 		id: 'community_checkin',
@@ -661,7 +661,7 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		trustTier: 'live_signal',
 		url: 'https://www.google.com/streetview/',
 		aboutGroup: 'imagery',
-		aboutLabel: 'Google Street View (parcel-targeted)'
+		aboutLabel: 'Google Street View (doorway-targeted & Vision AI-screened)'
 	},
 	mapillary: {
 		id: 'mapillary',

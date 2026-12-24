@@ -4,6 +4,7 @@ import type { RequestHandler } from './$types';
 import type { StreetViewAlternatesResponse } from '$lib/types';
 import {
 	computeAlternateProbePoints,
+	isGoogleCapturedPano,
 	selectAlternateStreetViewCandidates,
 	selectBestMapillaryImage,
 	type MapillaryImageRaw,
@@ -20,7 +21,7 @@ import { PersistentCache } from '$lib/server/cache';
 
 // 6h TTL keeps Mapillary signed CDN thumbnail URLs fresh while avoiding repeat upstream probes
 const alternatesCache = new PersistentCache<StreetViewAlternatesResponse>(
-	'streetview-alternates-v1',
+	'streetview-alternates-v2',
 	1000 * 60 * 60 * 6,
 	1500
 );
@@ -71,19 +72,26 @@ function sanitizeParcelGeometry(raw: unknown): ParcelGeometry {
 
 async function fetchSvMeta(location: string, apiKey: string): Promise<StreetViewMetadataRaw | null> {
 	if (!apiKey || !location) return null;
-	const url =
-		'https://maps.googleapis.com/maps/api/streetview/metadata?' +
-		new URLSearchParams({ location, source: 'outdoor', key: apiKey }).toString();
-	try {
-		const res = await globalThis.fetch(url, {
-			signal: AbortSignal.timeout(3000),
-			headers: { Accept: 'application/json' }
-		});
-		if (!res.ok) return null;
-		return (await res.json()) as StreetViewMetadataRaw;
-	} catch {
-		return null;
+	const run = async (source: 'google' | 'outdoor') => {
+		const url =
+			'https://maps.googleapis.com/maps/api/streetview/metadata?' +
+			new URLSearchParams({ location, source, radius: '30', key: apiKey }).toString();
+		try {
+			const res = await globalThis.fetch(url, {
+				signal: AbortSignal.timeout(3000),
+				headers: { Accept: 'application/json' }
+			});
+			if (!res.ok) return null;
+			return (await res.json()) as StreetViewMetadataRaw;
+		} catch {
+			return null;
+		}
+	};
+	const gMeta = await run('google');
+	if (gMeta?.status === 'OK' && isGoogleCapturedPano(gMeta.copyright, gMeta.pano_id)) {
+		return gMeta;
 	}
+	return run('outdoor');
 }
 
 async function fetchMapillaryNearby(

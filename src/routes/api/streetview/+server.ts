@@ -6,11 +6,11 @@ import {
 	computeCompassBearing,
 	haversineMeters,
 	isGoogleCapturedPano,
+	VALID_STREET_VIEW_PANO_RE,
 	type StreetViewMetadataRaw
 } from '$lib/streetView';
 import type { RequestHandler } from './$types';
 
-const VALID_PANO_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const NYC_ADDRESS_RE =
 	/\b(?:new\s+york|manhattan|brooklyn|queens|bronx|staten\s+island|ny\b|10\d{3}|11\d{3})\b/i;
 
@@ -25,10 +25,14 @@ function parseBoundedNumber(raw: string | null, min: number, max: number): numbe
 	return Math.round(n * 10) / 10;
 }
 
-async function fetchMetadata(location: string, apiKey: string): Promise<StreetViewMetadataRaw | null> {
+async function fetchMetadataRaw(
+	location: string,
+	apiKey: string,
+	source: 'outdoor' | 'google'
+): Promise<StreetViewMetadataRaw | null> {
 	const metaUrl =
 		'https://maps.googleapis.com/maps/api/streetview/metadata?' +
-		new URLSearchParams({ location, source: 'outdoor', key: apiKey }).toString();
+		new URLSearchParams({ location, source, key: apiKey }).toString();
 	try {
 		const res = await globalThis.fetch(metaUrl, {
 			signal: AbortSignal.timeout(3000),
@@ -39,6 +43,18 @@ async function fetchMetadata(location: string, apiKey: string): Promise<StreetVi
 	} catch {
 		return null;
 	}
+}
+
+async function fetchMetadata(location: string, apiKey: string): Promise<StreetViewMetadataRaw | null> {
+	const outMeta = await fetchMetadataRaw(location, apiKey, 'outdoor');
+	if (outMeta?.status === 'OK' && isGoogleCapturedPano(outMeta.copyright, outMeta.pano_id)) {
+		return outMeta;
+	}
+	const gMeta = await fetchMetadataRaw(location, apiKey, 'google');
+	if (gMeta?.status === 'OK' && isGoogleCapturedPano(gMeta.copyright, gMeta.pano_id)) {
+		return gMeta;
+	}
+	return outMeta;
 }
 
 async function fetchStreetViewImage(params: URLSearchParams): Promise<{
@@ -80,7 +96,7 @@ export const GET: RequestHandler = async ({ url, platform, request, getClientAdd
 	}
 
 	const rawPano = (url.searchParams.get('pano') || '').trim();
-	const pano = VALID_PANO_RE.test(rawPano) ? rawPano : '';
+	const pano = VALID_STREET_VIEW_PANO_RE.test(rawPano) ? rawPano : '';
 	const address = (url.searchParams.get('address') || '').trim().slice(0, 140);
 	const latStr = (url.searchParams.get('lat') || '').trim();
 	const lngStr = (url.searchParams.get('lng') || '').trim();
@@ -145,8 +161,8 @@ export const GET: RequestHandler = async ({ url, platform, request, getClientAdd
 				coordLoc && typeof coordLoc.lat === 'number' && typeof coordLoc.lng === 'number'
 					? haversineMeters(coordLoc.lat, coordLoc.lng, latNum, lngNum)
 					: Infinity;
-			const addrGoogle = isGoogleCapturedPano(addrMeta?.copyright);
-			const coordGoogle = isGoogleCapturedPano(coordMeta?.copyright);
+			const addrGoogle = isGoogleCapturedPano(addrMeta?.copyright, addrMeta?.pano_id);
+			const coordGoogle = isGoogleCapturedPano(coordMeta?.copyright, coordMeta?.pano_id);
 
 			const useCoord =
 				coordMeta?.status === 'OK' &&
@@ -195,7 +211,7 @@ export const GET: RequestHandler = async ({ url, platform, request, getClientAdd
 			params.set('pano', resolvedPano);
 		} else {
 			params.set('location', fallbackLocation);
-			params.set('source', 'outdoor');
+			params.set('source', 'google');
 		}
 		if (heading !== null) params.set('heading', String(heading));
 		img = await fetchStreetViewImage(params);

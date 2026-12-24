@@ -4,14 +4,17 @@
 	import type {
 		BuildingDossier,
 		BuildingLivePlace,
+		HeroPhotoSelectionResponse,
 		HistoricPhotoResponse,
 		LiveReconciliation,
+		PlacePhotoCandidate,
 		StreetViewAlternate,
 		StreetViewAlternatesResponse,
 		StreetViewAuditResult,
 		TenantResolutionResult
 	} from '$lib/types';
 	import {
+		heroPhotoClientCache,
 		historicPhotoClientCache,
 		streetViewAlternatesClientCache
 	} from '$lib/clientCache';
@@ -34,6 +37,8 @@
 		tenantResolution?: TenantResolutionResult | null;
 		visionAudit?: StreetViewAuditResult | null;
 		focusedTenant?: string | null;
+		focusAddress?: string | null;
+		placesReady?: boolean;
 		focusHistoricNonce?: number;
 		onHistoricAvailability?: (info: { available: boolean; yearLabel: string }) => void;
 	}
@@ -46,6 +51,8 @@
 		tenantResolution = null,
 		visionAudit = null,
 		focusedTenant = null,
+		focusAddress = null,
+		placesReady = false,
 		focusHistoricNonce = 0,
 		onHistoricAvailability
 	}: Props = $props();
@@ -53,8 +60,12 @@
 	type ViewMode = 'street' | 'live' | 'compare' | 'parcel' | 'aerial';
 
 	let mode = $state<ViewMode>('street');
+	let userPickedMode = $state(false);
 	let imgFailed = $state(false);
 	let placeImgFailed = $state(false);
+	let aiSvFailed = $state(false);
+	let aiPlaceImgFailed = $state(false);
+	let heroSelection = $state<HeroPhotoSelectionResponse | null>(null);
 	let historicPhoto = $state<HistoricPhotoResponse | null>(null);
 	let historicImgFailed = $state(false);
 	let wipePct = $state(50);
@@ -102,11 +113,11 @@
 					bbl: dossier.bbl,
 					lat: dossier.lat,
 					lng: dossier.lng,
-					primaryPanoId: dossier.streetViewPanoId ?? null,
-					cameraLat: dossier.streetViewCameraLat ?? null,
-					cameraLng: dossier.streetViewCameraLng ?? null,
-					primaryHeading: dossier.streetViewHeading ?? null,
-					pitch: dossier.streetViewPitch ?? null,
+					primaryPanoId: effectiveAiSv?.panoId ?? dossier.streetViewPanoId ?? null,
+					cameraLat: effectiveAiSv?.cameraLat ?? dossier.streetViewCameraLat ?? null,
+					cameraLng: effectiveAiSv?.cameraLng ?? dossier.streetViewCameraLng ?? null,
+					primaryHeading: effectiveAiSv?.heading ?? dossier.streetViewHeading ?? null,
+					pitch: effectiveAiSv?.pitch ?? dossier.streetViewPitch ?? null,
 					parcelGeometry: dossier.parcelGeometry ?? null
 				})
 			});
@@ -128,6 +139,11 @@
 		}
 	}
 
+	function selectMode(next: ViewMode) {
+		userPickedMode = true;
+		mode = next;
+	}
+
 	// Reset cleanly when switching buildings; auto-probe alternates if primary Street View is unavailable
 	$effect(() => {
 		const avail = dossier.streetViewAvailable;
@@ -138,8 +154,12 @@
 
 		altAbort?.abort();
 		altAbort = null;
+		userPickedMode = false;
 		imgFailed = false;
 		placeImgFailed = false;
+		aiSvFailed = false;
+		aiPlaceImgFailed = false;
+		heroSelection = null;
 		historicImgFailed = false;
 		wipePct = 50;
 		altIndex = -1;
@@ -264,9 +284,41 @@
 		return retail.find((p) => Boolean(p.photoName)) ?? retail[0] ?? null;
 	});
 
+	// Reset manual tab lock when switching focused doorway or tenant within the same building
+	let lastFocusScopeKey = '';
+	$effect(() => {
+		const scopeKey = `${dossier.bbl}:${(focusAddress || '').trim().toLowerCase()}:${(focusedTenant || '').trim().toLowerCase()}`;
+		if (lastFocusScopeKey && scopeKey !== lastFocusScopeKey) {
+			userPickedMode = false;
+			aiSvFailed = false;
+			aiPlaceImgFailed = false;
+			altIndex = -1;
+			mode = dossier.streetViewAvailable ? 'street' : 'parcel';
+		}
+		lastFocusScopeKey = scopeKey;
+	});
+
+	const candidatePlacePhotos = $derived.by((): PlacePhotoCandidate[] => {
+		if (!primaryLivePlace) return [];
+		if (Array.isArray(primaryLivePlace.photoCandidates) && primaryLivePlace.photoCandidates.length > 0) {
+			return primaryLivePlace.photoCandidates.slice(0, 5);
+		}
+		return primaryLivePlace.photoName ? [{ name: primaryLivePlace.photoName }] : [];
+	});
+
+	const effectiveAiPlacePhotoName = $derived(
+		!aiPlaceImgFailed && heroSelection?.bbl === dossier.bbl && heroSelection.bestPlacePhotoName
+			? heroSelection.bestPlacePhotoName
+			: null
+	);
+
+	const effectivePlacePhotoName = $derived(
+		effectiveAiPlacePhotoName || primaryLivePlace?.photoName || null
+	);
+
 	let lastPlacePhotoName = '';
 	$effect(() => {
-		const nextName = primaryLivePlace?.photoName || '';
+		const nextName = effectivePlacePhotoName || '';
 		if (nextName !== lastPlacePhotoName) {
 			lastPlacePhotoName = nextName;
 			placeImgFailed = false;
@@ -274,14 +326,125 @@
 	});
 
 	const placePhotoSrc = $derived(
-		primaryLivePlace?.photoName && !placeImgFailed
-			? `/api/place-photo?name=${encodeURIComponent(primaryLivePlace.photoName)}`
+		effectivePlacePhotoName && !placeImgFailed
+			? `/api/place-photo?name=${encodeURIComponent(effectivePlacePhotoName)}`
 			: null
 	);
+
+	// AI Storefront Hero Selector (Gemini Decision 2): evaluates doorway-targeted Street View,
+	// ±15m unobstructed street angles, Mapillary, and top pre-ranked Google Places photos in parallel
+	// to eliminate food shots, buses/trucks, rooftop photospheres, and wrong-street corner angles.
+	$effect(() => {
+		const targetBbl = dossier.bbl;
+		if (!/^[1-5]\d{9}$/.test(targetBbl)) return;
+		const hasCoords = dossier.lat !== null && dossier.lng !== null;
+		const photos = candidatePlacePhotos;
+		if (!hasCoords && photos.length === 0) return;
+
+		const cleanFocusAddr = (focusAddress || '').trim();
+		const cleanTenant = (focusedTenant || '').trim();
+		const cleanPlaceName = (primaryLivePlace?.name || '').trim();
+		const primaryPano = dossier.streetViewPanoId || '';
+		const photoSig = photos.map((p) => p.name.slice(-10)).join(',');
+		const selKey = `${targetBbl}:${cleanFocusAddr.toLowerCase()}:${cleanTenant.toLowerCase()}:${cleanPlaceName.toLowerCase()}:${primaryPano}:${photoSig}`;
+
+		const applyResult = (res: HeroPhotoSelectionResponse) => {
+			heroSelection = res;
+			aiSvFailed = false;
+			aiPlaceImgFailed = false;
+			const resolvedPhoto = res.bestPlacePhotoName || primaryLivePlace?.photoName || null;
+			if (
+				!userPickedMode &&
+				res.recommendedMode === 'live' &&
+				resolvedPhoto &&
+				!placeImgFailed &&
+				(mode === 'street' || mode === 'parcel')
+			) {
+				mode = 'live';
+			} else if (
+				!userPickedMode &&
+				res.recommendedMode === 'street' &&
+				res.bestStreetView &&
+				mode === 'parcel'
+			) {
+				mode = 'street';
+			}
+		};
+
+		const cached = heroPhotoClientCache.get(selKey);
+		if (cached) {
+			applyResult(cached);
+			return;
+		}
+
+		// Wait briefly for Places to stream in (~300ms) before running so we evaluate Street View + Places
+		// together in one pass, unless Places is already ready/populated or we have a different doorway / blocked view.
+		const hasDiffDoor = Boolean(
+			cleanFocusAddr &&
+				dossier.address &&
+				cleanFocusAddr.toLowerCase() !== dossier.address.toLowerCase()
+		);
+		const svBlockedHint = Boolean(
+			visionAudit && visionAudit.bbl === targetBbl && visionAudit.visualStatus === 'unclear'
+		);
+		const delayMs = photos.length > 0 || placesReady || hasDiffDoor || svBlockedHint ? 0 : 750;
+
+		const controller = new AbortController();
+		const runFetch = () => {
+			fetch('/api/ai/hero-photo', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				signal: controller.signal,
+				body: JSON.stringify({
+					bbl: targetBbl,
+					address: dossier.address,
+					borough: dossier.borough,
+					zipcode: dossier.zipcode,
+					lat: dossier.lat,
+					lng: dossier.lng,
+					parcelGeometry: dossier.parcelGeometry ?? null,
+					primaryPanoId: dossier.streetViewPanoId ?? null,
+					primaryHeading: dossier.streetViewHeading ?? null,
+					primaryPitch: dossier.streetViewPitch ?? null,
+					primaryCameraLat: dossier.streetViewCameraLat ?? null,
+					primaryCameraLng: dossier.streetViewCameraLng ?? null,
+					primaryDate: dossier.streetViewDate ?? null,
+					focusAddress: cleanFocusAddr || null,
+					focusedTenant: cleanTenant || null,
+					placeName: cleanPlaceName || null,
+					placePhotos: photos,
+					primaryStreetViewBlocked: svBlockedHint
+				})
+			})
+				.then((r) => (r.ok ? (r.json() as Promise<HeroPhotoSelectionResponse>) : null))
+				.then((res) => {
+					if (!controller.signal.aborted && res && res.bbl === targetBbl && res.configured) {
+						heroPhotoClientCache.set(selKey, res);
+						applyResult(res);
+					}
+				})
+				.catch(() => {});
+		};
+
+		const timer = delayMs > 0 ? setTimeout(runFetch, delayMs) : null;
+		if (delayMs === 0) runFetch();
+
+		return () => {
+			if (timer) clearTimeout(timer);
+			controller.abort();
+		};
+	});
 
 	const livePhotoCaption = $derived.by(() => {
 		if (!primaryLivePlace) return 'LIVE STOREFRONT PHOTO';
 		const bits = ['GOOGLE PLACES', (cleanPlaceDisplayName(primaryLivePlace.name) || primaryLivePlace.name).toUpperCase()];
+		if (
+			heroSelection?.bbl === dossier.bbl &&
+			heroSelection.bestPlacePhotoIsExterior &&
+			effectivePlacePhotoName === heroSelection.bestPlacePhotoName
+		) {
+			bits.push('STOREFRONT');
+		}
 		if (primaryLivePlace.rating) {
 			bits.push(
 				`${primaryLivePlace.rating.toFixed(1)}★${primaryLivePlace.reviewCount ? ` (${primaryLivePlace.reviewCount})` : ''}`
@@ -406,8 +569,20 @@
 
 	const showAuditStrip = $derived(Boolean(timelineDelta || visionStrip));
 
+	const effectiveAiSv = $derived(
+		!aiSvFailed && heroSelection?.bbl === dossier.bbl && heroSelection.bestStreetView
+			? heroSelection.bestStreetView
+			: null
+	);
+	const aiUpgradedStreetView = $derived(
+		Boolean(
+			effectiveAiSv &&
+				(effectiveAiSv.provider === 'mapillary' ||
+					(effectiveAiSv.panoId && effectiveAiSv.panoId !== dossier.streetViewPanoId))
+		)
+	);
 	const usableAltViews = $derived(altViews.filter((a) => !altFailedIds.includes(a.id)));
-	const primaryUsable = $derived(dossier.streetViewAvailable && !imgFailed);
+	const primaryUsable = $derived((dossier.streetViewAvailable && !imgFailed) || Boolean(effectiveAiSv));
 	const totalStreetViews = $derived((primaryUsable ? 1 : 0) + usableAltViews.length);
 	const activeAlt = $derived(
 		altIndex >= 0 && altIndex < usableAltViews.length ? usableAltViews[altIndex] : null
@@ -418,7 +593,8 @@
 	);
 	const viewLooksBlocked = $derived(
 		Boolean(
-			visionAudit &&
+			!aiUpgradedStreetView &&
+				visionAudit &&
 				visionAudit.bbl === dossier.bbl &&
 				visionAudit.visualStatus === 'unclear' &&
 				!timelineDelta
@@ -448,6 +624,27 @@
 			}
 			params.set('lat', String(activeAlt.cameraLat));
 			params.set('lng', String(activeAlt.cameraLng));
+			return `/api/streetview?${params.toString()}`;
+		}
+		if (effectiveAiSv) {
+			if (effectiveAiSv.provider === 'mapillary' && effectiveAiSv.imageUrl) {
+				return effectiveAiSv.imageUrl;
+			}
+			const params = new URLSearchParams();
+			if (effectiveAiSv.panoId) params.set('pano', effectiveAiSv.panoId);
+			if (effectiveAiSv.heading != null && Number.isFinite(effectiveAiSv.heading)) {
+				params.set('heading', String(effectiveAiSv.heading));
+			}
+			if (effectiveAiSv.pitch != null && Number.isFinite(effectiveAiSv.pitch)) {
+				params.set('pitch', String(effectiveAiSv.pitch));
+			}
+			if (effectiveAiSv.cameraLat != null && effectiveAiSv.cameraLng != null) {
+				params.set('lat', String(effectiveAiSv.cameraLat));
+				params.set('lng', String(effectiveAiSv.cameraLng));
+			} else if (dossier.lat !== null && dossier.lng !== null) {
+				params.set('lat', String(dossier.lat));
+				params.set('lng', String(dossier.lng));
+			}
 			return `/api/streetview?${params.toString()}`;
 		}
 		const params = new URLSearchParams();
@@ -482,6 +679,18 @@
 				'STREET VIEW',
 				`${activeAlt.label.toUpperCase()} (${pos}/${totalViews})`
 			];
+			if (dateTag) parts.push(dateTag);
+			return parts.join(' · ');
+		}
+		if (aiUpgradedStreetView && effectiveAiSv) {
+			const dateTag = formatMonthTag(effectiveAiSv.date);
+			if (effectiveAiSv.provider === 'mapillary') {
+				return dateTag ? `MAPILLARY · ${dateTag}` : 'MAPILLARY STREET PHOTO';
+			}
+			const parts = ['STREET VIEW'];
+			if (effectiveAiSv.label && effectiveAiSv.label !== 'Primary view') {
+				parts.push(effectiveAiSv.label.toUpperCase());
+			}
 			if (dateTag) parts.push(dateTag);
 			return parts.join(' · ');
 		}
@@ -535,6 +744,10 @@
 				mode = 'parcel';
 			}
 			return;
+		}
+		if (effectiveAiSv) {
+			aiSvFailed = true;
+			if (dossier.streetViewAvailable && !imgFailed) return;
 		}
 		imgFailed = true;
 		if (usableAltViews.length > 0) {
@@ -704,9 +917,12 @@
 						aria-selected={mode === 'street'}
 						class="hv-tab"
 						class:active={mode === 'street'}
-						onclick={() => (mode = 'street')}
+						onclick={() => selectMode('street')}
 						use:cite={{
-							source: activeAlt?.provider === 'mapillary' ? 'mapillary' : 'google_street_view',
+							source:
+								(activeAlt?.provider ?? effectiveAiSv?.provider) === 'mapillary'
+									? 'mapillary'
+									: 'google_street_view',
 							detail: shortCaptureDate ? `Captured ${shortCaptureDate}` : 'Parcel-targeted street facade view'
 						}}
 					>
@@ -720,7 +936,7 @@
 						aria-selected={mode === 'live'}
 						class="hv-tab live-tab"
 						class:active={mode === 'live'}
-						onclick={() => (mode = 'live')}
+						onclick={() => selectMode('live')}
 						use:cite={{
 							source: 'google_places',
 							field: 'places.photos',
@@ -740,7 +956,7 @@
 						aria-selected={mode === 'compare'}
 						class="hv-tab compare-tab"
 						class:active={mode === 'compare'}
-						onclick={() => (mode = 'compare')}
+						onclick={() => selectMode('compare')}
 						use:cite={{
 							source: 'archives_1980s',
 							detail: '1980s NYC Municipal Archives tax photo compared against today’s street view',
@@ -758,7 +974,7 @@
 						aria-selected={mode === 'parcel'}
 						class="hv-tab"
 						class:active={mode === 'parcel'}
-						onclick={() => (mode = 'parcel')}
+						onclick={() => selectMode('parcel')}
 						use:cite={{ source: 'mappluto', detail: 'NYC tax lot parcel boundary & footprint' }}
 					>
 						Parcel
@@ -769,7 +985,7 @@
 						aria-selected={mode === 'aerial'}
 						class="hv-tab"
 						class:active={mode === 'aerial'}
-						onclick={() => (mode = 'aerial')}
+						onclick={() => selectMode('aerial')}
 						use:cite={{ source: 'mappluto', detail: 'NYC orthophoto aerial imagery with lot pin' }}
 					>
 						Aerial
@@ -807,14 +1023,34 @@
 				>
 					Mapillary ↗
 				</a>
+			{:else if mode === 'street' && !activeAlt && effectiveAiSv?.provider === 'mapillary' && effectiveAiSv.externalUrl}
+				<a
+					href={effectiveAiSv.externalUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="hv-ext"
+					title="Open street photo on Mapillary"
+				>
+					Mapillary ↗
+				</a>
 			{:else if dossier.lat !== null && dossier.lng !== null}
 				<a
 					href={streetViewUrl(dossier.lat, dossier.lng, {
-						panoId: activeAlt ? activeAlt.panoId : dossier.streetViewPanoId,
-						heading: activeAlt ? activeAlt.heading : dossier.streetViewHeading,
-						pitch: activeAlt ? activeAlt.pitch : dossier.streetViewPitch,
-						cameraLat: activeAlt ? activeAlt.cameraLat : dossier.streetViewCameraLat,
-						cameraLng: activeAlt ? activeAlt.cameraLng : dossier.streetViewCameraLng
+						panoId: activeAlt
+							? activeAlt.panoId
+							: (effectiveAiSv?.panoId ?? dossier.streetViewPanoId),
+						heading: activeAlt
+							? activeAlt.heading
+							: (effectiveAiSv?.heading ?? dossier.streetViewHeading),
+						pitch: activeAlt
+							? activeAlt.pitch
+							: (effectiveAiSv?.pitch ?? dossier.streetViewPitch),
+						cameraLat: activeAlt
+							? activeAlt.cameraLat
+							: (effectiveAiSv?.cameraLat ?? dossier.streetViewCameraLat),
+						cameraLng: activeAlt
+							? activeAlt.cameraLng
+							: (effectiveAiSv?.cameraLng ?? dossier.streetViewCameraLng)
 					})}
 					target="_blank"
 					rel="noopener noreferrer"
@@ -881,6 +1117,14 @@
 				alt="Live storefront photo of {primaryLivePlace?.name || dossier.address}"
 				class="sv-img"
 				onerror={() => {
+					if (
+						effectiveAiPlacePhotoName &&
+						primaryLivePlace?.photoName &&
+						primaryLivePlace.photoName !== effectiveAiPlacePhotoName
+					) {
+						aiPlaceImgFailed = true;
+						return;
+					}
 					placeImgFailed = true;
 					mode = hasStreetTab ? 'street' : 'parcel';
 				}}
@@ -926,11 +1170,11 @@
 				<span class="va-delta-detail">{timelineDelta.detail}</span>
 			</div>
 			{#if placePhotoSrc && mode !== 'live'}
-				<button type="button" class="va-delta-btn" onclick={() => (mode = 'live')}>
+				<button type="button" class="va-delta-btn" onclick={() => selectMode('live')}>
 					Live photo →
 				</button>
 			{:else if mode === 'live' && hasStreetTab}
-				<button type="button" class="va-delta-btn" onclick={() => (mode = 'street')}>
+				<button type="button" class="va-delta-btn" onclick={() => selectMode('street')}>
 					{shortCaptureDate || 'Old'} Street View →
 				</button>
 			{/if}

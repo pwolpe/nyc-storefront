@@ -9,7 +9,7 @@ import {
 	isBotRequest
 } from '$lib/server/aiGuard';
 import { PersistentCache } from '$lib/server/cache';
-import { formatStreetViewAddress } from '$lib/streetView';
+import { formatStreetViewAddress, VALID_STREET_VIEW_PANO_RE } from '$lib/streetView';
 import {
 	callOpenRouterDecision,
 	getDecisionModel,
@@ -23,8 +23,6 @@ const auditCache = new PersistentCache<StreetViewAuditResult>(
 	1000 * 60 * 60 * 24 * 14, // 14 days fresh (Street View imagery changes rarely)
 	1500
 );
-
-const VALID_PANO_RE = /^[A-Za-z0-9_-]{8,128}$/;
 
 function getMapsKey(platform?: App.Platform): string {
 	return (
@@ -100,7 +98,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	}
 
 	const panoId =
-		typeof body.panoId === 'string' && VALID_PANO_RE.test(body.panoId.trim())
+		typeof body.panoId === 'string' && VALID_STREET_VIEW_PANO_RE.test(body.panoId.trim())
 			? body.panoId.trim()
 			: '';
 	const heading =

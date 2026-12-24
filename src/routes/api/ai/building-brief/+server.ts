@@ -133,6 +133,7 @@ function toClientPlaces(
 			websiteUrl: p.websiteUrl,
 			openNow: p.openNow,
 			photoName: p.photoName,
+			photoCandidates: p.photoCandidates,
 			formattedAddress: p.formattedAddress || null
 		}));
 }

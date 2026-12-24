@@ -5064,6 +5064,8 @@
 						tenantResolution={activeTenantResolution}
 						{visionAudit}
 						focusedTenant={heroFeaturedTenantName || focusedTenant || null}
+						focusAddress={focusedFrontage?.fullDisplay ?? null}
+						placesReady={Boolean(activeLivePlaces.length > 0 || !aiFieldLoading)}
 						{focusHistoricNonce}
 						onHistoricAvailability={(info) => {
 							heroHistoricAvailable = info.available;
