@@ -6,7 +6,9 @@ import {
 	computeAlternateProbePoints,
 	isGoogleCapturedPano,
 	selectAlternateStreetViewCandidates,
+	selectBestKartaViewImage,
 	selectBestMapillaryImage,
+	type KartaViewImageRaw,
 	type MapillaryImageRaw,
 	type ParcelGeometry,
 	type StreetViewMetadataRaw
@@ -21,7 +23,7 @@ import { PersistentCache } from '$lib/server/cache';
 
 // 6h TTL keeps Mapillary signed CDN thumbnail URLs fresh while avoiding repeat upstream probes
 const alternatesCache = new PersistentCache<StreetViewAlternatesResponse>(
-	'streetview-alternates-v2',
+	'streetview-alternates-v3',
 	1000 * 60 * 60 * 6,
 	1500
 );
@@ -133,6 +135,27 @@ async function fetchMapillaryNearby(
 	}
 }
 
+async function fetchKartaViewNearby(lat: number, lng: number): Promise<KartaViewImageRaw[]> {
+	const url =
+		'https://api.kartaview.org/2.0/photo/?' +
+		new URLSearchParams({
+			lat: lat.toFixed(6),
+			lng: lng.toFixed(6),
+			radius: '50'
+		}).toString();
+	try {
+		const res = await globalThis.fetch(url, {
+			signal: AbortSignal.timeout(3000),
+			headers: { Accept: 'application/json' }
+		});
+		if (!res.ok) return [];
+		const data = (await res.json()) as { result?: { data?: KartaViewImageRaw[] } };
+		return Array.isArray(data.result?.data) ? data.result.data.slice(0, 40) : [];
+	} catch {
+		return [];
+	}
+}
+
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
 	const mapsKey = getMapsKey(platform);
 	const mapillaryToken = getMapillaryToken(platform);
@@ -221,14 +244,15 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				})
 			: [];
 
-		const [probeMetas, mapillaryRaw] = await Promise.all([
+		const [probeMetas, mapillaryRaw, kartaviewRaw] = await Promise.all([
 			Promise.all(
 				probes.map(async (p) => ({
 					kind: p.kind,
 					meta: await fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`, mapsKey)
 				}))
 			),
-			mapillaryToken ? fetchMapillaryNearby(lat, lng, mapillaryToken) : Promise.resolve([])
+			mapillaryToken ? fetchMapillaryNearby(lat, lng, mapillaryToken) : Promise.resolve([]),
+			fetchKartaViewNearby(lat, lng)
 		]);
 
 		const svAlternates = selectAlternateStreetViewCandidates({
@@ -250,8 +274,18 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			lat,
 			lng
 		});
+		const kvBest = selectBestKartaViewImage({
+			images: kartaviewRaw,
+			parcelGeometry,
+			lat,
+			lng
+		});
 
-		const alternates = mlyBest ? [...svAlternates, mlyBest] : svAlternates;
+		const alternates = [
+			...svAlternates,
+			...(mlyBest ? [mlyBest] : []),
+			...(kvBest ? [kvBest] : [])
+		];
 		const payload: StreetViewAlternatesResponse = {
 			bbl,
 			alternates,

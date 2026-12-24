@@ -8,19 +8,23 @@ import {
 	isBotRequest
 } from '$lib/server/aiGuard';
 import { PersistentCache } from '$lib/server/cache';
+import { normalizeFrontageAddress } from '$lib/buildingSpaces';
 import {
 	angularDiffDeg,
 	computeAlternateProbePoints,
 	computeCompassBearing,
 	computeFacadeAimPoint,
+	computeFacadeAimWithFacing,
 	describeVantageLabel,
 	distanceToParcelMeters,
 	formatStreetViewAddress,
 	haversineMeters,
 	isGoogleCapturedPano,
 	selectAlternateStreetViewCandidates,
+	selectBestKartaViewImage,
 	selectBestMapillaryImage,
 	VALID_STREET_VIEW_PANO_RE,
+	type KartaViewImageRaw,
 	type MapillaryImageRaw,
 	type ParcelGeometry,
 	type StreetViewMetadataRaw
@@ -44,7 +48,7 @@ import {
 } from '$lib/server/openrouter';
 
 const heroPhotoCache = new PersistentCache<HeroPhotoSelectionResponse>(
-	'ai-hero-photo-v1',
+	'ai-hero-photo-v2',
 	1000 * 60 * 60 * 24 * 30, // 30 days fresh
 	3000
 );
@@ -95,9 +99,13 @@ function sanitizeParcelGeometry(raw: unknown): ParcelGeometry {
 }
 
 function normalizeAddrKey(raw: string | null | undefined): string {
+	const norm = normalizeFrontageAddress(raw || '');
+	if (norm?.compactKey) return norm.compactKey;
 	return (raw || '')
 		.toLowerCase()
 		.replace(/\b(avenue of the americas|6th ave|sixth ave)\b/g, '6ave')
+		.replace(/\b(street|st)\b/g, 'st')
+		.replace(/\b(avenue|ave)\b/g, 'ave')
 		.replace(/[^a-z0-9]/g, '');
 }
 
@@ -167,6 +175,27 @@ async function fetchMapillaryNearby(
 	}
 }
 
+async function fetchKartaViewNearby(lat: number, lng: number): Promise<KartaViewImageRaw[]> {
+	const url =
+		'https://api.kartaview.org/2.0/photo/?' +
+		new URLSearchParams({
+			lat: lat.toFixed(6),
+			lng: lng.toFixed(6),
+			radius: '50'
+		}).toString();
+	try {
+		const res = await globalThis.fetch(url, {
+			signal: AbortSignal.timeout(3000),
+			headers: { Accept: 'application/json' }
+		});
+		if (!res.ok) return [];
+		const data = (await res.json()) as { result?: { data?: KartaViewImageRaw[] } };
+		return Array.isArray(data.result?.data) ? data.result.data.slice(0, 40) : [];
+	} catch {
+		return [];
+	}
+}
+
 async function fetchImageAsDataUrl(url: string, timeoutMs = 5500): Promise<string | null> {
 	try {
 		const res = await globalThis.fetch(url, {
@@ -185,7 +214,7 @@ async function fetchImageAsDataUrl(url: string, timeoutMs = 5500): Promise<strin
 }
 
 function buildStreetViewThumbUrl(sv: HeroStreetViewChoice, apiKey: string): string | null {
-	if (sv.provider === 'mapillary') return sv.imageUrl || null;
+	if (sv.provider === 'mapillary' || sv.provider === 'kartaview') return sv.imageUrl || null;
 	const params = new URLSearchParams({
 		size: '480x300',
 		scale: '1',
@@ -312,7 +341,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			authorName: typeof p.authorName === 'string' ? p.authorName.slice(0, 80) : null,
 			isOwnerUpload: Boolean(p.isOwnerUpload)
 		});
-		if (sanitizedPlacePhotos.length >= 5) break;
+		if (sanitizedPlacePhotos.length >= 10) break;
 	}
 
 	const focusAddrKey = normalizeAddrKey(focusAddress);
@@ -443,14 +472,15 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					lng
 				});
 
-				const [probeMetas, mapillaryRaw] = await Promise.all([
+				const [probeMetas, mapillaryRaw, kartaviewRaw] = await Promise.all([
 					Promise.all(
 						probes.map(async (p) => ({
 							kind: p.kind,
-							meta: await fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`, mapsKey, 30)
+							meta: await fetchSvMeta(`${p.lat.toFixed(6)},${p.lng.toFixed(6)}`, mapsKey, 24)
 						}))
 					),
-					mapillaryToken ? fetchMapillaryNearby(lat, lng, mapillaryToken) : Promise.resolve([])
+					mapillaryToken ? fetchMapillaryNearby(lat, lng, mapillaryToken) : Promise.resolve([]),
+					fetchKartaViewNearby(lat, lng)
 				]);
 
 				const svAlts = selectAlternateStreetViewCandidates({
@@ -478,9 +508,10 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					}
 					seenPanoIds.add(alt.panoId);
 					const isSameStreetAsDoorway = Boolean(
-						doorwayCamLat !== null &&
+						hasDifferentDoorwayAddress &&
+							doorwayCamLat !== null &&
 							doorwayCamLng !== null &&
-							haversineMeters(alt.cameraLat, alt.cameraLng, doorwayCamLat, doorwayCamLng) <= 32
+							haversineMeters(alt.cameraLat, alt.cameraLng, doorwayCamLat, doorwayCamLng) <= 22
 					);
 					const sv: HeroStreetViewChoice = {
 						provider: 'google',
@@ -525,7 +556,14 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						if (typeof cLat !== 'number' || typeof cLng !== 'number') continue;
 						const distM = distanceToParcelMeters(cLat, cLng, parcelGeometry, lat, lng);
 						if (!Number.isFinite(distM) || distM === 0 || distM > 55) continue;
-						const aim = computeFacadeAimPoint(cLat, cLng, parcelGeometry, lat, lng);
+						const { aim, facingCosine } = computeFacadeAimWithFacing(
+							cLat,
+							cLng,
+							parcelGeometry,
+							lat,
+							lng
+						);
+						if (facingCosine !== null && facingCosine < 0.62) continue;
 						const heading = aim ? computeCompassBearing(cLat, cLng, aim.lat, aim.lng) : null;
 						seenPanoIds.add(m.pano_id);
 						const sv: HeroStreetViewChoice = {
@@ -594,15 +632,41 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						});
 					}
 				}
+
+				const kvBest = selectBestKartaViewImage({
+					images: kartaviewRaw,
+					parcelGeometry,
+					lat,
+					lng
+				});
+				if (kvBest?.imageUrl) {
+					rawCandidates.push({
+						id: kvBest.id,
+						kind: 'kartaview',
+						thumbUrl: kvBest.imageUrl,
+						streetView: {
+							provider: 'kartaview',
+							heading: kvBest.heading ?? null,
+							pitch: 0,
+							cameraLat: kvBest.cameraLat,
+							cameraLng: kvBest.cameraLng,
+							date: kvBest.date,
+							label: 'KartaView street photo',
+							imageUrl: kvBest.imageUrl,
+							externalUrl: kvBest.externalUrl ?? null
+						},
+						sourceNote: 'KartaView street-level photo'
+					});
+				}
 			}
 
-			// 4. Pre-ranked Google Places photos (up to 5)
+			// 4. All pre-ranked Google Places photos (up to 10, fetched concurrently at compact 400px thumbnails)
 			for (let i = 0; i < sanitizedPlacePhotos.length; i++) {
 				const ph = sanitizedPlacePhotos[i];
 				rawCandidates.push({
 					id: `place:${i}:${ph.name.slice(-12)}`,
 					kind: 'place_photo',
-					thumbUrl: `https://places.googleapis.com/v1/${ph.name}/media?maxWidthPx=480&key=${encodeURIComponent(mapsKey)}`,
+					thumbUrl: `https://places.googleapis.com/v1/${ph.name}/media?maxWidthPx=400&key=${encodeURIComponent(mapsKey)}`,
 					placePhotoName: ph.name,
 					isOwnerUpload: Boolean(ph.isOwnerUpload),
 					sourceNote: `Google Places photo #${i + 1}${ph.isOwnerUpload ? ' (business owner upload)' : ''} for ${placeName || focusedTenant || address}`
@@ -643,35 +707,39 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 								'Classify what this photo primarily shows for an NYC street-level storefront directory.',
 							criteria: {
 								storefront_exterior:
-									'Street-level exterior photo clearly showing a ground-floor commercial storefront, awning, windows, entrance, or retail signage from outside',
+									'Full street-level exterior photo clearly showing a ground-floor commercial storefront, awning, windows, entrance, or retail signage from the sidewalk or street',
+								storefront_doorway:
+									'Tight or close-up exterior entrance/doorway photo of the storefront facade (including shots taken right outside the door or partially under a sidewalk shed/scaffolding)',
 								building_exterior:
-									'Exterior photo of a building facade from the street where the ground floor is residential, office, or less prominent',
-								interior_or_food:
-									'Indoor dining room or shop interior, close-up of food/drinks/menu, rooftop patio/deck, graphic logo, or portrait of people',
+									'Wider exterior photo of a building facade from the street where the ground floor is residential, office, or less prominent',
+								dining_interior:
+									'Wide architectural view of an indoor restaurant dining room, bar, cafe counter, or retail shop interior (NOT a close-up plate of food)',
+								food_or_unusable:
+									'Close-up of food, drinks, plates, menus, receipts, graphic logo, rooftop deck/patio, or portrait of people',
 								blocked_or_unusable:
-									'Exterior street view where the ground-floor storefront is heavily blocked by a bus, delivery truck, van, SUV, scaffolding, fence, or is blurry/unusable'
+									'Exterior street view where the ground-floor storefront is heavily blocked by a bus, delivery truck, dumpster, scaffolding/shed with plywood, or blurry/unusable'
 							}
 						},
 						unobstructed: {
 							type: 'noul',
 							instructions:
-								'Is the ground-floor storefront facade clearly visible from outside with minimal or no obstruction from buses, trucks, parked vehicles, trees, or scaffolding?',
+								'Is the ground-floor storefront facade clearly visible from outside with minimal or no obstruction from buses, trucks, dumpsters, parked vehicles, trees, or scaffolding?',
 							criteria: {
 								true: 'Clear, unobstructed street-level view of the ground-floor storefront or entrance',
 								false:
-									'Heavily obstructed by a bus, truck, SUV/car, sidewalk shed/scaffolding, or not an exterior storefront view'
+									'Heavily obstructed by a bus, truck, dumpster, SUV/car, sidewalk shed/scaffolding, or not an exterior storefront view'
 							}
 						},
 						quality: {
 							type: 'choice',
 							instructions:
-								'Rate how suitable this photo is as the hero storefront image for a directory listing.',
+								'Rate how suitable this photo is as the hero image for a storefront/restaurant listing.',
 							criteria: {
 								excellent:
-									'Crisp, direct, well-framed, completely unobstructed exterior storefront photo with readable signage or clear facade',
-								good: 'Clear exterior storefront or building facade photo with only minor parked cars, pedestrians, or oblique angle',
-								fair: 'Usable exterior photo, but partially obstructed by vehicles/trees/scaffolding or far/awkwardly framed',
-								poor: 'Not an exterior storefront (food, interior, rooftop), severely blocked by a bus/truck, wrong subject, or very low quality'
+									'Crisp, direct, well-framed, completely unobstructed exterior storefront photo (or exceptionally clean architectural interior)',
+								good: 'Clear exterior storefront, doorway, or architectural interior with only minor distraction or angle',
+								fair: 'Usable exterior/doorway photo, but partially obstructed by scaffolding, vehicles, or tight/awkward framing',
+								poor: 'Plate of food, logo/menu, rooftop, severely blocked by a bus/truck/dumpster, wrong subject, or very low quality'
 							}
 						}
 					};
@@ -679,10 +747,10 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					if (targetLabel) {
 						questions.matches_target = {
 							type: 'noul',
-							instructions: `Does the exterior storefront signage, awning, window lettering, or facade in this photo visibly belong to or match "${targetLabel}" at "${targetAddress}"?`,
+							instructions: `Does the exterior storefront signage, entrance, or space in this photo plausibly belong to "${targetLabel}" at "${targetAddress}"?`,
 							criteria: {
-								true: `Visible exterior storefront signage, awning, or facade plausibly matches "${targetLabel}" (or shows the storefront at ${targetAddress})`,
-								false: `Shows only food/interior/rooftop with no storefront exterior, is completely blocked, or clearly shows a different unrelated business`
+								true: `Visible storefront signage, entrance/doorway, or dining space plausibly belongs to "${targetLabel}" at ${targetAddress}`,
+								false: `Shows only food/menu/rooftop, is completely blocked by a bus/dumpster/scaffolding, or clearly shows a different unrelated business`
 							}
 						};
 					}
@@ -708,8 +776,10 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						const rawVt = vtAns?.choice;
 						const viewType: HeroPhotoViewType =
 							rawVt === 'storefront_exterior' ||
+							rawVt === 'storefront_doorway' ||
 							rawVt === 'building_exterior' ||
-							rawVt === 'interior_or_food' ||
+							rawVt === 'dining_interior' ||
+							rawVt === 'food_or_unusable' ||
 							rawVt === 'blocked_or_unusable'
 								? rawVt
 								: 'blocked_or_unusable';

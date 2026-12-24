@@ -290,13 +290,13 @@ export function distanceToParcelMeters(
  * front wall*. Aiming at the center of the closest exterior facade edge locks the camera onto
  * the target building's own storefront.
  */
-export function computeFacadeAimPoint(
+export function computeFacadeAimWithFacing(
 	cameraLat: number,
 	cameraLng: number,
 	parcelGeometry: ParcelGeometry,
 	fallbackLat?: number | null,
 	fallbackLng?: number | null
-): LatLng | null {
+): { aim: LatLng | null; facingCosine: number | null } {
 	const rawPolys = getPolygons(parcelGeometry);
 	const centroid =
 		computePolygonCentroidLatLng(parcelGeometry) ||
@@ -314,9 +314,9 @@ export function computeFacadeAimPoint(
 		// look toward the parcel centroid when it's at least 2.5m away.
 		if (isPointInsidePolygonsXY(0, 0, polygons)) {
 			if (centroid && haversineMeters(cameraLat, cameraLng, centroid.lat, centroid.lng) >= 2.5) {
-				return centroid;
+				return { aim: centroid, facingCosine: 1 };
 			}
-			return null;
+			return { aim: null, facingCosine: null };
 		}
 
 		interface EdgeHit {
@@ -324,6 +324,8 @@ export function computeFacadeAimPoint(
 			ay: number;
 			bx: number;
 			by: number;
+			nx: number;
+			ny: number;
 			t: number;
 			dist: number;
 			segLen: number;
@@ -353,7 +355,7 @@ export function computeFacadeAimPoint(
 					}
 					// Cosine of angle between outward facade normal and vector from edge midpoint to camera (0, 0)
 					const facingMid = midDist > 1e-6 ? (nx * -mx + ny * -my) / midDist : 0;
-					hits.push({ ax, ay, bx, by, t: c.t, dist: c.dist, segLen: c.segLen, facingMid });
+					hits.push({ ax, ay, bx, by, nx, ny, t: c.t, dist: c.dist, segLen: c.segLen, facingMid });
 				}
 			}
 		}
@@ -379,19 +381,34 @@ export function computeFacadeAimPoint(
 
 			const aimX = best.ax + tAim * (best.bx - best.ax);
 			const aimY = best.ay + tAim * (best.by - best.ay);
-			if (Math.hypot(aimX, aimY) >= 2.0) {
+			const aimDist = Math.hypot(aimX, aimY);
+			if (aimDist >= 2.0) {
+				const facingCosine = Math.round(((best.nx * -aimX + best.ny * -aimY) / aimDist) * 1000) / 1000;
 				return {
-					lat: cameraLat + aimY / ky,
-					lng: cameraLng + aimX / kx
+					aim: {
+						lat: cameraLat + aimY / ky,
+						lng: cameraLng + aimX / kx
+					},
+					facingCosine
 				};
 			}
 		}
 	}
 
 	if (centroid && haversineMeters(cameraLat, cameraLng, centroid.lat, centroid.lng) >= 2.0) {
-		return centroid;
+		return { aim: centroid, facingCosine: null };
 	}
-	return null;
+	return { aim: null, facingCosine: null };
+}
+
+export function computeFacadeAimPoint(
+	cameraLat: number,
+	cameraLng: number,
+	parcelGeometry: ParcelGeometry,
+	fallbackLat?: number | null,
+	fallbackLng?: number | null
+): LatLng | null {
+	return computeFacadeAimWithFacing(cameraLat, cameraLng, parcelGeometry, fallbackLat, fallbackLng).aim;
 }
 
 /**
@@ -759,9 +776,26 @@ export interface MapillaryImageRaw {
 	thumb_1024_url?: string;
 }
 
+export interface KartaViewImageRaw {
+	id?: string | number;
+	sequenceId?: string | number;
+	sequenceIndex?: string | number;
+	lat?: string | number;
+	lng?: string | number;
+	matchLat?: string | number;
+	matchLng?: string | number;
+	heading?: string | number;
+	projection?: string;
+	fieldOfView?: string | number;
+	shotDate?: string;
+	dateAdded?: string;
+	imageLthUrl?: string;
+	fileurlLTh?: string;
+}
+
 export interface SelectedAlternateView {
 	id: string;
-	provider: 'google' | 'mapillary';
+	provider: 'google' | 'mapillary' | 'kartaview';
 	label: string;
 	date: string | null;
 	panoId?: string | null;
@@ -836,7 +870,7 @@ export function computeAlternateProbePoints(opts: {
 		Number.isFinite(opts.cameraLat) &&
 		Number.isFinite(opts.cameraLng);
 
-	// 1. ±15m lateral shifts perpendicular to camera->centroid axis (stepping left/right down the block)
+	// 1. ±9m lateral shifts perpendicular to camera->centroid axis (clears buses/trucks/SUVs without drifting onto neighboring buildings)
 	if (hasCam) {
 		const camX = (opts.cameraLng! - refLng) * kx;
 		const camY = (opts.cameraLat! - refLat) * ky;
@@ -858,8 +892,8 @@ export function computeAlternateProbePoints(opts: {
 			// Tangent along the street is perpendicular to camera->facade ray
 			const tx = -dy;
 			const ty = dx;
-			pushUnique(toLatLng(camX + tx * 15, camY + ty * 15), 'offset');
-			pushUnique(toLatLng(camX - tx * 15, camY - ty * 15), 'offset');
+			pushUnique(toLatLng(camX + tx * 9, camY + ty * 9), 'offset');
+			pushUnique(toLatLng(camX - tx * 9, camY - ty * 9), 'offset');
 		}
 	}
 
@@ -976,6 +1010,7 @@ export function selectAlternateStreetViewCandidates(opts: {
 	if (opts.primaryPanoId) seenPanos.add(opts.primaryPanoId);
 
 	const valid: ScoredAlt[] = [];
+	const hasGeom = getPolygons(opts.parcelGeometry).length > 0;
 	for (const item of opts.candidates) {
 		const m = item.meta;
 		if (!m || m.status !== 'OK' || !m.pano_id) continue;
@@ -988,7 +1023,16 @@ export function selectAlternateStreetViewCandidates(opts: {
 		const distM = distanceToParcelMeters(cLat, cLng, opts.parcelGeometry, opts.lat, opts.lng);
 		if (!Number.isFinite(distM) || distM === 0 || distM > maxDistM) continue;
 
-		const aim = computeFacadeAimPoint(cLat, cLng, opts.parcelGeometry, opts.lat, opts.lng);
+		const { aim, facingCosine } = computeFacadeAimWithFacing(
+			cLat,
+			cLng,
+			opts.parcelGeometry,
+			opts.lat,
+			opts.lng
+		);
+		// Reject oblique grazing angles (< ~48° off perpendicular) that frame the neighboring building
+		// instead of the target parcel (e.g. stepping onto 77 MacDougal when 79 MacDougal has scaffolding).
+		if (hasGeom && facingCosine !== null && facingCosine < 0.66) continue;
 		const heading = aim ? computeCompassBearing(cLat, cLng, aim.lat, aim.lng) : null;
 
 		const distFromPrimary =
@@ -1133,6 +1177,94 @@ export function selectBestMapillaryImage(opts: {
 					cameraLng: cLng,
 					imageUrl: img.thumb_1024_url,
 					externalUrl: `https://www.mapillary.com/app/?pKey=${encodeURIComponent(img.id)}&focus=photo`
+				}
+			};
+		}
+	}
+
+	return best?.view ?? null;
+}
+
+/**
+ * Selects the best flat (non-360°) KartaView street-level photo aimed squarely at the target parcel.
+ * Rejects 360° spherical projections, forward-facing dashcams looking away down the street, and
+ * stale pre-2020 captures.
+ */
+export function selectBestKartaViewImage(opts: {
+	images: KartaViewImageRaw[];
+	parcelGeometry: ParcelGeometry;
+	lat?: number | null;
+	lng?: number | null;
+	minYear?: number;
+}): SelectedAlternateView | null {
+	const minYear = opts.minYear ?? 2020;
+	const maxDistM = getPolygons(opts.parcelGeometry).length > 0 ? 40 : 50;
+	let best: { score: number; view: SelectedAlternateView } | null = null;
+
+	for (const img of opts.images) {
+		const id = img?.id != null ? String(img.id).trim() : '';
+		const imageUrl = (img?.imageLthUrl || img?.fileurlLTh || '').trim();
+		if (!id || !imageUrl) continue;
+		if (String(img.projection || '').toUpperCase() === 'SPHERE') continue;
+		if (Number(img.fieldOfView) >= 180) continue;
+
+		const cLat = Number(img.matchLat ?? img.lat);
+		const cLng = Number(img.matchLng ?? img.lng);
+		if (!Number.isFinite(cLat) || !Number.isFinite(cLng)) continue;
+
+		const compass = Number(img.heading);
+		if (!Number.isFinite(compass) || compass === 0) continue;
+
+		const rawDate = (img.shotDate || img.dateAdded || '').trim();
+		const yearMatch = rawDate.match(/^(\d{4})-(\d{2})/);
+		const yearNum = yearMatch ? parseInt(yearMatch[1], 10) : 0;
+		if (yearNum < minYear) continue;
+
+		const distM = distanceToParcelMeters(cLat, cLng, opts.parcelGeometry, opts.lat, opts.lng);
+		if (!Number.isFinite(distM) || distM === 0 || distM > maxDistM) continue;
+
+		const { aim, facingCosine } = computeFacadeAimWithFacing(
+			cLat,
+			cLng,
+			opts.parcelGeometry,
+			opts.lat,
+			opts.lng
+		);
+		if (!aim) continue;
+		if (facingCosine !== null && facingCosine < 0.62) continue;
+
+		const bearingToFacade = computeCompassBearing(cLat, cLng, aim.lat, aim.lng);
+		const angleDiff = angularDiffDeg(compass, bearingToFacade);
+		if (angleDiff > 42) continue;
+
+		const recencyScore = Math.max(0, (yearNum - 2019) * 10);
+		const aimScore = Math.max(0, 42 - angleDiff);
+		const distPenalty = Math.abs(distM - 12) * 0.6;
+		const score = recencyScore + aimScore - distPenalty;
+
+		const dateStr = yearMatch ? `${yearMatch[1]}-${yearMatch[2]}` : null;
+		const seqId = img.sequenceId != null ? String(img.sequenceId).trim() : '';
+		const seqIdx = img.sequenceIndex != null ? String(img.sequenceIndex).trim() : '';
+		const externalUrl =
+			seqId && seqIdx
+				? `https://kartaview.org/details/${encodeURIComponent(seqId)}/${encodeURIComponent(seqIdx)}/track-info`
+				: 'https://kartaview.org/map/';
+
+		if (!best || score > best.score) {
+			best = {
+				score,
+				view: {
+					id: `kv:${id}`,
+					provider: 'kartaview',
+					label: 'KartaView street photo',
+					date: dateStr,
+					panoId: null,
+					heading: Math.round(compass * 10) / 10,
+					pitch: 0,
+					cameraLat: cLat,
+					cameraLng: cLng,
+					imageUrl,
+					externalUrl
 				}
 			};
 		}

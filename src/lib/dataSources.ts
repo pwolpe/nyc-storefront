@@ -69,6 +69,7 @@ export type SourceId =
 	| 'hpd_bedbugs'
 	| 'google_street_view'
 	| 'mapillary'
+	| 'kartaview'
 	| 'archives_1980s'
 	| 'archives_1940s'
 	| 'live_vacancy_model'
@@ -673,6 +674,17 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		url: 'https://www.mapillary.com/',
 		aboutGroup: 'imagery',
 		aboutLabel: 'Mapillary Street-Level Imagery'
+	},
+	kartaview: {
+		id: 'kartaview',
+		name: 'KartaView Street-Level Imagery',
+		shortName: 'KartaView',
+		agency: 'KartaView (OpenStreetCam)',
+		cadence: 'Community street captures',
+		trustTier: 'live_signal',
+		url: 'https://kartaview.org/',
+		aboutGroup: 'imagery',
+		aboutLabel: 'KartaView Street-Level Imagery'
 	},
 	archives_1980s: {
 		id: 'archives_1980s',

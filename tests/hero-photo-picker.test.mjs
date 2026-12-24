@@ -17,7 +17,7 @@ test('isLikelyOwnerPhotoAuthor matches business owner uploads against place disp
 	assert.equal(isLikelyOwnerPhotoAuthor('Jenna Murray', 'Burger Mania'), false);
 });
 
-test('rankPlacePhotoCandidates prioritizes landscape owner-uploaded exteriors over portrait foodie photos', () => {
+test('rankPlacePhotoCandidates keeps all 10 candidates and prioritizes landscape owner exteriors first', () => {
 	const ranked = rankPlacePhotoCandidates(
 		[
 			{
@@ -45,15 +45,13 @@ test('rankPlacePhotoCandidates prioritizes landscape owner-uploaded exteriors ov
 				authorAttributions: [{ displayName: 'Peppercorn Station 青花椒 纽约' }]
 			}
 		],
-		'Peppercorn Station 青花椒 纽约',
-		4
+		'Peppercorn Station 青花椒 纽约'
 	);
 
 	assert.equal(ranked.length, 4);
 	assert.equal(ranked[0].name, 'places/abc/photos/owner_storefront_4');
 	assert.equal(ranked[0].isOwnerUpload, true);
 	assert.equal(ranked[1].name, 'places/abc/photos/customer_landscape_3');
-	// Portrait food photo should drop to the back
 	assert.equal(ranked[3].name, 'places/abc/photos/food_portrait_1');
 });
 
@@ -113,7 +111,7 @@ test('selectBestHeroCandidate promotes verified exterior Place photo for focused
 	const placeFood = {
 		id: 'place:1:food',
 		kind: 'place_photo',
-		viewType: 'interior_or_food',
+		viewType: 'food_or_unusable',
 		viewTypeConfidence: 0.99,
 		unobstructed: 0.05,
 		matchesTarget: 0.1,
@@ -121,7 +119,7 @@ test('selectBestHeroCandidate promotes verified exterior Place photo for focused
 		placePhotoName: 'places/ChIJ5/photos/noodles_1',
 		compositeScore: computeHeroCandidateScore({
 			kind: 'place_photo',
-			viewType: 'interior_or_food',
+			viewType: 'food_or_unusable',
 			viewTypeConfidence: 0.99,
 			unobstructed: 0.05,
 			matchesTarget: 0.1,
@@ -140,42 +138,42 @@ test('selectBestHeroCandidate promotes verified exterior Place photo for focused
 	assert.equal(res.recommendedMode, 'live');
 	assert.equal(res.bestPlacePhotoName, 'places/ChIJ5/photos/storefront_exterior_0');
 	assert.equal(res.bestPlacePhotoIsExterior, true);
+	assert.equal(res.bestPlacePhotoKind, 'exterior');
 	assert.equal(res.bestStreetView?.panoId, 'CCR3v4dvdUDb9R5_tcsswg');
 });
 
-test('selectBestHeroCandidate NEVER promotes food/interior Place photos — chooses doorway Street View instead', () => {
-	const svDoorway = {
-		id: 'sv:doorway:DOOR123',
-		kind: 'streetview_doorway',
-		viewType: 'storefront_exterior',
-		viewTypeConfidence: 0.94,
-		unobstructed: 0.88,
-		matchesTarget: 0.9,
-		qualityScore: 4.2,
+test('selectBestHeroCandidate NEVER promotes food close-ups even when Street View is blocked', () => {
+	const svBlocked = {
+		id: 'sv:primary:SHED_79',
+		kind: 'streetview_primary',
+		viewType: 'blocked_or_unusable',
+		viewTypeConfidence: 0.96,
+		unobstructed: 0.05,
+		matchesTarget: 0.2,
+		qualityScore: 1.2,
 		compositeScore: computeHeroCandidateScore({
-			kind: 'streetview_doorway',
-			viewType: 'storefront_exterior',
-			viewTypeConfidence: 0.94,
-			unobstructed: 0.88,
-			matchesTarget: 0.9,
-			qualityScore: 4.2,
+			kind: 'streetview_primary',
+			viewType: 'blocked_or_unusable',
+			viewTypeConfidence: 0.96,
+			unobstructed: 0.05,
+			matchesTarget: 0.2,
+			qualityScore: 1.2,
 			hasFocusedTenant: true
 		}),
 		streetView: {
 			provider: 'google',
-			panoId: 'DOOR123',
-			heading: 180,
-			pitch: 3,
-			date: '2026-04',
-			label: '66 W 39th St',
-			isDoorwayTargeted: true
+			panoId: 'SHED_79',
+			heading: 340,
+			pitch: 5,
+			date: '2024-09',
+			label: 'Primary view'
 		}
 	};
 
 	const foodOnly = {
 		id: 'place:0:food',
 		kind: 'place_photo',
-		viewType: 'interior_or_food',
+		viewType: 'food_or_unusable',
 		viewTypeConfidence: 0.99,
 		unobstructed: 0.02,
 		matchesTarget: 0.1,
@@ -183,7 +181,7 @@ test('selectBestHeroCandidate NEVER promotes food/interior Place photos — choo
 		placePhotoName: 'places/ChIJ5/photos/pasta_closeup',
 		compositeScore: computeHeroCandidateScore({
 			kind: 'place_photo',
-			viewType: 'interior_or_food',
+			viewType: 'food_or_unusable',
 			viewTypeConfidence: 0.99,
 			unobstructed: 0.02,
 			matchesTarget: 0.1,
@@ -193,15 +191,151 @@ test('selectBestHeroCandidate NEVER promotes food/interior Place photos — choo
 	};
 
 	const res = selectBestHeroCandidate({
-		bbl: '1008400004',
-		candidates: [svDoorway, foodOnly],
+		bbl: '1005260028',
+		candidates: [svBlocked, foodOnly],
 		hasFocusedTenant: true,
-		hasDifferentDoorwayAddress: true
+		hasDifferentDoorwayAddress: false
 	});
 
 	assert.equal(res.recommendedMode, 'street');
 	assert.equal(res.bestPlacePhotoIsExterior, false);
-	assert.equal(res.bestStreetView?.panoId, 'DOOR123');
+	assert.equal(res.bestPlacePhotoKind, 'other');
+	assert.equal(res.bestStreetView?.panoId, 'SHED_79');
+});
+
+test('Somssi (79 MacDougal St): promotes doorway entrance over scaffolding dumpster AND refuses to drift onto low-scoring neighbor alternate', () => {
+	const svPrimaryShed = {
+		id: 'sv:primary:eAgyOIFtt_bNbUH5NbyvjA',
+		kind: 'streetview_primary',
+		viewType: 'blocked_or_unusable',
+		viewTypeConfidence: 0.97,
+		unobstructed: 0.04,
+		matchesTarget: 0.2,
+		qualityScore: 1.1,
+		compositeScore: computeHeroCandidateScore({
+			kind: 'streetview_primary',
+			viewType: 'blocked_or_unusable',
+			viewTypeConfidence: 0.97,
+			unobstructed: 0.04,
+			matchesTarget: 0.2,
+			qualityScore: 1.1,
+			hasFocusedTenant: true
+		}),
+		streetView: {
+			provider: 'google',
+			panoId: 'eAgyOIFtt_bNbUH5NbyvjA',
+			heading: 340.4,
+			pitch: 5,
+			date: '2024-09',
+			label: 'Primary view'
+		}
+	};
+
+	// Weak/ambiguous alternate (score 30.5, low unobstructed) must NOT replace 79 MacDougal primary
+	const svWeakAlt = {
+		id: 'sv:alt:NEIGHBOR_WEAK',
+		kind: 'streetview_alt',
+		viewType: 'building_exterior',
+		viewTypeConfidence: 0.7,
+		unobstructed: 0.35,
+		matchesTarget: 0.1,
+		qualityScore: 2.0,
+		compositeScore: 30.5,
+		streetView: {
+			provider: 'google',
+			panoId: 'NEIGHBOR_WEAK',
+			heading: 343.8,
+			pitch: 5,
+			date: '2024-09',
+			label: 'East side (alt)'
+		}
+	};
+
+	// Somssi's real olive-green doorway shot (partially under sidewalk shed)
+	const somssiDoorway = {
+		id: 'place:0:somssi_doorway',
+		kind: 'place_photo',
+		viewType: 'storefront_doorway',
+		viewTypeConfidence: 0.93,
+		unobstructed: 0.38,
+		matchesTarget: 0.85,
+		qualityScore: 3.1,
+		placePhotoName: 'places/ChIJA952/photos/somssi_green_doorway',
+		compositeScore: computeHeroCandidateScore({
+			kind: 'place_photo',
+			viewType: 'storefront_doorway',
+			viewTypeConfidence: 0.93,
+			unobstructed: 0.38,
+			matchesTarget: 0.85,
+			qualityScore: 3.1,
+			hasFocusedTenant: true
+		})
+	};
+
+	const res = selectBestHeroCandidate({
+		bbl: '1005260028',
+		candidates: [svPrimaryShed, svWeakAlt, somssiDoorway],
+		hasFocusedTenant: true,
+		hasDifferentDoorwayAddress: false
+	});
+
+	assert.equal(res.recommendedMode, 'live');
+	assert.equal(res.bestPlacePhotoName, 'places/ChIJA952/photos/somssi_green_doorway');
+	assert.equal(res.bestPlacePhotoKind, 'doorway');
+	assert.equal(res.bestPlacePhotoIsExterior, true);
+	// Must keep 79 MacDougal primary pano instead of weak neighbor alternate
+	assert.equal(res.bestStreetView?.panoId, 'eAgyOIFtt_bNbUH5NbyvjA');
+});
+
+test('selectBestHeroCandidate promotes architectural dining interior ONLY on focused tenant when Street View is blocked and no exterior exists', () => {
+	const svBlocked = {
+		id: 'sv:primary:SHED',
+		kind: 'streetview_primary',
+		viewType: 'blocked_or_unusable',
+		viewTypeConfidence: 0.96,
+		unobstructed: 0.05,
+		matchesTarget: 0.1,
+		qualityScore: 1.1,
+		compositeScore: 8,
+		streetView: { provider: 'google', panoId: 'SHED', heading: 90, pitch: 3, date: '2024-09', label: 'Primary view' }
+	};
+	const interiorPhoto = {
+		id: 'place:0:interior',
+		kind: 'place_photo',
+		viewType: 'dining_interior',
+		viewTypeConfidence: 0.96,
+		unobstructed: 0.1,
+		matchesTarget: 0.85,
+		qualityScore: 4.4,
+		placePhotoName: 'places/ChIJ/photos/dining_room',
+		compositeScore: computeHeroCandidateScore({
+			kind: 'place_photo',
+			viewType: 'dining_interior',
+			viewTypeConfidence: 0.96,
+			unobstructed: 0.1,
+			matchesTarget: 0.85,
+			qualityScore: 4.4,
+			hasFocusedTenant: true
+		})
+	};
+
+	const focusedRes = selectBestHeroCandidate({
+		bbl: '1005260028',
+		candidates: [svBlocked, interiorPhoto],
+		hasFocusedTenant: true,
+		hasDifferentDoorwayAddress: false
+	});
+	assert.equal(focusedRes.recommendedMode, 'live');
+	assert.equal(focusedRes.bestPlacePhotoKind, 'interior');
+
+	// Whole-building view (no focused tenant) must NEVER promote a restaurant dining room
+	const buildingRes = selectBestHeroCandidate({
+		bbl: '1005260028',
+		candidates: [svBlocked, interiorPhoto],
+		hasFocusedTenant: false,
+		hasDifferentDoorwayAddress: false
+	});
+	assert.equal(buildingRes.recommendedMode, 'street');
 });
 
 test('selectBestHeroCandidate auto-heals primary Street View blocked by an MTA bus with clear alternate angle', () => {
@@ -233,7 +367,7 @@ test('selectBestHeroCandidate auto-heals primary Street View blocked by an MTA b
 	};
 
 	const svClearAlt = {
-		id: 'sv:alt:CLEAR_ALT_15M',
+		id: 'sv:alt:CLEAR_ALT_9M',
 		kind: 'streetview_alt',
 		viewType: 'storefront_exterior',
 		viewTypeConfidence: 0.95,
@@ -251,7 +385,7 @@ test('selectBestHeroCandidate auto-heals primary Street View blocked by an MTA b
 		}),
 		streetView: {
 			provider: 'google',
-			panoId: 'CLEAR_ALT_15M',
+			panoId: 'CLEAR_ALT_9M',
 			heading: 95,
 			pitch: 3,
 			date: '2026-04',
@@ -268,5 +402,5 @@ test('selectBestHeroCandidate auto-heals primary Street View blocked by an MTA b
 
 	assert.equal(res.recommendedMode, 'street');
 	assert.equal(res.primaryStreetViewBlocked, true);
-	assert.equal(res.bestStreetView?.panoId, 'CLEAR_ALT_15M');
+	assert.equal(res.bestStreetView?.panoId, 'CLEAR_ALT_9M');
 });

@@ -1297,7 +1297,7 @@ export interface BuildingDossier {
 
 export interface StreetViewAlternate {
 	id: string;
-	provider: 'google' | 'mapillary';
+	provider: 'google' | 'mapillary' | 'kartaview';
 	label: string;
 	date: string | null;
 	panoId?: string | null;
@@ -1316,6 +1316,7 @@ export interface StreetViewAlternatesResponse {
 }
 
 export type {
+	BestPlacePhotoKind,
 	HeroPhotoSelectionResponse,
 	HeroStreetViewChoice,
 	PlacePhotoCandidate

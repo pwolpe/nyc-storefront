@@ -23,7 +23,7 @@ export interface LivePlaceSignal {
 }
 
 const placesCache = new PersistentCache<LivePlaceSignal[]>(
-	'google-places-live-v12',
+	'google-places-live-v13',
 	1000 * 60 * 60 * 48, // 48h fresh
 	2000
 );
@@ -335,7 +335,7 @@ function mapAndFilterPlaces(
 				? rawStatus
 				: 'UNKNOWN';
 
-		const photoCandidates = rankPlacePhotoCandidates(p.photos, name, 6);
+		const photoCandidates = rankPlacePhotoCandidates(p.photos, name, 10);
 		out.push({
 			name,
 			formattedAddress: fmtAddr,

@@ -301,7 +301,7 @@
 	const candidatePlacePhotos = $derived.by((): PlacePhotoCandidate[] => {
 		if (!primaryLivePlace) return [];
 		if (Array.isArray(primaryLivePlace.photoCandidates) && primaryLivePlace.photoCandidates.length > 0) {
-			return primaryLivePlace.photoCandidates.slice(0, 5);
+			return primaryLivePlace.photoCandidates.slice(0, 10);
 		}
 		return primaryLivePlace.photoName ? [{ name: primaryLivePlace.photoName }] : [];
 	});
@@ -440,10 +440,12 @@
 		const bits = ['GOOGLE PLACES', (cleanPlaceDisplayName(primaryLivePlace.name) || primaryLivePlace.name).toUpperCase()];
 		if (
 			heroSelection?.bbl === dossier.bbl &&
-			heroSelection.bestPlacePhotoIsExterior &&
 			effectivePlacePhotoName === heroSelection.bestPlacePhotoName
 		) {
-			bits.push('STOREFRONT');
+			if (heroSelection.bestPlacePhotoKind === 'exterior') bits.push('STOREFRONT');
+			else if (heroSelection.bestPlacePhotoKind === 'doorway') bits.push('ENTRANCE');
+			else if (heroSelection.bestPlacePhotoKind === 'interior') bits.push('INTERIOR');
+			else if (heroSelection.bestPlacePhotoIsExterior) bits.push('STOREFRONT');
 		}
 		if (primaryLivePlace.rating) {
 			bits.push(
@@ -578,6 +580,7 @@
 		Boolean(
 			effectiveAiSv &&
 				(effectiveAiSv.provider === 'mapillary' ||
+					effectiveAiSv.provider === 'kartaview' ||
 					(effectiveAiSv.panoId && effectiveAiSv.panoId !== dossier.streetViewPanoId))
 		)
 	);
@@ -611,7 +614,7 @@
 
 	const svImageSrc = $derived.by(() => {
 		if (activeAlt) {
-			if (activeAlt.provider === 'mapillary' && activeAlt.imageUrl) {
+			if ((activeAlt.provider === 'mapillary' || activeAlt.provider === 'kartaview') && activeAlt.imageUrl) {
 				return activeAlt.imageUrl;
 			}
 			const params = new URLSearchParams();
@@ -627,7 +630,7 @@
 			return `/api/streetview?${params.toString()}`;
 		}
 		if (effectiveAiSv) {
-			if (effectiveAiSv.provider === 'mapillary' && effectiveAiSv.imageUrl) {
+			if ((effectiveAiSv.provider === 'mapillary' || effectiveAiSv.provider === 'kartaview') && effectiveAiSv.imageUrl) {
 				return effectiveAiSv.imageUrl;
 			}
 			const params = new URLSearchParams();
@@ -673,6 +676,9 @@
 			if (activeAlt.provider === 'mapillary') {
 				return dateTag ? `MAPILLARY · ${dateTag}` : 'MAPILLARY STREET PHOTO';
 			}
+			if (activeAlt.provider === 'kartaview') {
+				return dateTag ? `KARTAVIEW · ${dateTag}` : 'KARTAVIEW STREET PHOTO';
+			}
 			const totalViews = (primaryUsable ? 1 : 0) + usableAltViews.length;
 			const pos = (primaryUsable ? 2 : 1) + altIndex;
 			const parts = [
@@ -686,6 +692,9 @@
 			const dateTag = formatMonthTag(effectiveAiSv.date);
 			if (effectiveAiSv.provider === 'mapillary') {
 				return dateTag ? `MAPILLARY · ${dateTag}` : 'MAPILLARY STREET PHOTO';
+			}
+			if (effectiveAiSv.provider === 'kartaview') {
+				return dateTag ? `KARTAVIEW · ${dateTag}` : 'KARTAVIEW STREET PHOTO';
 			}
 			const parts = ['STREET VIEW'];
 			if (effectiveAiSv.label && effectiveAiSv.label !== 'Primary view') {
@@ -922,7 +931,9 @@
 							source:
 								(activeAlt?.provider ?? effectiveAiSv?.provider) === 'mapillary'
 									? 'mapillary'
-									: 'google_street_view',
+									: (activeAlt?.provider ?? effectiveAiSv?.provider) === 'kartaview'
+										? 'kartaview'
+										: 'google_street_view',
 							detail: shortCaptureDate ? `Captured ${shortCaptureDate}` : 'Parcel-targeted street facade view'
 						}}
 					>
@@ -1023,6 +1034,16 @@
 				>
 					Mapillary ↗
 				</a>
+			{:else if mode === 'street' && activeAlt?.provider === 'kartaview' && activeAlt.externalUrl}
+				<a
+					href={activeAlt.externalUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="hv-ext"
+					title="Open street photo on KartaView"
+				>
+					KartaView ↗
+				</a>
 			{:else if mode === 'street' && !activeAlt && effectiveAiSv?.provider === 'mapillary' && effectiveAiSv.externalUrl}
 				<a
 					href={effectiveAiSv.externalUrl}
@@ -1032,6 +1053,16 @@
 					title="Open street photo on Mapillary"
 				>
 					Mapillary ↗
+				</a>
+			{:else if mode === 'street' && !activeAlt && effectiveAiSv?.provider === 'kartaview' && effectiveAiSv.externalUrl}
+				<a
+					href={effectiveAiSv.externalUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="hv-ext"
+					title="Open street photo on KartaView"
+				>
+					KartaView ↗
 				</a>
 			{:else if dossier.lat !== null && dossier.lng !== null}
 				<a

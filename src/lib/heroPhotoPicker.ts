@@ -15,12 +15,16 @@ export interface RawPlacePhoto {
 
 export type HeroPhotoViewType =
 	| 'storefront_exterior'
+	| 'storefront_doorway'
 	| 'building_exterior'
-	| 'interior_or_food'
+	| 'dining_interior'
+	| 'food_or_unusable'
 	| 'blocked_or_unusable';
 
+export type BestPlacePhotoKind = 'exterior' | 'doorway' | 'interior' | 'other';
+
 export interface HeroStreetViewChoice {
-	provider: 'google' | 'mapillary';
+	provider: 'google' | 'mapillary' | 'kartaview';
 	panoId?: string | null;
 	heading?: number | null;
 	pitch?: number | null;
@@ -35,7 +39,13 @@ export interface HeroStreetViewChoice {
 
 export interface ScoredHeroCandidate {
 	id: string;
-	kind: 'streetview_primary' | 'streetview_doorway' | 'streetview_alt' | 'mapillary' | 'place_photo';
+	kind:
+		| 'streetview_primary'
+		| 'streetview_doorway'
+		| 'streetview_alt'
+		| 'mapillary'
+		| 'kartaview'
+		| 'place_photo';
 	viewType: HeroPhotoViewType;
 	viewTypeConfidence: number;
 	unobstructed: number; // 0..1 calibrated probability
@@ -56,6 +66,7 @@ export interface HeroPhotoSelectionResponse {
 	bestStreetViewScore: number | null;
 	bestPlacePhotoName: string | null;
 	bestPlacePhotoIsExterior: boolean;
+	bestPlacePhotoKind?: BestPlacePhotoKind;
 	bestPlacePhotoMatchesTarget: boolean;
 	primaryStreetViewBlocked: boolean;
 	evaluatedCount: number;
@@ -68,7 +79,11 @@ function normalizeOwnerTokens(raw: string): string[] {
 		.toLowerCase()
 		.replace(/[^a-z0-9\s]+/g, ' ')
 		.split(/\s+/)
-		.filter((t) => t.length >= 2 && !['the', 'nyc', 'new', 'york', 'restaurant', 'cafe', 'bar', 'llc', 'inc'].includes(t));
+		.filter(
+			(t) =>
+				t.length >= 2 &&
+				!['the', 'nyc', 'new', 'york', 'restaurant', 'cafe', 'bar', 'llc', 'inc'].includes(t)
+		);
 }
 
 export function isLikelyOwnerPhotoAuthor(
@@ -91,13 +106,14 @@ export function isLikelyOwnerPhotoAuthor(
 }
 
 /**
- * Pre-ranks up to 10 Google Places photo entries using $0 metadata (aspect ratio, owner upload,
- * and resolution) so the Vision AI selector inspects the likeliest storefront exteriors first.
+ * Pre-ranks all Google Places photo entries (up to 10) using $0 metadata (aspect ratio,
+ * owner upload, and resolution) so the likeliest exterior shots come first while keeping
+ * vertical iPhone storefront shots in the candidate pool for Vision AI inspection.
  */
 export function rankPlacePhotoCandidates(
 	rawPhotos: RawPlacePhoto[] | null | undefined,
 	placeName?: string | null,
-	maxCandidates = 6
+	maxCandidates = 10
 ): PlacePhotoCandidate[] {
 	if (!Array.isArray(rawPhotos) || rawPhotos.length === 0) return [];
 
@@ -124,22 +140,18 @@ export function rankPlacePhotoCandidates(
 
 		let score = 0;
 
-		// Landscape framing strongly correlates with exterior storefront shots; portrait shots are overwhelmingly food/drinks.
 		if (widthPx && heightPx) {
 			const ratio = widthPx / heightPx;
 			if (ratio >= 1.2 && ratio <= 2.15) score += 32;
 			else if (ratio > 2.15 && ratio <= 2.8) score += 16;
 			else if (ratio >= 1.02 && ratio < 1.2) score += 12;
 			else if (ratio >= 0.92 && ratio < 1.02) score += 2; // square
-			else score -= 14; // portrait
+			else score -= 10; // portrait
 			if (widthPx >= 900) score += 5;
 			else if (widthPx < 400) score -= 10;
 		}
 
-		// Business owners frequently upload clean exterior storefront photos as their top 1–2 assets.
 		if (isOwnerUpload) score += 26;
-
-		// Slight preference for Google's own top-ranked ordering as a tie-breaker.
 		score += Math.max(0, 10 - idx) * 1.1;
 
 		scored.push({
@@ -160,7 +172,7 @@ export function rankPlacePhotoCandidates(
 }
 
 /**
- * Converts calibrated Decision 2 multimodal answers into a comparable 0..100 storefront score.
+ * Converts calibrated Decision 2 multimodal answers into a comparable 0..115 storefront score.
  */
 export function computeHeroCandidateScore(opts: {
 	kind: ScoredHeroCandidate['kind'];
@@ -176,14 +188,25 @@ export function computeHeroCandidateScore(opts: {
 	const qualityNorm = Math.max(0, Math.min(1, (opts.qualityScore - 1) / 4));
 	const matchVal = opts.matchesTarget != null ? Math.max(0, Math.min(1, opts.matchesTarget)) : null;
 
-	// Interior/food/rooftop photos are never valid storefront hero candidates.
-	if (opts.viewType === 'interior_or_food') {
-		return Math.round((qualityNorm * 12 + (matchVal ?? 0) * 6) * 10) / 10;
+	// Food close-ups, menus, logos, and rooftop decks are never valid storefront hero candidates.
+	if (opts.viewType === 'food_or_unusable') {
+		return Math.round((qualityNorm * 10 + (matchVal ?? 0) * 4) * 10) / 10;
+	}
+
+	// Architectural dining/shop interiors are ranked below real exteriors, but cleanly above
+	// food close-ups and scaffolding/dumpster-blocked Street View when focused on a tenant.
+	if (opts.viewType === 'dining_interior') {
+		const baseInt = opts.hasFocusedTenant ? 26 : 10;
+		const intScore = baseInt + qualityNorm * 22 + (matchVal ?? 0.5) * (opts.hasFocusedTenant ? 10 : 0);
+		return Math.round(Math.max(0, Math.min(62, intScore)) * 10) / 10;
 	}
 
 	let base = 0;
 	if (opts.viewType === 'storefront_exterior') {
 		base = 44;
+	} else if (opts.viewType === 'storefront_doorway') {
+		// Real entrance / doorway shot (even tight or partially under a sidewalk shed)
+		base = 34;
 	} else if (opts.viewType === 'building_exterior') {
 		base = 30;
 	} else {
@@ -193,7 +216,6 @@ export function computeHeroCandidateScore(opts: {
 
 	let score = base + unobstructed * 28 + qualityNorm * 18;
 
-	// Reward matching the focused tenant / doorway signage strongly when user is inspecting a specific tenant
 	if (matchVal !== null) {
 		if (opts.hasFocusedTenant) {
 			score += matchVal * 22;
@@ -205,17 +227,18 @@ export function computeHeroCandidateScore(opts: {
 		}
 	}
 
-	// Doorway-targeted street view (e.g. 66 W 39th St around the corner from PLUTO's 1026 6th Ave)
 	if (opts.kind === 'streetview_doorway') {
 		score += opts.hasFocusedTenant ? 10 : 6;
 	}
 
-	// Owner-uploaded verified exterior Place photos tend to have crisp lighting & zero parked cars
-	if (opts.kind === 'place_photo' && opts.viewType === 'storefront_exterior' && opts.isOwnerUpload) {
+	if (
+		opts.kind === 'place_photo' &&
+		(opts.viewType === 'storefront_exterior' || opts.viewType === 'storefront_doorway') &&
+		opts.isOwnerUpload
+	) {
 		score += 4;
 	}
 
-	// Slight stability bonus for primary Street View on generic whole-building pages when it's already clean
 	if (
 		opts.kind === 'streetview_primary' &&
 		!opts.hasFocusedTenant &&
@@ -225,8 +248,7 @@ export function computeHeroCandidateScore(opts: {
 		score += 5;
 	}
 
-	// Mapillary photos can vary in framing; prefer clean Google Street View on ties
-	if (opts.kind === 'mapillary') {
+	if (opts.kind === 'mapillary' || opts.kind === 'kartaview') {
 		score -= 4;
 	}
 
@@ -235,8 +257,8 @@ export function computeHeroCandidateScore(opts: {
 
 /**
  * Selects:
- *  1. The best Street View angle (primary, doorway-targeted, ±14m unobstructed alternate, or Mapillary)
- *  2. The best Google Places photo (strongly preferring verified exterior storefront shots over food/interiors)
+ *  1. The best Street View angle (primary, doorway-targeted, unobstructed alternate, Mapillary, or KartaView)
+ *  2. The best Google Places photo (strictly prioritizing storefront exterior → doorway → architectural interior → fallback)
  *  3. Whether the default hero should open on `'street'` or `'live'`
  */
 export function selectBestHeroCandidate(opts: {
@@ -257,32 +279,73 @@ export function selectBestHeroCandidate(opts: {
 	const primaryStreetViewBlocked = Boolean(
 		primarySv &&
 			(primarySv.viewType === 'blocked_or_unusable' ||
-				primarySv.viewType === 'interior_or_food' ||
+				primarySv.viewType === 'food_or_unusable' ||
+				primarySv.viewType === 'dining_interior' ||
 				primarySv.unobstructed < 0.45)
 	);
 
-	const bestSvCand = svCands[0] ?? null;
+	// Guard against drifting onto an adjacent building when the whole target building has scaffolding:
+	// only allow a non-doorway street alternate (streetview_alt / mapillary / kartaview) to replace
+	// the building's own primary Street View when it is genuinely clear and high-scoring.
+	const bestSvCand =
+		svCands.find((c) => {
+			if (c.kind === 'streetview_primary' || c.kind === 'streetview_doorway') return true;
+			if (!primarySv) return true;
+			if (primaryStreetViewBlocked) {
+				return (
+					c.viewType !== 'blocked_or_unusable' &&
+					c.viewType !== 'food_or_unusable' &&
+					c.unobstructed >= 0.65 &&
+					c.compositeScore >= 55
+				);
+			}
+			return c.compositeScore >= primarySv.compositeScore + 8 && c.unobstructed >= 0.65;
+		}) ?? primarySv ?? svCands[0] ?? null;
 
-	// Best Place photo: prefer verified exterior storefront photos first; if none are exteriors,
-	// still pick the highest-quality Place photo for the Live Photo tab (just marked non-exterior so
-	// we never auto-promote a dish of food as the default storefront hero).
-	const exteriorPlaceCands = placeCands.filter(
+	// Tiered Places selection:
+	//   Tier 1: Clean exterior storefront / building facade
+	//   Tier 2: Real storefront doorway / entrance (e.g. tight or partially under sidewalk shed)
+	//   Tier 3: Clean architectural dining/shop interior (never a plate of food!)
+	const tier1Exterior = placeCands.filter(
 		(c) =>
 			(c.viewType === 'storefront_exterior' || c.viewType === 'building_exterior') &&
-			c.unobstructed >= 0.55
+			c.unobstructed >= 0.58
 	);
-	const bestPlaceCand = exteriorPlaceCands[0] ?? placeCands[0] ?? null;
-	const bestPlaceIsExterior = Boolean(
-		bestPlaceCand &&
+	const tier2Doorway = placeCands.filter(
+		(c) =>
+			c.viewType === 'storefront_doorway' ||
+			(c.viewType === 'storefront_exterior' && c.unobstructed >= 0.25)
+	);
+	const tier3Interior = placeCands.filter(
+		(c) => c.viewType === 'dining_interior' && c.qualityScore >= 3.2
+	);
+
+	const bestPlaceCand =
+		tier1Exterior[0] ?? tier2Doorway[0] ?? tier3Interior[0] ?? placeCands[0] ?? null;
+
+	let bestPlacePhotoKind: BestPlacePhotoKind = 'other';
+	if (bestPlaceCand) {
+		if (
 			(bestPlaceCand.viewType === 'storefront_exterior' ||
 				bestPlaceCand.viewType === 'building_exterior') &&
 			bestPlaceCand.unobstructed >= 0.58
-	);
+		) {
+			bestPlacePhotoKind = 'exterior';
+		} else if (
+			bestPlaceCand.viewType === 'storefront_doorway' ||
+			(bestPlaceCand.viewType === 'storefront_exterior' && bestPlaceCand.unobstructed >= 0.25)
+		) {
+			bestPlacePhotoKind = 'doorway';
+		} else if (bestPlaceCand.viewType === 'dining_interior' && bestPlaceCand.qualityScore >= 3.2) {
+			bestPlacePhotoKind = 'interior';
+		}
+	}
+
+	const bestPlaceIsExterior = bestPlacePhotoKind === 'exterior' || bestPlacePhotoKind === 'doorway';
 	const bestPlaceMatchesTarget = Boolean(
-		bestPlaceCand && (bestPlaceCand.matchesTarget === null || bestPlaceCand.matchesTarget >= 0.58)
+		bestPlaceCand && (bestPlaceCand.matchesTarget === null || bestPlaceCand.matchesTarget >= 0.55)
 	);
 
-	// Decide default hero mode ('live' vs 'street')
 	let recommendedMode: 'street' | 'live' = 'street';
 	let reason = 'Primary Street View is clear';
 
@@ -290,31 +353,43 @@ export function selectBestHeroCandidate(opts: {
 	const svUnusable =
 		!bestSvCand ||
 		bestSvCand.viewType === 'blocked_or_unusable' ||
-		bestSvCand.viewType === 'interior_or_food' ||
+		bestSvCand.viewType === 'food_or_unusable' ||
+		bestSvCand.viewType === 'dining_interior' ||
 		bestSvCand.unobstructed < 0.48;
 
-	// Promote verified exterior Google Places storefront photo as default when:
-	// (a) No usable/unobstructed Street View angle exists, OR
-	// (b) Focused tenant/restaurant view has a crisp, unobstructed, matching storefront photo that beats
-	//     or matches Street View (e.g. Peppercorn Station's direct storefront photo vs parked-SUV Street View), OR
-	// (c) Even on a building view, the verified storefront Place photo dramatically outscores Street View
-	//     (e.g. primary/alt Street View is partially blocked or shadowed while Place photo is a crisp 5/5 facade).
-	const canPromotePlacePhoto =
-		bestPlaceIsExterior &&
+	// Tier 1 promotion: crisp, unobstructed exterior storefront photo
+	const canPromoteCleanExterior =
+		bestPlacePhotoKind === 'exterior' &&
 		Boolean(bestPlaceCand?.placePhotoName) &&
 		bestPlaceCand!.viewType === 'storefront_exterior' &&
 		bestPlaceCand!.unobstructed >= 0.72 &&
 		bestPlaceCand!.qualityScore >= 3.5 &&
 		bestPlaceMatchesTarget;
 
-	if (canPromotePlacePhoto) {
+	// Tier 2 promotion (?tenant= only, when Street View is blocked by shed/dumpster/bus):
+	// real doorway/entrance shot (e.g., Somssi's actual olive-green entrance under scaffolding)
+	const canPromoteDoorwayFallback =
+		opts.hasFocusedTenant &&
+		svUnusable &&
+		bestPlacePhotoKind === 'doorway' &&
+		Boolean(bestPlaceCand?.placePhotoName) &&
+		bestPlaceCand!.qualityScore >= 2.2 &&
+		bestPlaceMatchesTarget;
+
+	// Tier 3 promotion (?tenant= only, when Street View is blocked AND no exterior/doorway exists):
+	// clean architectural dining-room interior (never food close-ups!)
+	const canPromoteInteriorFallback =
+		opts.hasFocusedTenant &&
+		svUnusable &&
+		bestPlacePhotoKind === 'interior' &&
+		Boolean(bestPlaceCand?.placePhotoName) &&
+		bestPlaceCand!.qualityScore >= 3.5;
+
+	if (canPromoteCleanExterior) {
 		if (svUnusable) {
 			recommendedMode = 'live';
 			reason = 'Street View obstructed; promoted verified exterior storefront photo';
-		} else if (
-			opts.hasFocusedTenant &&
-			bestPlaceCand!.compositeScore >= svScore - 4
-		) {
+		} else if (opts.hasFocusedTenant && bestPlaceCand!.compositeScore >= svScore - 4) {
 			recommendedMode = 'live';
 			reason = 'Verified unobstructed exterior photo of focused storefront';
 		} else if (
@@ -325,6 +400,12 @@ export function selectBestHeroCandidate(opts: {
 			recommendedMode = 'live';
 			reason = 'Verified exterior storefront photo clearer than Street View';
 		}
+	} else if (canPromoteDoorwayFallback) {
+		recommendedMode = 'live';
+		reason = 'Street View obstructed; promoted verified storefront entrance photo';
+	} else if (canPromoteInteriorFallback) {
+		recommendedMode = 'live';
+		reason = 'Street View obstructed; promoted verified restaurant interior photo';
 	}
 
 	if (recommendedMode === 'street' && bestSvCand) {
@@ -332,7 +413,11 @@ export function selectBestHeroCandidate(opts: {
 			reason = opts.hasDifferentDoorwayAddress
 				? 'Targeted doorway Street View angle'
 				: 'Doorway-matched Street View angle';
-		} else if (bestSvCand.kind === 'streetview_alt' || bestSvCand.kind === 'mapillary') {
+		} else if (
+			bestSvCand.kind === 'streetview_alt' ||
+			bestSvCand.kind === 'mapillary' ||
+			bestSvCand.kind === 'kartaview'
+		) {
 			reason = primaryStreetViewBlocked
 				? 'Auto-swapped to unobstructed alternate street angle'
 				: 'Selected clearer alternate street angle';
@@ -341,7 +426,6 @@ export function selectBestHeroCandidate(opts: {
 		}
 	}
 
-	// Only override Street View when a non-primary angle is meaningfully better (avoid churn on ties)
 	let chosenSv: HeroStreetViewChoice | null = bestSvCand?.streetView ?? null;
 	if (
 		bestSvCand &&
@@ -366,6 +450,7 @@ export function selectBestHeroCandidate(opts: {
 		bestStreetViewScore: bestSvCand ? bestSvCand.compositeScore : null,
 		bestPlacePhotoName: bestPlaceCand?.placePhotoName ?? opts.fallbackPlacePhotoName ?? null,
 		bestPlacePhotoIsExterior: bestPlaceIsExterior,
+		bestPlacePhotoKind,
 		bestPlacePhotoMatchesTarget: bestPlaceMatchesTarget,
 		primaryStreetViewBlocked,
 		evaluatedCount: opts.candidates.length

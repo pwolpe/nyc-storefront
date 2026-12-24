@@ -10,6 +10,7 @@ import {
 	formatStreetViewAddress,
 	isGoogleCapturedPano,
 	selectAlternateStreetViewCandidates,
+	selectBestKartaViewImage,
 	selectBestMapillaryImage,
 	selectBestStreetViewCandidate,
 	shouldSkipAddressGeocode,
@@ -552,4 +553,128 @@ test('1008400004 (1026 6th Ave / 66 W 39th St) rejects interior 2011 Google pano
 	assert.equal(resolved.available, true);
 	assert.equal(resolved.panoId, 'bTwv9T5rNyY4cNI1xYlS6g');
 	assert.equal(resolved.date, '2026-04');
+});
+
+test('selectAlternateStreetViewCandidates rejects oblique neighbor-building panos (77 MacDougal when targeting 79 MacDougal)', () => {
+	// Rectangular lot on west side of MacDougal St (frontage ~15m along East edge, x=0, y in [-7.5, +7.5])
+	const baseLat = 40.72885;
+	const baseLng = -74.00179;
+	const kx = 111320 * Math.cos((baseLat * Math.PI) / 180);
+	const ky = 111320;
+	const pt = (xM, yM) => [baseLng + xM / kx, baseLat + yM / ky];
+	const lot79 = {
+		type: 'Polygon',
+		coordinates: [[pt(-20, -7.5), pt(0, -7.5), pt(0, 7.5), pt(-20, 7.5), pt(-20, -7.5)]]
+	};
+
+	const res = selectAlternateStreetViewCandidates({
+		primaryPanoId: 'PRIMARY_79_MACDOUGAL',
+		primaryCameraLat: baseLat,
+		primaryCameraLng: baseLng + 10 / kx,
+		primaryHeading: 270,
+		parcelGeometry: lot79,
+		lat: baseLat,
+		lng: baseLng - 10 / kx,
+		pitch: 3,
+		candidates: [
+			// Oblique neighbor camera 24m south down the street (77 MacDougal St) -> grazing angle, must drop!
+			{
+				kind: 'offset',
+				meta: {
+					status: 'OK',
+					pano_id: 'NEIGHBOR_77_MACDOUGAL',
+					date: '2024-09',
+					copyright: '© 2026 Google',
+					location: { lat: baseLat - 24 / ky, lng: baseLng + 10 / kx }
+				}
+			},
+			// Close flanking camera 7m north squarely facing 79 MacDougal -> must keep!
+			{
+				kind: 'offset',
+				meta: {
+					status: 'OK',
+					pano_id: 'FLANK_79_MACDOUGAL',
+					date: '2024-09',
+					copyright: '© 2026 Google',
+					location: { lat: baseLat + 7 / ky, lng: baseLng + 10 / kx }
+				}
+			}
+		]
+	});
+
+	assert.equal(res.length, 1);
+	assert.equal(res[0].panoId, 'FLANK_79_MACDOUGAL');
+});
+
+test('selectBestKartaViewImage rejects 360 spheres, stale pre-2020 shots, and misaligned dashcams', () => {
+	const lot = {
+		type: 'Polygon',
+		coordinates: [
+			[
+				[-73.99, 40.74],
+				[-73.9897, 40.74],
+				[-73.9897, 40.7401],
+				[-73.99, 40.7401],
+				[-73.99, 40.74]
+			]
+		]
+	};
+
+	const best = selectBestKartaViewImage({
+		parcelGeometry: lot,
+		lat: 40.74005,
+		lng: -73.98985,
+		images: [
+			// 360 sphere -> must skip
+			{
+				id: 'kv-sphere',
+				projection: 'SPHERE',
+				fieldOfView: '360',
+				lat: '40.74005',
+				lng: '-73.99015',
+				heading: '90',
+				shotDate: '2025-05-01 12:00:00',
+				imageLthUrl: 'https://cdn.kartaview.org/sphere.jpg'
+			},
+			// Pre-2020 -> must skip
+			{
+				id: 'kv-old',
+				projection: 'PLANE',
+				lat: '40.74005',
+				lng: '-73.99015',
+				heading: '90',
+				shotDate: '2018-08-01 12:00:00',
+				imageLthUrl: 'https://cdn.kartaview.org/old.jpg'
+			},
+			// Dashcam looking north (90° off east-facing facade) -> must skip
+			{
+				id: 'kv-north',
+				projection: 'PLANE',
+				lat: '40.74005',
+				lng: '-73.99015',
+				heading: '5',
+				shotDate: '2025-06-01 12:00:00',
+				imageLthUrl: 'https://cdn.kartaview.org/north.jpg'
+			},
+			// Recent aligned flat photo aimed east (~88°) -> winner!
+			{
+				id: 'kv-good',
+				sequenceId: '999',
+				sequenceIndex: '42',
+				projection: 'PLANE',
+				lat: '40.74005',
+				lng: '-73.99015',
+				heading: '88',
+				shotDate: '2025-09-14 14:22:00',
+				imageLthUrl: 'https://cdn.kartaview.org/good.jpg'
+			}
+		]
+	});
+
+	assert.ok(best);
+	assert.equal(best.provider, 'kartaview');
+	assert.equal(best.id, 'kv:kv-good');
+	assert.equal(best.date, '2025-09');
+	assert.equal(best.imageUrl, 'https://cdn.kartaview.org/good.jpg');
+	assert.ok(best.externalUrl?.includes('/details/999/42/'));
 });
