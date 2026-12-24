@@ -19,6 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { loadCondoUnitMap } from './lib/condo-map.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DATA_DIR = path.join(ROOT, 'static', 'data');
@@ -92,9 +93,27 @@ function normAddr(raw) {
 		.replace(/\bNORTH\b/g, 'N')
 		.replace(/\bSOUTH\b/g, 'S')
 		.replace(/(\d+)(ST|ND|RD|TH)\b/g, '$1')
-		.replace(/[^A-Z0-9 ]/g, ' ')
+		.replace(/[^A-Z0-9 -]/g, ' ')
 		.replace(/\s+/g, ' ')
 		.trim();
+}
+
+function expandHouseNumbersForIndex(addrNorm) {
+	const rangeM = addrNorm.match(/^(\d+)-(\d+)\s+(.+)$/);
+	if (rangeM) {
+		const a = parseInt(rangeM[1], 10);
+		const b = parseInt(rangeM[2], 10);
+		if (Number.isFinite(a) && Number.isFinite(b) && b > a && b - a <= 20) {
+			const step = (b - a) % 2 === 0 ? 2 : 1;
+			const nums = [];
+			for (let n = a; n <= b; n += step) nums.push(String(n));
+			return { nums, street: rangeM[3] };
+		}
+		return { nums: [`${rangeM[1]}-${rangeM[2]}`], street: rangeM[3] };
+	}
+	const singleM = addrNorm.match(/^(\d+)\s+(.+)$/);
+	if (!singleM) return null;
+	return { nums: [singleM[1]], street: singleM[2] };
 }
 
 function cleanName(raw) {
@@ -446,6 +465,7 @@ async function main() {
 	}
 
 	// 1. Collect all DOF-vacant BBLs across all clusters
+	const condoMap = loadCondoUnitMap(DATA_DIR);
 	const vacantByBbl = new Map();
 	const vacantByAddr = new Map(); // `${boroCode}|${houseNum}|${street}` -> array of vacant entries
 	const blocksByBoro = { '1': new Set(), '2': new Set(), '3': new Set(), '4': new Set(), '5': new Set() };
@@ -475,12 +495,14 @@ async function main() {
 					});
 				}
 				const n = normAddr(sf.address);
-				const m = n.match(/^(\d+)\s+(.+)$/);
-				if (m) {
-					const k = `${boroCode}|${m[1]}|${m[2]}`;
-					if (!vacantByAddr.has(k)) vacantByAddr.set(k, []);
-					const arr = vacantByAddr.get(k);
-					if (!arr.some((x) => x.bbl === bbl)) arr.push(vacantByBbl.get(bbl));
+				const expanded = expandHouseNumbersForIndex(n);
+				if (expanded) {
+					for (const hNum of expanded.nums) {
+						const k = `${boroCode}|${hNum}|${expanded.street}`;
+						if (!vacantByAddr.has(k)) vacantByAddr.set(k, []);
+						const arr = vacantByAddr.get(k);
+						if (!arr.some((x) => x.bbl === bbl)) arr.push(vacantByBbl.get(bbl));
+					}
 				}
 			}
 		}
@@ -492,14 +514,17 @@ async function main() {
 
 	// Candidate raw filings accumulator: bbl -> OpeningRawFiling[]
 	const rawByBbl = new Map();
-	const addRaw = (bbl, src, date, text) => {
+	const addRaw = (rawBbl, src, date, text) => {
 		const cleanText = String(text || '').replace(/\s+/g, ' ').trim();
-		if (!cleanText || !vacantByBbl.has(bbl)) return;
-		if (!rawByBbl.has(bbl)) rawByBbl.set(bbl, []);
-		const list = rawByBbl.get(bbl);
-		const dedupeKey = `${src}|${cleanText.toLowerCase().slice(0, 70)}`;
-		if (list.some((x) => `${x.src}|${x.text.toLowerCase().slice(0, 70)}` === dedupeKey)) return;
-		list.push({ src, date: String(date || '').slice(0, 10), text: cleanText.slice(0, 220) });
+		if (!cleanText) return;
+		const matchedBbls = condoMap.resolveTargetBbls(rawBbl, (b) => vacantByBbl.has(b));
+		for (const bbl of matchedBbls) {
+			if (!rawByBbl.has(bbl)) rawByBbl.set(bbl, []);
+			const list = rawByBbl.get(bbl);
+			const dedupeKey = `${src}|${cleanText.toLowerCase().slice(0, 70)}`;
+			if (list.some((x) => `${x.src}|${x.text.toLowerCase().slice(0, 70)}` === dedupeKey)) continue;
+			list.push({ src, date: String(date || '').slice(0, 10), text: cleanText.slice(0, 220) });
+		}
 	};
 
 	// 2A. NY SLA Pending Liquor Licenses (all 5 NYC counties, single query!)
@@ -511,18 +536,24 @@ async function main() {
 		}).toString();
 
 	// 2B. DOHMH newly inspected restaurants (first inspection >= sinceDate) in BBL chunks
-	const allVacantBbls = [...vacantByBbl.keys()];
+	// Include condo billing BBLs (7501+) for vacant condo unit lots so DOHMH/DCWP filings on billing lots are captured.
+	const queryBblSet = new Set(vacantByBbl.keys());
+	for (const unitBbl of vacantByBbl.keys()) {
+		const billing = condoMap.unitToBilling.get(unitBbl);
+		if (billing) queryBblSet.add(billing);
+	}
+	const allVacantBbls = [...queryBblSet];
 	const bblChunks = [];
 	for (let i = 0; i < allVacantBbls.length; i += 250) {
 		bblChunks.push(allVacantBbls.slice(i, i + 250));
 	}
 
-	// 2C. DOB NOW Jobs & Permits in (borough, block) chunks
+	// 2C. DOB NOW Jobs & Permits in smaller 30-block chunks to avoid 5,000-row truncation on busy Manhattan blocks
 	const dobChunks = [];
 	for (const [boroCode, blkSet] of Object.entries(blocksByBoro)) {
 		const blks = [...blkSet];
-		for (let i = 0; i < blks.length; i += 90) {
-			dobChunks.push({ boroCode, boroUpper: BORO_UPPER[boroCode], blocks: blks.slice(i, i + 90) });
+		for (let i = 0; i < blks.length; i += 30) {
+			dobChunks.push({ boroCode, boroUpper: BORO_UPPER[boroCode], blocks: blks.slice(i, i + 30) });
 		}
 	}
 
@@ -913,18 +944,31 @@ async function main() {
 					if (!res.ok) return;
 					const data = await res.json();
 					const targetNum = extractNum(meta.address);
-					const targetSt = streetTok(meta.address);
+					const targetSt = normAddr(meta.address)
+						.replace(/^\d+(?:-\d+)?\s+/, '')
+						.replace(/\b(ST|AVE|BLVD|RD|PL|DR|PKWY|W|E|N|S)\b/g, '')
+						.trim()
+						.split(/\s+/)[0] || '';
+					const UPPER_FLOOR_RE =
+						/(?:\b(?:suite|ste|floor|fl|room|rm|apt)\s*\.?\s*(?:[2-9]\d*|1\d+)[a-z]?\b|\bunit\s*\.?\s*(?:[2-9]\d*|1\d{2,})[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*(?:[2-9]\d{1,3}|1\d{2,3})[a-z]?\b)/i;
+					const NON_RETAIL_RE =
+						/\b(bus\s+stop|subway\s+station|transit\s+station|corporate|office|coworking|law\s+firm|lawyer|attorney|consultant|accounting|financial|investment|venture|real\s+estate\s+agency|insurance\s+agency|wholesaler|manufacturer|lodging|apartment|condominium|dentist|doctor|clinic|medical|hospital|hotel|school|park|landmark|monument|plaza)\b/i;
 					const matches = (data.places || []).filter((p) => {
 						if (p.businessStatus !== 'OPERATIONAL') return false;
 						if ((p.userRatingCount ?? 0) < 2) return false;
 						const name = p.displayName?.text?.trim();
 						const fmtAddr = p.formattedAddress?.trim() || '';
+						const pType = p.primaryTypeDisplayName?.text || '';
 						if (!name) return false;
-						if (/^(?:bus\s+stop|subway\s+station|transit\s+station)$/i.test(p.primaryTypeDisplayName?.text || '')) {
-							return false;
-						}
+						if (UPPER_FLOOR_RE.test(fmtAddr)) return false;
+						if (NON_RETAIL_RE.test(pType)) return false;
 						const pNum = extractNum(fmtAddr);
-						return Boolean(targetNum && pNum === targetNum && (!targetSt || fmtAddr.toLowerCase().includes(targetSt)));
+						const pStreetNorm = normAddr(fmtAddr.split(',')[0] || '');
+						return Boolean(
+							targetNum &&
+								pNum === targetNum &&
+								(!targetSt || pStreetNorm.includes(targetSt))
+						);
 					});
 					matches.sort((a, b) => (b.userRatingCount ?? 0) - (a.userRatingCount ?? 0));
 					const top = matches[0];

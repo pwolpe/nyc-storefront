@@ -22,6 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { foldTenantName, tenantNamesMatch } from '../src/lib/tenantStatus.js';
+import { loadCondoUnitMap } from './lib/condo-map.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DATA_DIR = path.join(ROOT, 'static', 'data');
@@ -125,7 +126,7 @@ function parseAddrKeys(raw) {
 		/\s+(?:GROUND|1ST|2ND|3RD|STORE|UNIT|STE|SUITE|APT|FL|FLOOR|NORTH|SOUTH|EAST|WEST\s+SIDE|AKA|DBA|SPACE|FRONT|REAR|CELLAR|BASEMENT|BSMT|PART|PORTION|LOBBY|ROOF|MEZZANINE).*$/,
 		''
 	);
-	const m = stripped.match(/^(\d+(?:-\d+)?)(?:\s*(?:[-&/]|TO)\s*(\d+(?:-\d+)?))?\s+(.+)$/);
+	const m = stripped.match(/^(\d+)(?:\s*(?:[-&/]|TO)\s*(\d+))?\s+(.+)$/);
 	if (!m) return [];
 	const num1 = m[1];
 	const num2 = m[2];
@@ -134,9 +135,19 @@ function parseAddrKeys(raw) {
 		.replace(/\s+/g, ' ')
 		.trim();
 	if (!street) return [];
-	const keys = [`${num1}|${street}`];
-	if (num2 && num2 !== num1) keys.push(`${num2}|${street}`);
-	return keys;
+	if (num2 && num2 !== num1) {
+		const a = parseInt(num1, 10);
+		const b = parseInt(num2, 10);
+		// Expand Manhattan/Brooklyn street ranges (e.g. 52-58 -> 52, 54, 56, 58); keep Queens hyphenated (e.g. 82-15) intact
+		if (Number.isFinite(a) && Number.isFinite(b) && b > a && b - a <= 20) {
+			const step = (b - a) % 2 === 0 ? 2 : 1;
+			const keys = [];
+			for (let x = a; x <= b; x += step) keys.push(`${x}|${street}`);
+			return keys;
+		}
+		return [`${num1}-${num2}|${street}`];
+	}
+	return [`${num1}|${street}`];
 }
 
 function cleanName(raw) {
@@ -237,6 +248,15 @@ function loadClusterIndex() {
 					if (!arr.some((x) => x.bbl === bbl)) arr.push(rec);
 				}
 			}
+		}
+	}
+
+	// Alias condo billing BBLs (7501+) so DOHMH permits filed on billing lots match condo storefronts
+	const condoMap = loadCondoUnitMap(DATA_DIR);
+	for (const [unitBbl, rec] of [...byBbl.entries()]) {
+		const billing = condoMap.unitToBilling.get(unitBbl);
+		if (billing && !byBbl.has(billing)) {
+			byBbl.set(billing, rec);
 		}
 	}
 
@@ -411,7 +431,7 @@ async function main() {
 		// 3. Verified post-DOF closing on this BBL
 		const closing = closingsByBbl[bbl];
 		if (closing?.label) {
-			const lbl = closing.label.replace(/\s*·\s*closed$/i, '').trim();
+			const lbl = closing.label.replace(/\s*·\s*(?:closed|license inactive)$/i, '').trim();
 			if (!/^commercial eviction|closed storefront/i.test(lbl)) {
 				pushPrior(lbl, closing.date ? closing.date.slice(0, 4) : null);
 			}
@@ -638,7 +658,7 @@ async function main() {
 		if (!name || name.length < 2 || NON_PUBLIC_FOOD_RE.test(name)) continue;
 
 		const stage =
-			sig.placesStatus === 'OPERATIONAL' || sig.kind === 'opening'
+			sig.placesStatus === 'OPERATIONAL' || sig.kind === 'opening' || sig.kind === 'reopened'
 				? 'just_opened'
 				: sig.kind === 'license'
 					? 'liquor_pending'

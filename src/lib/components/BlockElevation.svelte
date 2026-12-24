@@ -1051,7 +1051,7 @@
 								class="tenant-chip"
 								class:is-honor={Boolean(t.honor)}
 								class:former={t.status === 'former' || activeLot.kind === 'vacant'}
-								title="{t.name} ({t.category} · {t.source === 'HONOR' ? 'Michelin / James Beard' : t.source === 'PLACES' ? 'Google Places' : `NYC ${t.source}`}{t.lastDate ? ` · ${t.lastDate}` : ''})"
+								title="{t.name} ({t.category} · {t.source === 'HONOR' ? 'Michelin / James Beard' : t.source === 'PLACES' ? 'Google Places' : t.source === 'SLA_PENDING' ? 'NYS SLA Pending' : `NYC ${t.source}`}{t.lastDate ? ` · ${t.lastDate}` : ''})"
 							>
 								{#if t.honor}★ {/if}{tenantChipLabel(t, activeLot)}
 							</span>

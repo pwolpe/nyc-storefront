@@ -25,8 +25,11 @@ const HARD_INFRA_OR_LODGING_NAME_RE =
 const OBVIOUS_NON_STOREFRONT_TYPE_RE =
 	/\b(lodging|vacation\s+rental|apartment\s+building|condominium|housing|transit\s+station|subway\s+station|bus\s+stop|parking\s+lot|parking\s+garage|public\s+bathroom|restroom|atm|park|playground|dog\s+park|historical\s+landmark|monument|plaza)\b/i;
 
+const HARD_NON_RETAIL_WHEN_REJECTED_RE =
+	/\b(corporate|office|coworking|law\s+firm|lawyer|attorney|legal|real\s+estate\s+agency|showroom|wholesaler|wholesale|manufacturer|accounting|accountant|insurance\s+agency|dance\s+school|martial\s+arts|music\s+school|language\s+school|software|marketing|advertising|public\s+relations|employment|recruiting|staffing)\b/i;
+
 const UPPER_FLOOR_ADDR_RE =
-	/(?:\b(?:suite|ste|floor|fl|room|rm|apt|unit)\s*\.?\s*[2-9]\d*[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*[2-9]\d{1,3}[a-z]?\b)/i;
+	/(?:\b(?:suite|ste|floor|fl|room|rm|apt)\s*\.?\s*(?:[2-9]\d*|1\d+)[a-z]?\b|\bunit\s*\.?\s*(?:[2-9]\d*|1\d{2,})[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*(?:[2-9]\d{1,3}|1\d{2,3})[a-z]?\b)/i;
 
 const HISTORICAL_ARCHIVE_SOURCES = new Set([
 	'SLA_ARCHIVE',
@@ -91,6 +94,7 @@ function isHardNonStorefrontPlace(p: BuildingLivePlace): boolean {
 	if (!name) return true;
 	if (HARD_INFRA_OR_LODGING_NAME_RE.test(name)) return true;
 	if (OBVIOUS_NON_STOREFRONT_TYPE_RE.test(primary)) return true;
+	if (!p.isGroundFloorRetail && HARD_NON_RETAIL_WHEN_REJECTED_RE.test(primary)) return true;
 	if (UPPER_FLOOR_ADDR_RE.test(addr)) return true;
 	return false;
 }
@@ -130,9 +134,9 @@ export function buildTenantResolutionPlan(opts: {
 	const relocMeta: Record<string, string> = {};
 	const seenPairKeys = new Set<string>();
 
-	const addSamePair = (nameA: string, descA: string, nameB: string, descB: string) => {
+	const addSamePair = (nameA: string, descA: string, nameB: string, descB: string, maxPairs = 16) => {
 		const idx = Object.keys(samePairMeta).length;
-		if (idx >= 10) return;
+		if (idx >= maxPairs) return;
 		if (!nameA || !nameB || isTrivialNameMatch(nameA, nameB)) return;
 		const k1 = foldTenantName(nameA);
 		const k2 = foldTenantName(nameB);
@@ -162,12 +166,13 @@ export function buildTenantResolutionPlan(opts: {
 	};
 
 	// 1a. Active/recent city tenants vs. operational Google Places at a compatible doorway
+	//     Cap 1a at 8 pairs so dense multi-tenant buildings never starve 1b/1c/1d pairs.
 	for (const t of [...activeTenants, ...recentTenants]) {
 		const tAddr = t.address || t.addresses?.[0] || null;
 		for (const p of opPlaces) {
 			const pAddr = p.formattedAddress ? p.formattedAddress.split(',')[0].trim() : null;
 			if (!doorwaysCompatible(tAddr, pAddr)) continue;
-			addSamePair(t.name, fmtTenant(t), p.name, fmtPlace(p));
+			addSamePair(t.name, fmtTenant(t), p.name, fmtPlace(p), 8);
 		}
 	}
 

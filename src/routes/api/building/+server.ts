@@ -24,7 +24,11 @@ import {
 	type StreetViewMetadataRaw
 } from '$lib/streetView';
 import { PersistentCache } from '$lib/server/cache';
-import { lookupCondoBillingBbl } from '$lib/server/condoUnitsIndex';
+import {
+	lookupCondoBillingBbl,
+	lookupCondoUnitsForBillingBbl,
+	resolveCondoBillingBblLive
+} from '$lib/server/condoUnitsIndex';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import { findActiveRelocationForTenant, lookupPrebakedTenants } from '$lib/server/tenantsIndex';
@@ -205,7 +209,7 @@ async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | nu
 }
 
 const dossierCache = new PersistentCache<BuildingDossier>(
-	'building-dossier-v16',
+	'building-dossier-v17',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
@@ -295,16 +299,21 @@ async function fetchFreshDossier(
 	const lotPad5 = String(lotNum).padStart(5, '0');
 	const boroUpper = BORO_NAMES[boroCode] || 'MANHATTAN';
 	const boroDisplay = BORO_DISPLAY[boroCode] || 'New York';
-	const isCondoBilling = lotNum >= 7500;
 	// Commercial/residential condo unit BBLs (lots 1001–7499, e.g. 1008351001 at 46 W 34th St)
-	// are NOT indexed in MapPLUTO — MapPLUTO only stores the parent condo billing lot (7501+).
+	// are NOT indexed in MapPLUTO — resolve parent condo billing lot (7501+) statically or live via Digital Tax Map.
 	const condoParentBbl =
-		!isCondoBilling && lotNum >= 1001 && lotNum < 7500 ? lookupCondoBillingBbl(rawBbl) : null;
+		lotNum >= 1001 && lotNum < 7500
+			? lookupCondoBillingBbl(rawBbl) || (await resolveCondoBillingBblLive(rawBbl))
+			: null;
 	const plutoBbl = condoParentBbl || rawBbl;
 	const plutoLotNum = parseInt(plutoBbl.slice(6, 10), 10);
 	const plutoLotPad4 = String(plutoLotNum).padStart(4, '0');
 	const plutoLotPad5 = String(plutoLotNum).padStart(5, '0');
-	const explicitBbls = [...new Set([rawBbl, ...(condoParentBbl ? [condoParentBbl] : []), ...aliasBbls])];
+	const isCondoBilling = plutoLotNum >= 7500;
+	const knownCondoUnits = isCondoBilling ? lookupCondoUnitsForBillingBbl(plutoBbl) : [];
+	const explicitBbls = [
+		...new Set([rawBbl, ...(condoParentBbl ? [condoParentBbl] : []), ...knownCondoUnits, ...aliasBbls])
+	];
 	const explicitBblIn = explicitBbls.map((b) => `'${b}'`).join(',');
 
 	// 1. PLUTO full property profile (includes free historic district, landmark, and zoning FAR air-rights fields!)
@@ -315,7 +324,7 @@ async function fetchFreshDossier(
 	const plutoWhere = isCondoBilling
 		? `borocode=${boroCode} AND block=${blockNum}`
 		: `borocode=${boroCode} AND block=${blockNum} AND lot=${plutoLotNum}`;
-	const plutoUrl = `https://data.cityofnewyork.us/resource/64uk-42ks.json?$select=${encodeURIComponent(plutoSelect)}&$where=${encodeURIComponent(plutoWhere)}&$limit=${isCondoBilling ? 80 : 1}`;
+	const plutoUrl = `https://data.cityofnewyork.us/resource/64uk-42ks.json?$select=${encodeURIComponent(plutoSelect)}&$where=${encodeURIComponent(plutoWhere)}&$limit=${isCondoBilling ? 120 : 1}`;
 
 	// 2. Multi-year NYC DOF Storefront Registry
 	// For condo billing lots (7500+), DOF often files under condo unit BBLs (1xxx) OR pre-condo BBLs on the same tax block
@@ -324,11 +333,22 @@ async function fetchFreshDossier(
 		: explicitBbls.length > 1
 			? `borough_block_lot in (${explicitBblIn})`
 			: `borough_block_lot='${rawBbl}'`;
-	const dofUrl = `https://data.cityofnewyork.us/resource/92iy-9c3n.json?$where=${encodeURIComponent(dofWhere)}&$order=reporting_year%20DESC&$limit=${isCondoBilling ? 350 : 120}`;
+	const dofUrl = `https://data.cityofnewyork.us/resource/92iy-9c3n.json?$where=${encodeURIComponent(dofWhere)}&$order=reporting_year%20DESC&$limit=${isCondoBilling ? 500 : 120}`;
 
-	// 3. NYC OATH Hearings & Enforcement
+	// 3. NYC OATH Hearings & Enforcement (include both condo billing lot and known unit lots)
 	const oathBoro = boroCode === '5' ? 'STATEN IS' : boroUpper;
-	const oathUrl = `https://data.cityofnewyork.us/resource/jz4z-kudi.json?$select=${encodeURIComponent('violation_date,issuing_agency,respondent_last_name,violation_location_house,violation_location_street_name,charge_1_code_description,violation_details,hearing_status,total_violation_amount')}&$where=${encodeURIComponent(`violation_location_borough='${oathBoro}' AND violation_location_block_no='${blockPad5}' AND violation_location_lot_no='${lotPad4}'`)}&$order=violation_date%20DESC&$limit=20`;
+	const oathLots = [
+		...new Set(
+			explicitBbls
+				.filter((b) => b.slice(0, 6) === `${boroCode}${blockPad5}`)
+				.map((b) => String(parseInt(b.slice(6, 10), 10)).padStart(4, '0'))
+		)
+	].slice(0, 12);
+	const oathLotClause =
+		oathLots.length > 1
+			? `violation_location_lot_no in (${oathLots.map((l) => `'${l}'`).join(',')})`
+			: `violation_location_lot_no='${oathLots[0] || lotPad4}'`;
+	const oathUrl = `https://data.cityofnewyork.us/resource/jz4z-kudi.json?$select=${encodeURIComponent('violation_date,issuing_agency,respondent_last_name,violation_location_house,violation_location_street_name,charge_1_code_description,violation_details,hearing_status,total_violation_amount')}&$where=${encodeURIComponent(`violation_location_borough='${oathBoro}' AND violation_location_block_no='${blockPad5}' AND ${oathLotClause}`)}&$order=violation_date%20DESC&$limit=20`;
 
 	// 4. NYC 311 Service Requests
 	const c311Where =
@@ -338,11 +358,30 @@ async function fetchFreshDossier(
 	const c311Url = `https://data.cityofnewyork.us/resource/erm2-nwe9.json?$select=${encodeURIComponent('created_date,incident_address,complaint_type,descriptor,status')}&$where=${encodeURIComponent(c311Where)}&$order=created_date%20DESC&$limit=20`;
 
 	// 5. NYC DOB NOW + Legacy DOB Permits (work_permit + expired_date/expiration_date for 0-extra-call active Sidewalk Shed detection)
-	const dobLots = [...new Set([String(lotNum), lotPad4, lotPad5, String(plutoLotNum), plutoLotPad4, plutoLotPad5])];
+	const condoUnitLotNums = knownCondoUnits
+		.filter((b) => b.slice(0, 6) === `${boroCode}${blockPad5}`)
+		.slice(0, 8)
+		.flatMap((b) => {
+			const n = parseInt(b.slice(6, 10), 10);
+			return [String(n), String(n).padStart(4, '0'), String(n).padStart(5, '0')];
+		});
+	const dobLots = [
+		...new Set([String(lotNum), lotPad4, lotPad5, String(plutoLotNum), plutoLotPad4, plutoLotPad5, ...condoUnitLotNums])
+	];
 	const dobLotIn = dobLots.map((l) => `'${l}'`).join(',');
 	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('job_filing_number,issued_date,expired_date,work_permit,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`upper(borough)='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in (${dobLotIn})`)}&$order=issued_date%20DESC&$limit=50`;
 
-	const dobLegacyUrl = `https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=${encodeURIComponent('issuance_date,expiration_date,job_type,work_type,permit_status,permit_subtype,owner_s_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block='${blockPad5}' AND lot in ('${lotPad5}','${plutoLotPad5}')`)}&$order=issuance_date%20DESC&$limit=16`;
+	const dobLegacyLots = [
+		...new Set([
+			lotPad5,
+			plutoLotPad5,
+			...knownCondoUnits
+				.filter((b) => b.slice(0, 6) === `${boroCode}${blockPad5}`)
+				.slice(0, 8)
+				.map((b) => String(parseInt(b.slice(6, 10), 10)).padStart(5, '0'))
+		])
+	];
+	const dobLegacyUrl = `https://data.cityofnewyork.us/resource/ipu4-2q9a.json?$select=${encodeURIComponent('issuance_date,expiration_date,job_type,work_type,permit_status,permit_subtype,owner_s_business_name')}&$where=${encodeURIComponent(`borough='${boroUpper}' AND block='${blockPad5}' AND lot in (${dobLegacyLots.map((l) => `'${l}'`).join(',')})`)}&$order=issuance_date%20DESC&$limit=16`;
 
 	// 6. NYC DOHMH Restaurant Inspections (for condo billing lots, pull block-wide & filter strictly to matched sibling/unit BBLs!)
 	const tenantWhere = isCondoBilling
@@ -357,7 +396,8 @@ async function fetchFreshDossier(
 				'bbl,dba,cuisine_description,building,street,grade,min(inspection_date) as first_dt,max(inspection_date) as last_dt,max(grade_date) as last_grade_dt,count(*) as cnt',
 			$where: tenantWhere,
 			$group: 'bbl,dba,cuisine_description,building,street,grade',
-			$limit: isCondoBilling ? '180' : '50'
+			$order: 'last_dt DESC',
+			$limit: isCondoBilling ? '260' : '50'
 		}).toString();
 
 	// 7. NYC DCWP Legally Operating Businesses (non-food retail, salons, vintage, garages, smoke shops)
@@ -366,7 +406,8 @@ async function fetchFreshDossier(
 		new URLSearchParams({
 			$select: 'bbl,business_name,business_category,license_status,license_creation_date,lic_expir_dd,address_building,address_street_name',
 			$where: tenantWhere,
-			$limit: isCondoBilling ? '120' : '30'
+			$order: 'license_status ASC, lic_expir_dd DESC',
+			$limit: isCondoBilling ? '200' : '40'
 		}).toString();
 
 	// 7b. NYC Open Restaurants Archive (2020–2023) — preserves closed restaurants purged by DOHMH
@@ -375,7 +416,7 @@ async function fetchFreshDossier(
 		new URLSearchParams({
 			$select: 'bbl,restaurant_name,doing_business_as_dba,business_address,time_of_submission',
 			$where: tenantWhere,
-			$limit: isCondoBilling ? '80' : '20'
+			$limit: isCondoBilling ? '100' : '20'
 		}).toString();
 
 	// 7c. Historical OATH grouped respondents — recovers named former storefront businesses at this lot
@@ -383,7 +424,7 @@ async function fetchFreshDossier(
 		'https://data.cityofnewyork.us/resource/jz4z-kudi.json?' +
 		new URLSearchParams({
 			$select: 'respondent_last_name,min(violation_date) as first_dt,max(violation_date) as last_dt,count(*) as cnt',
-			$where: `violation_location_borough='${oathBoro}' AND violation_location_block_no='${blockPad5}' AND violation_location_lot_no='${lotPad4}' AND respondent_last_name IS NOT NULL`,
+			$where: `violation_location_borough='${oathBoro}' AND violation_location_block_no='${blockPad5}' AND ${oathLotClause} AND respondent_last_name IS NOT NULL`,
 			$group: 'respondent_last_name',
 			$order: 'cnt DESC',
 			$limit: '60'
@@ -611,6 +652,34 @@ async function fetchFreshDossier(
 		);
 		dofFailed = retryFailed;
 	}
+	const plutoNormFrontage = normalizeFrontageAddress(pluto.address || '');
+	const knownCondoFrontages = [
+		...(plutoNormFrontage ? [plutoNormFrontage] : []),
+		...dofRows
+			.map((r) =>
+				normalizeFrontageAddress(
+					r.property_street_address_or || `${r.property_number || ''} ${r.property_street || ''}`
+				)
+			)
+			.filter((n): n is NonNullable<typeof n> => Boolean(n))
+	];
+	const condoMatchesPlutoAddr = (rawRowAddr: string): boolean => {
+		if (knownCondoFrontages.length === 0) return false;
+		const rowNorm = normalizeFrontageAddress(rawRowAddr);
+		if (!rowNorm) return false;
+		return knownCondoFrontages.some((kf) => {
+			if (kf.compactKey === rowNorm.compactKey) return true;
+			if (kf.compactStreetKey === rowNorm.compactStreetKey && kf.houseRange && rowNorm.houseRange) {
+				if (kf.houseRange[0] % 2 !== rowNorm.houseRange[0] % 2) return false;
+				return (
+					(rowNorm.houseRange[0] >= kf.houseRange[0] && rowNorm.houseRange[1] <= kf.houseRange[1]) ||
+					(kf.houseRange[0] >= rowNorm.houseRange[0] && kf.houseRange[1] <= rowNorm.houseRange[1])
+				);
+			}
+			return false;
+		});
+	};
+
 	if (dofRows.length === 0 && isCondoBilling && rawDofRows.length > 0) {
 		dofRows = rawDofRows.filter((r) => {
 			const rowBbl = normBbl(r.borough_block_lot || r.bbl);
@@ -619,6 +688,7 @@ async function fetchFreshDossier(
 			const rowAddr = String(
 				r.property_street_address_or || `${r.property_number || ''} ${r.property_street || ''}`
 			).toUpperCase();
+			if (condoMatchesPlutoAddr(rowAddr)) return true;
 			const rowNum = extractHouseNum(rowAddr);
 			if (plutoHouseNum && rowNum && rowNum === plutoHouseNum) {
 				if (plutoStreetWords.length === 0) return true;
@@ -635,14 +705,29 @@ async function fetchFreshDossier(
 		if (/^[1-5]\d{9}$/.test(rb)) allMatchedBbls.add(rb);
 	}
 
+	// For condo billing lots, DOHMH/DCWP/Open Restaurants sometimes stamp a stale pre-condo or
+	// adjacent easement BBL on the same tax block (e.g. 515 W 18th St -> High Line lot 1006900029
+	// instead of Lantern House 1006907503). Recover same-block rows whose canonical frontage matches PLUTO.
 	const filteredDohmhRows = isCondoBilling
-		? dohmhRows.filter((r) => allMatchedBbls.has(normBbl(r.bbl)))
+		? dohmhRows.filter(
+				(r) =>
+					allMatchedBbls.has(normBbl(r.bbl)) ||
+					condoMatchesPlutoAddr(`${r.building || ''} ${r.street || ''}`)
+			)
 		: dohmhRows;
 	const filteredDcwpRows = isCondoBilling
-		? dcwpRows.filter((r) => allMatchedBbls.has(normBbl(r.bbl)))
+		? dcwpRows.filter(
+				(r) =>
+					allMatchedBbls.has(normBbl(r.bbl)) ||
+					condoMatchesPlutoAddr(`${r.address_building || ''} ${r.address_street_name || ''}`)
+			)
 		: dcwpRows;
 	const filteredOpenRestRows = isCondoBilling
-		? openRestRows.filter((r) => allMatchedBbls.has(normBbl(r.bbl)))
+		? openRestRows.filter(
+				(r) =>
+					allMatchedBbls.has(normBbl(r.bbl)) ||
+					condoMatchesPlutoAddr(r.business_address || '')
+			)
 		: openRestRows;
 
 	// Deduplicate Feb 15 supplemental filings whenever the same (BBL, reporting_year) filed its June Annual RPIE
@@ -807,19 +892,35 @@ async function fetchFreshDossier(
 				? existing.inspections + normalizedItem.inspections
 				: Math.max(existing.inspections, normalizedItem.inspections);
 		const mergedAwaitingInspection =
-			(existing.source === 'DOHMH' && Boolean(existing.awaitingInspection) && !bestGrade) ||
-			(normalizedItem.source === 'DOHMH' && Boolean(normalizedItem.awaitingInspection) && !bestGrade) ||
-			(!mergedLast && !mergedFirst && Boolean(existing.awaitingInspection || normalizedItem.awaitingInspection));
+			!bestGrade &&
+			!mergedLast &&
+			Boolean(existing.awaitingInspection || normalizedItem.awaitingInspection);
 		const mergedAddrInfo = mergeTenantAddresses(
 			[existing.address, ...(existing.addresses || [])],
 			[normalizedItem.address, ...(normalizedItem.addresses || [])]
 		);
 		const mergedBayNote = existing.bayNote || normalizedItem.bayNote || null;
 
+		const sourcePriority: Record<string, number> = {
+			DOHMH: 1,
+			DINING_OUT: 2,
+			OCM: 2,
+			NYS_AG: 3,
+			DCWP: 4,
+			SLA_ACTIVE: 5,
+			OATH: 6,
+			OPEN_RESTAURANTS: 7,
+			SLA_ARCHIVE: 8,
+			SIDEWALK_CAFE: 8
+		};
+		const existingSrcRank = sourcePriority[existing.source] ?? 9;
+		const normSrcRank = sourcePriority[normalizedItem.source] ?? 9;
 		const base =
 			rank[normalizedItem.status] > rank[existing.status] ||
 			(rank[normalizedItem.status] === rank[existing.status] &&
-				(normalizedItem.lastDate || '') > (existing.lastDate || ''))
+				(normSrcRank < existingSrcRank ||
+					(normSrcRank === existingSrcRank &&
+						(normalizedItem.lastDate || '') > (existing.lastDate || ''))))
 				? normalizedItem
 				: existing;
 
@@ -851,7 +952,9 @@ async function fetchFreshDossier(
 			row.cuisine_description && row.cuisine_description !== 'Other'
 				? row.cuisine_description
 				: 'Food & Drink';
-		const dohmhAddr = `${(row.building || '').trim()} ${(row.street || '').trim()}`.trim();
+		const dohmhAddr = `${(row.building || '').trim()} ${(row.street || '').trim()}`
+			.replace(/\s+/g, ' ')
+			.trim();
 		addTenant({
 			name,
 			category: cat,
@@ -867,19 +970,28 @@ async function fetchFreshDossier(
 		});
 	}
 
+	const todayIso = new Date().toISOString().slice(0, 10);
 	for (const row of filteredDcwpRows) {
 		if (!row.business_name) continue;
 		const name = cleanBusinessName(row.business_name);
 		const st = (row.license_status || '').toLowerCase();
 		const status: BuildingTenantItem['status'] = st === 'active' ? 'active' : 'former';
-		const dcwpAddr = `${(row.address_building || '').trim()} ${(row.address_street_name || '').trim()}`.trim();
+		const dcwpAddr = `${(row.address_building || '').trim()} ${(row.address_street_name || '').trim()}`
+			.replace(/\s+/g, ' ')
+			.trim();
+		const createdIso = (row.license_creation_date || '').slice(0, 10) || null;
+		const rawExpiry = (row.lic_expir_dd || '').slice(0, 10) || null;
+		// Never store a future license expiration date (e.g. 2028-06-30) as lastDate, which would
+		// outrank actual recent DOHMH inspections and overwrite restaurant metadata.
+		const safeLastDate =
+			rawExpiry && rawExpiry > todayIso ? createdIso || todayIso : rawExpiry || createdIso;
 		addTenant({
 			name,
 			category: (row.business_category || 'Licensed Business').split(' - ')[0],
 			source: 'DCWP',
 			status,
-			firstDate: (row.license_creation_date || '').slice(0, 10) || null,
-			lastDate: (row.lic_expir_dd || '').slice(0, 10) || null,
+			firstDate: createdIso,
+			lastDate: safeLastDate,
 			inspections: 0,
 			address: dcwpAddr || null
 		});
@@ -961,22 +1073,35 @@ async function fetchFreshDossier(
 	].slice(0, 14);
 
 	const zip5 = (pluto.zipcode || '').trim().slice(0, 5);
-	const houseNumSet = new Set<string>();
+	// Guarantee at least one house number from each distinct street before slicing so wide ranges never crowd out cross streets
+	const primaryNums: string[] = [];
+	const secondaryNums: string[] = [];
+	const seenStreetsForNums = new Set<string>();
 	for (const addr of buildingFrontages) {
 		const parsed = parseHistoricalAddress(addr);
-		if (parsed) {
-			for (const n of parsed.houseNums) houseNumSet.add(n);
+		if (!parsed) continue;
+		for (let idx = 0; idx < parsed.houseNums.length; idx++) {
+			const n = parsed.houseNums[idx];
+			if (idx === 0 && !seenStreetsForNums.has(parsed.streetCore)) {
+				seenStreetsForNums.add(parsed.streetCore);
+				primaryNums.push(n);
+			} else {
+				secondaryNums.push(n);
+			}
 		}
 	}
-	const houseNums = [...houseNumSet].slice(0, 8);
+	const houseNums = [...new Set([...primaryNums, ...secondaryNums])].slice(0, 10);
 
 	if (buildingFrontages.length > 0 && houseNums.length > 0) {
 		const slaCounty = boroCodeToSlaCounty(boroCode);
 		const slaInactiveNumClauses = houseNums
-			.map((n) => `actual_address_of_premises like '${n} %' OR actual_address_of_premises like '${n}-%'`)
+			.map(
+				(n) =>
+					`actual_address_of_premises like '${n}%' OR actual_address_of_premises like '%-${n} %' OR actual_address_of_premises like '% ${n} %'`
+			)
 			.join(' OR ');
 		const slaInactiveWhere = zip5
-			? `premises_county='${slaCounty}' AND zip_code='${zip5}' AND (${slaInactiveNumClauses})`
+			? `premises_county='${slaCounty}' AND zip_code like '${zip5}%' AND (${slaInactiveNumClauses})`
 			: `premises_county='${slaCounty}' AND (${slaInactiveNumClauses})`;
 		const slaInactiveUrl =
 			'https://data.ny.gov/resource/6dg3-2z7i.json?' +
@@ -989,10 +1114,13 @@ async function fetchFreshDossier(
 			}).toString();
 
 		const slaActiveNumClauses = houseNums
-			.map((n) => `actualaddressofpremises like '${n} %' OR actualaddressofpremises like '${n}-%'`)
+			.map(
+				(n) =>
+					`actualaddressofpremises like '${n}%' OR actualaddressofpremises like '%-${n} %' OR actualaddressofpremises like '% ${n} %'`
+			)
 			.join(' OR ');
 		const slaActiveWhere = zip5
-			? `premisescounty='${slaCounty}' AND zipcode='${zip5}' AND (${slaActiveNumClauses})`
+			? `premisescounty='${slaCounty}' AND zipcode like '${zip5}%' AND (${slaActiveNumClauses})`
 			: `premisescounty='${slaCounty}' AND (${slaActiveNumClauses})`;
 		const slaActiveUrl =
 			'https://data.ny.gov/resource/9s3h-dpkz.json?' +
@@ -1029,10 +1157,10 @@ async function fetchFreshDossier(
 		for (const row of slaActiveRows) {
 			const premAddr = (row.actualaddressofpremises || '').trim();
 			if (!premAddr || !addressMatchesBuildingFrontages(premAddr, buildingFrontages)) continue;
-			const hasFoodAtDoor = activeFoodTenantsBeforeSla.some(
-				(t) =>
-					!t.address ||
-					addressMatchesBuildingFrontages(premAddr, [t.address, ...(t.addresses || [])])
+			const hasFoodAtDoor = activeFoodTenantsBeforeSla.some((t) =>
+				t.address
+					? addressMatchesBuildingFrontages(premAddr, [t.address, ...(t.addresses || [])])
+					: buildingFrontages.length <= 1
 			);
 			if (isDbaLessSlaHoldingEntity(row.dba, row.legalname, hasFoodAtDoor)) continue;
 			const name = cleanArchiveBusinessName(row.dba, row.legalname);
@@ -1564,7 +1692,8 @@ async function fetchFreshDossier(
 	const streetViewAvailable = resolvedSv.available;
 	const streetViewDate = resolvedSv.date;
 
-	const isCondo = isCondoBilling || Boolean(condoParentBbl) || /^R/i.test(pluto.bldgclass || '');
+	const isCondo =
+		isCondoBilling || lotNum >= 1001 || Boolean(condoParentBbl) || /^R/i.test(pluto.bldgclass || '');
 	const rawOwner = (pluto.ownername || '').trim();
 	const ownerIsUnavailable = !rawOwner || /^UNAVAILABLE\s+OWNER$/i.test(rawOwner);
 	const cleanOwner = ownerIsUnavailable

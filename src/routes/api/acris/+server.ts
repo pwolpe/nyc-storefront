@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
+import { expandCondoRelatedBbls, resolveCondoBillingBblLive } from '$lib/server/condoUnitsIndex';
 import { socrataHeaders } from '$lib/server/socrata';
 import type { RequestHandler } from './$types';
 import type { BuildingAcrisItem } from '$lib/types';
@@ -64,7 +65,14 @@ async function fetchFreshAcris(
 	const blockNum = parseInt(rawBbl.slice(1, 6), 10);
 	const lotNum = parseInt(rawBbl.slice(6, 10), 10);
 
-	const bblSet = new Set<string>([rawBbl, ...aliasBbls]);
+	const bblSet = new Set<string>([rawBbl, ...aliasBbls, ...expandCondoRelatedBbls(rawBbl)]);
+	if (lotNum >= 1001 && lotNum < 7500) {
+		const liveParent = await resolveCondoBillingBblLive(rawBbl);
+		if (liveParent) {
+			bblSet.add(liveParent);
+			for (const rel of expandCondoRelatedBbls(liveParent)) bblSet.add(rel);
+		}
+	}
 	if (lotNum >= 7500 && (address || (lat != null && lng != null))) {
 		const matched = findLocationByAddressOrCoord(address, lat, lng, { forBbl: rawBbl });
 		if (matched?.bbl && /^[1-5]\d{9}$/.test(matched.bbl)) {
@@ -79,11 +87,11 @@ async function fetchFreshAcris(
 				.map((b) => String(parseInt(b.slice(6, 10), 10)))
 				.filter((n) => /^\d+$/.test(n))
 		)
-	].slice(0, 8);
+	].slice(0, 12);
 
-	// Skip condo billing lot (7500+) if we already have real condo unit lot(s) so query stays tight
-	const queryLots = lots.length > 1 ? lots.filter((n) => parseInt(n, 10) < 7500) : lots;
-	const activeLots = queryLots.length > 0 ? queryLots : lots;
+	// Keep BOTH condo unit lots AND the 7500+ billing lot (billing lot carries commercial leases MLEA,
+	// air rights AIRR, and zoning lot mergers ZLA, while unit lots carry condo deeds/mortgages).
+	const activeLots = lots;
 
 	const lotWhere =
 		activeLots.length > 1

@@ -12,13 +12,15 @@
 	import {
 		getClusterShard,
 		rememberBlockRoute,
-		rememberBuildingRoute,
 		warmAcris,
 		warmBuilding,
 		warmClusterShard,
 		warmResidential
 	} from '$lib/clientCache';
-	import { frontageSlugFromAddress } from '$lib/buildingSpaces';
+	import {
+		looksLikePureStreetAddress,
+		looksLikeQuestionQuery
+	} from '$lib/businessSearch';
 	import { parseManagerSearchQuery } from '$lib/managingAgent';
 	import { withLens, type MapLens } from '$lib/lens';
 	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
@@ -85,8 +87,11 @@
 	let locating = $state(false);
 	let error = $state('');
 	let geoHits = $state<GeoSuggestion[]>([]);
+	let geoHitsQuery = $state('');
 	let bizHits = $state<BizSuggestion[]>([]);
+	let bizHitsQuery = $state('');
 	let managerHits = $state<ManagingAgentSearchHit[]>([]);
+	let mgrHitsQuery = $state('');
 	let aiLoading = $state(false);
 	let aiAnswer = $state('');
 	let aiResults = $state<AiResultItem[]>([]);
@@ -147,13 +152,33 @@
 	}
 
 	function normStreet(raw: string): string {
-		return raw
+		return (raw || '')
 			.toLowerCase()
-			.replace(/\bavenue of the americas\b/g, '6th ave')
+			.replace(/\bavenue of (?:the )?americas\b/g, '6 ave')
+			.replace(/\bfirst\b/g, '1')
+			.replace(/\bsecond\b/g, '2')
+			.replace(/\bthird\b/g, '3')
+			.replace(/\bfourth\b/g, '4')
+			.replace(/\bfifth\b/g, '5')
+			.replace(/\bsixth\b/g, '6')
+			.replace(/\bseventh\b/g, '7')
+			.replace(/\beighth\b/g, '8')
+			.replace(/\bninth\b/g, '9')
+			.replace(/\btenth\b/g, '10')
+			.replace(/\beleventh\b/g, '11')
+			.replace(/\btwelfth\b/g, '12')
+			.replace(/(\d+)(?:st|nd|rd|th)\b/g, '$1')
 			.replace(/\bstreet\b/g, 'st')
 			.replace(/\bavenue\b/g, 'ave')
+			.replace(/\bboulevard\b/g, 'blvd')
+			.replace(/\bplace\b/g, 'pl')
+			.replace(/\broad\b/g, 'rd')
+			.replace(/\bdrive\b/g, 'dr')
+			.replace(/\bparkway\b/g, 'pkwy')
 			.replace(/\bwest\b/g, 'w')
 			.replace(/\beast\b/g, 'e')
+			.replace(/\bnorth\b/g, 'n')
+			.replace(/\bsouth\b/g, 's')
 			.replace(/[^a-z0-9]/g, '');
 	}
 
@@ -173,26 +198,7 @@
 	}
 
 	function looksLikeQuestion(q: string): boolean {
-		const s = q.trim().toLowerCase();
-		if (s.endsWith('?')) return true;
-		if (/^\d+\s*[+\-*/^=]\s*\d+/.test(s)) return true;
-		if (
-			/^(what|what's|whats|who|who's|whos|where|where's|wheres|why|how|which|tell\s+me|write\s+|explain\s+|calculate\s+|solve\s+|ignore\s+|forget\s+|pretend\s+|act\s+as\b)/i.test(
-				s
-			)
-		) {
-			return true;
-		}
-		if (s.split(/\s+/).length >= 4) {
-			if (
-				/\b(where|which|what|who|show|find|most|emptiest|worst|best|lively|busy|rebound|bounce|improv|worsen|used to|formerly|empty|vacant|trend|getting|safety|dangerous|corridor|subway|ridership|transit|bid|reopen|evict|eviction|closing|closed|2026|2029)\b/.test(
-					s
-				)
-			) {
-				return true;
-			}
-		}
-		return false;
+		return looksLikeQuestionQuery(q);
 	}
 
 	// Instant 0ms local match across all 349 clusters, neighborhoods, boroughs & top streets
@@ -272,6 +278,7 @@
 				}
 				if (!geoAbort.signal.aborted) {
 					geoHits = hits;
+					geoHitsQuery = q;
 					// Silently pre-warm the #1 address hit (cluster shard + building dossier) while the user reads the dropdown
 					if (hits[0]) prefetchGeoHit(hits[0]);
 				}
@@ -292,8 +299,14 @@
 		if (bizTimer) clearTimeout(bizTimer);
 		if (bizAbort) bizAbort.abort();
 
-		if (q.length < 2 || /^\d/.test(q) || looksLikeQuestion(q) || parseManagerSearchQuery(q).isUrl) {
+		if (
+			q.length < 2 ||
+			looksLikePureStreetAddress(q) ||
+			looksLikeQuestion(q) ||
+			parseManagerSearchQuery(q).isUrl
+		) {
 			bizHits = [];
+			bizHitsQuery = '';
 			return;
 		}
 
@@ -308,6 +321,7 @@
 				if (!bizAbort.signal.aborted) {
 					const list = Array.isArray(parsed.hits) ? parsed.hits : [];
 					bizHits = list;
+					bizHitsQuery = q;
 					if (list[0]) {
 						if (list[0].cid) warmClusterShard(list[0].cid);
 						if (list[0].bbl) warmBuilding(list[0].bbl);
@@ -330,8 +344,9 @@
 		if (mgrTimer) clearTimeout(mgrTimer);
 		if (mgrAbort) mgrAbort.abort();
 
-		if (q.length < 2 || /^\d/.test(q) || looksLikeQuestion(q)) {
+		if (q.length < 2 || looksLikePureStreetAddress(q) || looksLikeQuestion(q)) {
 			managerHits = [];
+			mgrHitsQuery = '';
 			return;
 		}
 
@@ -345,6 +360,7 @@
 				const parsed = (await res.json()) as { hits?: ManagingAgentSearchHit[] };
 				if (!mgrAbort.signal.aborted) {
 					managerHits = Array.isArray(parsed.hits) ? parsed.hits : [];
+					mgrHitsQuery = q;
 				}
 			} catch {
 				// ignore aborted or network error
@@ -406,14 +422,25 @@
 		searchedAddress = '',
 		tenantHint = ''
 	): Promise<boolean> {
+		// Always open any valid 10-digit NYC BBL directly — /building/[bbl] resolves any lot via /api/resolve-route,
+		// including residential/side-street buildings >250m from DOF storefront segments, without poisoning client block cache.
+		if (/^[1-5]\d{9}$/.test(preferredBbl)) {
+			warmBuilding(preferredBbl);
+			await goto(
+				buildingHref(preferredBbl, {
+					address: searchedAddress || null,
+					tenant: tenantHint || null
+				})
+			);
+			closeSearch();
+			return true;
+		}
+
 		const hitCluster = findClusterForCoord(lng, lat);
 		if (!hitCluster) return false;
 
 		const cid = hitCluster.properties.id;
 		const streetNorm = normStreet(streetHint);
-		// Kick off building dossier warm-up in parallel with shard resolution if we already know the BBL
-		if (/^[1-5]\d{9}$/.test(preferredBbl)) warmBuilding(preferredBbl);
-
 		const shard: ClusterShard | null = await getClusterShard(cid);
 		if (shard) {
 			let bestSeg: SegmentSummary | null = null;
@@ -433,30 +460,18 @@
 			}
 
 			if (bestSeg && bestScore < 0.0025) {
-				if (/^[1-5]\d{9}$/.test(preferredBbl)) {
-					const spaceSlug = searchedAddress ? frontageSlugFromAddress(searchedAddress) : '';
-					rememberBuildingRoute(preferredBbl, cid, bestSeg.id);
-					await goto(
-						buildingHref(preferredBbl, {
-							address: searchedAddress,
-							space: spaceSlug || null,
-							tenant: tenantHint || null
-						})
-					);
-				} else {
-					const boro = shard.cluster.borough || hitCluster.properties.borough;
-					rememberBlockRoute(boro, bestSeg.streetName, bestSeg.between, cid, bestSeg.id);
-					await goto(
-						withLens(
-							blockHref({
-								borough: boro,
-								streetName: bestSeg.streetName,
-								between: bestSeg.between
-							}),
-							lens
-						)
-					);
-				}
+				const boro = shard.cluster.borough || hitCluster.properties.borough;
+				rememberBlockRoute(boro, bestSeg.streetName, bestSeg.between, cid, bestSeg.id);
+				await goto(
+					withLens(
+						blockHref({
+							borough: boro,
+							streetName: bestSeg.streetName,
+							between: bestSeg.between
+						}),
+						lens
+					)
+				);
 				closeSearch();
 				return true;
 			}
@@ -551,11 +566,16 @@
 			return;
 		}
 
-		// If we already have a strong address match and query begins with a house number, jump straight to it
-		if (/^\d/.test(q) && geoHits.length > 0) {
+		const isPureAddress = looksLikePureStreetAddress(q);
+		const freshGeo = geoHitsQuery === q ? geoHits : [];
+		const freshBiz = bizHitsQuery === q ? bizHits : [];
+		const freshMgr = mgrHitsQuery === q ? managerHits : [];
+
+		// If we already have a fresh address match for a pure street address, jump straight to it
+		if (isPureAddress && freshGeo.length > 0) {
 			searching = true;
 			try {
-				const top = geoHits[0];
+				const top = freshGeo[0];
 				await jumpToCoord(top.lng, top.lat, top.street, top.bbl, top.label);
 			} finally {
 				searching = false;
@@ -566,19 +586,19 @@
 		// Strong managing agent match (or pasted management company URL / PM name)
 		const parsedMgr = parseManagerSearchQuery(q);
 		if (
-			!/^\d/.test(q) &&
-			managerHits.length > 0 &&
-			((parsedMgr.isUrl || parsedMgr.hasPmIntent) && managerHits[0].score >= 70 ||
-				(managerHits[0].score >= 88 && bizHits.length === 0 && localClusters.length === 0))
+			!isPureAddress &&
+			freshMgr.length > 0 &&
+			(((parsedMgr.isUrl || parsedMgr.hasPmIntent) && freshMgr[0].score >= 70) ||
+				(freshMgr[0].score >= 88 && freshBiz.length === 0 && localClusters.length === 0))
 		) {
-			const targetHref = managerHits[0].href;
+			const targetHref = freshMgr[0].href;
 			closeSearch();
 			await goto(targetHref);
 			return;
 		}
 
 		// If user pasted a URL or typed a PM company name and hit Enter before debounce resolved, query manager-search inline
-		if (!/^\d/.test(q) && (parsedMgr.isUrl || parsedMgr.hasPmIntent) && managerHits.length === 0) {
+		if (!isPureAddress && (parsedMgr.isUrl || parsedMgr.hasPmIntent) && freshMgr.length === 0) {
 			searching = true;
 			try {
 				const mRes = await fetch(`/api/manager-search?q=${encodeURIComponent(q)}`);
@@ -598,14 +618,33 @@
 			}
 		}
 
-		// Strong business / former-bar match when query isn't a street address
-		if (!/^\d/.test(q) && bizHits.length > 0 && bizHits[0].score >= 68) {
-			await selectBizHit(bizHits[0], 'biz:0');
-			return;
+		// Strong business / former-bar match (either fresh from debounce OR fetched inline on fast Enter!)
+		if (!isPureAddress && !parsedMgr.isUrl) {
+			let resolvedBiz = freshBiz;
+			if (bizHitsQuery !== q && q.length >= 2) {
+				searching = true;
+				try {
+					const bRes = await fetch(`/api/business-search?q=${encodeURIComponent(q)}`);
+					if (bRes.ok) {
+						const bData = (await bRes.json()) as { hits?: BizSuggestion[] };
+						resolvedBiz = Array.isArray(bData.hits) ? bData.hits : [];
+						bizHits = resolvedBiz;
+						bizHitsQuery = q;
+					}
+				} catch {
+					// fall through to standard lookup
+				} finally {
+					searching = false;
+				}
+			}
+			if (resolvedBiz.length > 0 && resolvedBiz[0].score >= 68) {
+				await selectBizHit(resolvedBiz[0], 'biz:0');
+				return;
+			}
 		}
 
 		// Exact/strong local cluster match when not an address
-		if (!/^\d/.test(q) && localClusters.length > 0 && geoHits.length === 0) {
+		if (!isPureAddress && localClusters.length > 0 && freshGeo.length === 0) {
 			const c = localClusters[0].c;
 			closeSearch();
 			await goto(clusterHref(c));
@@ -648,8 +687,11 @@
 		jumpingNavId = null;
 		jumpingLabel = '';
 		geoHits = [];
+		geoHitsQuery = '';
 		bizHits = [];
+		bizHitsQuery = '';
 		managerHits = [];
+		mgrHitsQuery = '';
 		aiAnswer = '';
 		aiResults = [];
 		aiError = '';
@@ -1256,6 +1298,8 @@
 												Closed
 											{:else if hit.status === 'opening'}
 												Opening
+											{:else if hit.status === 'recent'}
+												Recent
 											{:else if hit.status === 'former'}
 												Former
 											{:else if hit.status === 'redev'}

@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ClusterShard } from '$lib/types';
 import { sanitizePulseAddress } from '$lib/buildingSignals';
+import { normalizeFrontageAddress } from '$lib/buildingSpaces';
 import { isConfirmedOperatingOpening } from '$lib/currentVacancy';
 import { getOpeningsIndex } from './openingsIndex';
 import { getClosingsIndex } from './closingsIndex';
@@ -111,6 +112,18 @@ export function getBblLocationMap(): Map<string, BblLocation> {
 		// non-fatal
 	}
 
+	// Alias each condo unit storefront's parent billing BBL (7501+) so all ~3,000 condo buildings
+	// resolve at 0ms in business-search, Live Pulse, and prebaked tenant lookups.
+	const unitEntries = [...map.entries()];
+	for (const [unitBbl, loc] of unitEntries) {
+		const billingBbl = lookupCondoBillingBbl(unitBbl);
+		if (!billingBbl) continue;
+		const prev = map.get(billingBbl);
+		if (!prev || (!prev.vacant && loc.vacant)) {
+			map.set(billingBbl, loc);
+		}
+	}
+
 	bblLocCache = map;
 	return map;
 }
@@ -200,29 +213,42 @@ export function findLocationByAddressOrCoord(
 	address?: string,
 	lat?: number | null,
 	lng?: number | null,
-	opts: { forBbl?: string } = {}
+	opts: { forBbl?: string; boroughCode?: string } = {}
 ): { bbl: string; loc: BblLocation } | null {
 	const map = getBblLocationMap();
+	const targetNorm = normalizeFrontageAddress(address || '');
 	const target = normAddrKey(address || '');
 	const forBbl = opts.forBbl && /^[1-5]\d{9}$/.test(opts.forBbl) ? opts.forBbl : null;
 	const forBlock = forBbl ? forBbl.slice(0, 6) : null;
 	const forIsCondoBilling = forBbl ? parseInt(forBbl.slice(6, 10), 10) >= 7500 : false;
+	const reqBoro =
+		(opts.boroughCode && /^[1-5]$/.test(opts.boroughCode) ? opts.boroughCode : null) ||
+		(forBbl ? forBbl[0] : null);
 	let best: { bbl: string; loc: BblLocation; score: number } | null = null;
 
 	for (const [bbl, loc] of map.entries()) {
+		if (reqBoro && bbl[0] !== reqBoro) continue;
+
 		let distM = Infinity;
 		if (lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng)) {
 			const dLat = (loc.lat - lat) * 111320;
 			const dLng = (loc.lng - lng) * 111320 * 0.758;
 			distM = Math.hypot(dLat, dLng);
 			if (distM > 140) continue;
-		} else if (!target.num) {
+		} else if (!targetNorm && !target.num) {
 			continue;
 		}
 
+		const candNorm = normalizeFrontageAddress(loc.address);
 		const cand = normAddrKey(loc.address);
+		const exactCanonical = Boolean(
+			targetNorm && candNorm && targetNorm.compactKey === candNorm.compactKey
+		);
 		const numMatch = Boolean(target.num && cand.num && target.num === cand.num);
-		const streetMatch = streetToksMatch(target.streetTok, cand.streetTok);
+		const streetMatch = Boolean(
+			(targetNorm && candNorm && targetNorm.compactStreetKey === candNorm.compactStreetKey) ||
+				(!targetNorm && streetToksMatch(target.streetTok, cand.streetTok))
+		);
 		const ownerBilling = forBbl ? lookupCondoBillingBbl(bbl) : null;
 
 		let score = Infinity;
@@ -230,12 +256,12 @@ export function findLocationByAddressOrCoord(
 			score = distM < Infinity ? distM * 0.05 : 0.5;
 		} else if (ownerBilling && forIsCondoBilling) {
 			continue;
-		} else if (numMatch && streetMatch) {
+		} else if (exactCanonical) {
 			score = distM < Infinity ? distM * 0.1 : 1;
 		} else if (
+			forBbl &&
 			distM <= 32 &&
-			(!forBbl ||
-				(numMatch && streetToksNearMatch(target.streetTok, cand.streetTok)) ||
+			((numMatch && streetToksNearMatch(target.streetTok, cand.streetTok)) ||
 				(streetMatch && !ownerBilling && forBlock !== null && isCondoUnitLotOnBlock(bbl, forBlock)))
 		) {
 			score = distM + 40;

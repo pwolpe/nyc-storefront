@@ -398,7 +398,7 @@ export interface BlockLotsResponse {
 export interface TenantRecord {
 	name: string;
 	category: string;
-	source: 'DOHMH' | 'DCWP' | 'DINING_OUT' | 'NYS_AG' | 'OCM' | 'HONOR' | 'PLACES';
+	source: 'DOHMH' | 'DCWP' | 'DINING_OUT' | 'NYS_AG' | 'OCM' | 'HONOR' | 'PLACES' | 'SLA_PENDING';
 	status: 'active' | 'recent' | 'former';
 	lastDate: string | null;
 	honor?: 'michelin' | 'bib' | 'beard' | null;

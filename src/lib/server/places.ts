@@ -1,5 +1,6 @@
 import { PersistentCache } from './cache';
 import { normalizeFrontageAddress } from '$lib/buildingSpaces';
+import { tenantNamesMatch } from '$lib/tenantStatus';
 import {
 	rankPlacePhotoCandidates,
 	type PlacePhotoCandidate,
@@ -23,7 +24,7 @@ export interface LivePlaceSignal {
 }
 
 const placesCache = new PersistentCache<LivePlaceSignal[]>(
-	'google-places-live-v13',
+	'google-places-live-v14',
 	1000 * 60 * 60 * 48, // 48h fresh
 	2000
 );
@@ -52,7 +53,7 @@ const NON_STOREFRONT_TYPE_RE =
 	/\b(wholesaler|wholesale|showroom|manufacturer|distributor|importer|exporter|supplier|apparel\s+company|garment|textile|fashion\s+design|logistics|freight|mover|moving\s+company|moving_company|courier|storage\s+facility|truck\s+rental|taxi|limousine|pest\s+control|plumber|electrician|handyman|contractor|cleaning\s+service|janitorial|corporate|office|employment|recruiting|staffing|consultant|consulting|lawyer|attorney|law\s+firm|legal|accounting|accountant|financial|investment|venture|real\s+estate\s+agency|marketing|advertising|public\s+relations|software|technology|media\s+company|holding|non-?profit|foundation|association|coworking|architect|engineering|insurance\s+agency|executive\s+search|talent\s+agency|public\s+bathroom|restroom|toilet|public_bath|tourist\s+attraction|tourist_attraction|park|playground|dog_park|historical_landmark|landmark|monument|scenic_spot|observation_deck|plaza|sports\s+school|martial\s+arts|dance\s+school|music\s+school|language\s+school)\b/i;
 
 const UPPER_FLOOR_ADDR_RE =
-	/(?:\b(?:suite|ste|floor|fl|room|rm|apt|unit)\s*\.?\s*[2-9]\d*[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*[2-9]\d{1,3}[a-z]?\b)/i;
+	/(?:\b(?:suite|ste|floor|fl|room|rm|apt)\s*\.?\s*(?:[2-9]\d*|1\d+)[a-z]?\b|\bunit\s*\.?\s*(?:[2-9]\d*|1\d{2,})[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*(?:[2-9]\d{1,3}|1\d{2,3})[a-z]?\b)/i;
 
 function isLikelyGroundFloorRetail(p: RawPlace): boolean {
 	const fmtAddr = p.formattedAddress?.trim() || '';
@@ -94,18 +95,16 @@ function extractHouseNum(address: string): string {
 	return m ? m[1].toLowerCase() : '';
 }
 
-function normalizeStreetToken(address: string): string {
+function sameStreetRangeOverlap(
+	a: { compactStreetKey: string; houseRange: [number, number] | null },
+	b: { compactStreetKey: string; houseRange: [number, number] | null }
+): boolean {
+	if (a.compactStreetKey !== b.compactStreetKey || !a.houseRange || !b.houseRange) return false;
+	// Enforce odd/even street parity so even-side ranges (52-58 Gansevoort) never pull across-the-street odd numbers (53, 55, 57)
+	if (a.houseRange[0] % 2 !== b.houseRange[0] % 2) return false;
 	return (
-		address
-			.toLowerCase()
-			.replace(/^\d+[a-z]?(?:-\d+)?\s+/, '')
-			.replace(
-				/\b(street|st|avenue|ave|boulevard|blvd|road|rd|place|pl|drive|dr|west|east|north|south)\b/g,
-				''
-			)
-			.replace(/[^a-z0-9]+/g, ' ')
-			.trim()
-			.split(/\s+/)[0] || ''
+		(b.houseRange[0] >= a.houseRange[0] && b.houseRange[1] <= a.houseRange[1]) ||
+		(a.houseRange[0] >= b.houseRange[0] && a.houseRange[1] <= b.houseRange[1])
 	);
 }
 
@@ -238,7 +237,6 @@ function mapAndFilterPlaces(
 ): LivePlaceSignal[] {
 	const targetNorm = normalizeFrontageAddress(address);
 	const targetNum = extractHouseNum(address);
-	const targetStreet = normalizeStreetToken(address);
 	const allowedFrontages = [
 		...(targetNorm ? [targetNorm] : []),
 		...(strictSingleAddress
@@ -247,7 +245,7 @@ function mapAndFilterPlaces(
 					.map((a) => normalizeFrontageAddress(a))
 					.filter((n): n is NonNullable<typeof n> => Boolean(n)))
 	];
-	const candidateKeys = candidateNames.map(foldMatchKey).filter((k) => k.length >= 4);
+	const cleanCandidates = candidateNames.map((n) => n.trim()).filter((n) => foldMatchKey(n).length >= 4);
 	const out: LivePlaceSignal[] = [];
 	const seen = new Set<string>();
 
@@ -281,28 +279,23 @@ function mapAndFilterPlaces(
 		const matchesAnyAllowedFrontage = Boolean(
 			placeNorm &&
 				allowedFrontages.some(
-					(af) =>
-						af.compactKey === placeNorm.compactKey ||
-						(af.compactStreetKey === placeNorm.compactStreetKey &&
-							af.houseRange &&
-							placeNorm.houseRange &&
-							placeNorm.houseRange[0] >= af.houseRange[0] &&
-							placeNorm.houseRange[1] <= af.houseRange[1])
+					(af) => af.compactKey === placeNorm.compactKey || sameStreetRangeOverlap(af, placeNorm)
 				)
 		);
 		const numMatches = Boolean(targetNum && placeNum && placeNum === targetNum);
 		const streetMatches = Boolean(
-			(targetNorm && placeNorm && targetNorm.compactStreetKey === placeNorm.compactStreetKey) ||
-				(targetStreet && fmtAddr.toLowerCase().includes(targetStreet))
+			targetNorm && placeNorm && targetNorm.compactStreetKey === placeNorm.compactStreetKey
 		);
 		const nameKey = foldMatchKey(name);
 		// In strictSingleAddress mode (?space=89-macdougal-st), reject a place whose Google address
-		// explicitly belongs to a different house number (e.g. 87 MacDougal St next door).
+		// explicitly belongs to a different house number (e.g. 87 MacDougal St next door), while
+		// still allowing same-parity sub-doors inside a range target (e.g. 54 inside 52-58 Gansevoort St).
 		const hasConflictingDoorway = Boolean(
 			strictSingleAddress &&
 				targetNorm &&
 				placeNorm &&
 				placeNorm.compactKey !== targetNorm.compactKey &&
+				!sameStreetRangeOverlap(targetNorm, placeNorm) &&
 				!(
 					placeNorm.compactStreetKey === targetNorm.compactStreetKey &&
 					placeNorm.houseNum.replace(/[a-z]$/i, '') === targetNorm.houseNum.replace(/[a-z]$/i, '')
@@ -313,16 +306,20 @@ function mapAndFilterPlaces(
 		// Corner lots often have two valid frontages (e.g. PLUTO "493 West 22 St" vs Empire Diner "210 10th Ave").
 		// Allow a known BBL tenant (DOHMH/DCWP/opening) within 60m even if its Google address is the cross-street frontage!
 		const matchesKnownTenantNearby =
-			candidateKeys.length > 0 &&
+			cleanCandidates.length > 0 &&
+			nameKey.length >= 4 &&
 			(dist === null || dist <= 60) &&
-			candidateKeys.some((ck) => nameKey === ck || nameKey.includes(ck) || ck.includes(nameKey));
+			cleanCandidates.some((cand) => tenantNamesMatch(cand, name));
 
-		// Keep only businesses at this exact building/space
+		// Keep only businesses at this exact building/space — never let proximity override a mismatched street
+		// (prevents parallel-street neighbor hijacking like 214 W 14th St <-> 214 W 15th St).
 		const isExactBuilding =
 			matchesAnyAllowedFrontage ||
 			matchesKnownTenantNearby ||
-			(numMatches && (streetMatches || dist === null || dist <= 95)) ||
-			(dist !== null && dist <= strictRadiusM && (!targetNum || !placeNum || placeNum === targetNum));
+			(numMatches && streetMatches) ||
+			(dist !== null &&
+				dist <= strictRadiusM &&
+				(!targetNorm || !placeNorm || (streetMatches && (!targetNum || !placeNum || placeNum === targetNum))));
 
 		if (!isExactBuilding) continue;
 
@@ -390,7 +387,16 @@ export async function lookupBuildingPlaces(opts: {
 
 	const cleanNames = [...new Set((opts.candidateNames || []).map((n) => n.trim()).filter((n) => n.length >= 3))].slice(0, 4);
 	const altAddrs = [...new Set((opts.alternateAddresses || []).map((a) => a.trim()).filter((a) => a.length >= 4))].slice(0, 8);
-	const cacheKey = `${opts.bbl}:${opts.strictSingleAddress ? 'strict:' : ''}${cleanNames.map((n) => n.toLowerCase()).join('|')}`;
+	const addrKey = normalizeFrontageAddress(address)?.compactKey || address.toLowerCase();
+	const altKey = altAddrs
+		.map((a) => normalizeFrontageAddress(a)?.compactKey || a.toLowerCase())
+		.sort()
+		.join(',');
+	const namesKey = cleanNames
+		.map((n) => n.toLowerCase())
+		.sort()
+		.join('|');
+	const cacheKey = `${opts.bbl}:${opts.strictSingleAddress ? 'strict:' : ''}${addrKey}:${altKey}:${namesKey}`;
 	const hit = placesCache.get(cacheKey);
 	if (hit) return hit;
 
@@ -422,13 +428,15 @@ export async function lookupBuildingPlaces(opts: {
 	}
 
 	// Fallback address text search if no lat/lng was provided
+	let ranAddressTextFallback = false;
 	if (tasks.length === 0) {
+		ranAddressTextFallback = true;
 		const locStr = `${address}, ${opts.borough || 'New York'}, NY ${opts.zipcode || ''}`.trim();
 		tasks.push(queryPlacesText({ apiKey, textQuery: locStr, maxResults: 6 }));
 	}
 
 	const rawLists = await Promise.all(tasks);
-	const merged = mapAndFilterPlaces(
+	let merged = mapAndFilterPlaces(
 		rawLists.flat(),
 		address,
 		opts.lat,
@@ -438,6 +446,33 @@ export async function lookupBuildingPlaces(opts: {
 		altAddrs,
 		Boolean(opts.strictSingleAddress)
 	);
+
+	// In dense Midtown/SoHo towers, 20 upstairs offices near the centroid can saturate searchNearby.
+	// If Nearby returned 0 ground-floor retail hits, run one targeted street-address Text Search.
+	if (!ranAddressTextFallback && !merged.some((p) => p.isGroundFloorRetail)) {
+		const locStr = `${address}, ${opts.borough || 'New York'}, NY ${opts.zipcode || ''}`.trim();
+		const textFallback = await queryPlacesText({
+			apiKey,
+			textQuery: locStr,
+			lat: opts.lat,
+			lng: opts.lng,
+			radiusM: 80,
+			maxResults: 6
+		});
+		if (textFallback.length > 0) {
+			merged = mapAndFilterPlaces(
+				[...rawLists.flat(), ...textFallback],
+				address,
+				opts.lat,
+				opts.lng,
+				35,
+				cleanNames,
+				altAddrs,
+				Boolean(opts.strictSingleAddress)
+			);
+		}
+	}
+
 	placesCache.set(cacheKey, merged);
 	return merged;
 }

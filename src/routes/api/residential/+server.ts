@@ -2,6 +2,11 @@ import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
+import {
+	expandCondoRelatedBbls,
+	lookupCondoBillingBbl,
+	resolveCondoBillingBblLive
+} from '$lib/server/condoUnitsIndex';
 import { lookupRentStabilization } from '$lib/server/rentStabIndex';
 import { lookupCannabisRaid } from '$lib/server/cannabisIndex';
 import { socrataHeaders } from '$lib/server/socrata';
@@ -267,7 +272,8 @@ function buildBlockComps(
 	rollingRows: Record<string, string>[],
 	annualRows: Record<string, string>[],
 	excludeLots: Set<string> | null,
-	selfOwnership: ResidentialOwnershipKind
+	selfOwnership: ResidentialOwnershipKind,
+	boroCode: string
 ): NearbyBuildingComp[] {
 	const seenSale = new Set<string>();
 	const groups = new Map<
@@ -337,7 +343,7 @@ function buildBlockComps(
 		})
 		.slice(0, 3)
 		.map((g) => {
-			const hit = findLocationByAddressOrCoord(g.address);
+			const hit = findLocationByAddressOrCoord(g.address, null, null, { boroughCode: boroCode });
 			return {
 				address: g.address,
 				kind: g.kind,
@@ -356,13 +362,31 @@ async function fetchFreshResidential(
 	hintUnitsRes: number,
 	hintStories: number | null
 ): Promise<ResidentialProfile> {
-	const boroCode = rawBbl[0];
-	const blockNum = parseInt(rawBbl.slice(1, 6), 10);
-	const lotNum = parseInt(rawBbl.slice(6, 10), 10);
+	const rawLotNum = parseInt(rawBbl.slice(6, 10), 10);
+	// Resolve condo unit BBLs (1001-7499) to their parent billing BBL (7501+) for building-level datasets
+	// (DOF assessment, HPD violations/litigation/registration, LL84 energy, bedbugs, FISP facade, DOB C of O, elevators).
+	const condoBillingBbl =
+		rawLotNum >= 1001 && rawLotNum < 7500
+			? lookupCondoBillingBbl(rawBbl) || (await resolveCondoBillingBblLive(rawBbl))
+			: null;
+	const buildingBbl = condoBillingBbl || rawBbl;
+	const boroCode = buildingBbl[0];
+	const blockNum = parseInt(buildingBbl.slice(1, 6), 10);
+	const lotNum = parseInt(buildingBbl.slice(6, 10), 10);
 	const blockPad5 = String(blockNum).padStart(5, '0');
 	const lotPad4 = String(lotNum).padStart(4, '0');
-	const isCondoLot = lotNum >= 7500 || (lotNum >= 1001 && lotNum < 7500);
+	const isCondoLot = lotNum >= 7500 || (rawLotNum >= 1001 && rawLotNum < 7500);
 	const likelyCondo = isCondoLot || hintBldgClass.toUpperCase().startsWith('R');
+	const relatedBbls = [...new Set([rawBbl, buildingBbl, ...expandCondoRelatedBbls(buildingBbl)])];
+	const relatedBblIn = relatedBbls.map((b) => `'${b}'`).join(',');
+	const relatedLotNums = [
+		...new Set(
+			relatedBbls
+				.filter((b) => b[0] === boroCode && parseInt(b.slice(1, 6), 10) === blockNum)
+				.map((b) => parseInt(b.slice(6, 10), 10))
+				.filter((n) => Number.isFinite(n))
+		)
+	].slice(0, 12);
 
 	// Stage 1: DOF Assessment for this BBL + HPD Open Violations + DOF Sales (Rolling + Annualized)
 	const assessUrl =
@@ -370,7 +394,7 @@ async function fetchFreshResidential(
 		new URLSearchParams({
 			$select:
 				'parid,year,period,rectype,bldg_class,owner,condo_number,condo_sfx1,coop_apts,coop_num,units,bld_story,gross_sqft,curmkttot,tenmkttot,pymkttot,curtxbtot,tentxbtot,pytxbtot,curtaxclass,yralt1,yralt2',
-			$where: `parid='${rawBbl}' AND rectype='1' AND year >= '2026'`,
+			$where: `parid='${buildingBbl}' AND rectype='1' AND year >= '2026'`,
 			$order: 'year DESC, period DESC',
 			$limit: '3'
 		}).toString();
@@ -408,7 +432,7 @@ async function fetchFreshResidential(
 		'https://data.cityofnewyork.us/resource/5zyy-y8am.json?' +
 		new URLSearchParams({
 			$select: 'report_year,energy_star_score,total_location_based_ghg,site_eui_kbtu_ft',
-			$where: `nyc_borough_block_and_lot='${rawBbl}'`,
+			$where: `nyc_borough_block_and_lot='${buildingBbl}'`,
 			$order: 'report_year DESC',
 			$limit: '1'
 		}).toString();
@@ -418,19 +442,23 @@ async function fetchFreshResidential(
 		'https://data.cityofnewyork.us/resource/wz6d-d3jb.json?' +
 		new URLSearchParams({
 			$select: 'filing_date,infested_dwelling_unit_count,eradicated_unit_count,of_dwelling_units',
-			$where: `bbl='${rawBbl}'`,
+			$where: `bbl='${buildingBbl}'`,
 			$order: 'filing_date DESC',
 			$limit: '1'
 		}).toString();
 
-	// NYC DOF Tax Exemptions & Abatements (421-a, J-51, ICAP, Co-op/Condo Abatement)
+	// NYC DOF Tax Exemptions & Abatements (421-a, J-51, ICAP, Co-op/Condo Abatement — filed on condo unit lots too!)
+	const abatementLotClause =
+		relatedLotNums.length > 1
+			? `lot in (${relatedLotNums.map((l) => `'${l}'`).join(',')})`
+			: `lot='${lotNum}'`;
 	const abatementUrl =
 		'https://data.cityofnewyork.us/resource/muvi-b6kx.json?' +
 		new URLSearchParams({
 			$select: 'exmp_code,year,pyexmptot',
-			$where: `boro='${boroCode}' AND block='${blockNum}' AND lot='${lotNum}' AND year >= '2024'`,
+			$where: `boro='${boroCode}' AND block='${blockNum}' AND ${abatementLotClause} AND year >= '2024'`,
 			$order: 'year DESC',
-			$limit: '20'
+			$limit: '25'
 		}).toString();
 
 	// NYC DOF Tax Lien Sale List (unpaid tax / water debt distress signal)
@@ -461,12 +489,12 @@ async function fetchFreshResidential(
 			$limit: '1'
 		}).toString();
 
-	// NYC Dept. of Investigation City Marshal Executed Evictions (2017–2026)
+	// NYC Dept. of Investigation City Marshal Executed Evictions (2017–2026) — include condo unit + billing BBLs
 	const evictionsUrl =
 		'https://data.cityofnewyork.us/resource/6z8x-wfk4.json?' +
 		new URLSearchParams({
 			$select: 'residential_commercial_ind,count(*) as cnt,max(executed_date) as last_dt',
-			$where: `bbl='${rawBbl}'`,
+			$where: relatedBbls.length > 1 ? `bbl in (${relatedBblIn})` : `bbl='${buildingBbl}'`,
 			$group: 'residential_commercial_ind'
 		}).toString();
 
@@ -1509,7 +1537,7 @@ async function fetchFreshResidential(
 	const blockComps =
 		ownershipKind === 'civic'
 			? []
-			: buildBlockComps(rollingRows, annualRows, allowedSalesLots, ownershipKind);
+			: buildBlockComps(rollingRows, annualRows, allowedSalesLots, ownershipKind, boroCode);
 
 	const coopAbatement = taxAbatements.find((a) => a.code === '6800');
 	const coopUnitsDenom = coopApts || residentialUnitCount || hintUnitsRes;

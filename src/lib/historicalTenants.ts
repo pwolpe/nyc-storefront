@@ -77,8 +77,11 @@ function matchSpaceRangePrefix(s: string): { a: number; b: number; rest: string 
 function normalizeStreetCore(raw: string): string {
 	let s = (raw || '')
 		.trim()
+		.split(/\s+\b(?:A\/K\/A|AKA)\b\s+/i)[0]
+		.replace(/\([^)]*\)/g, ' ')
+		.replace(/\b([WENS])(\d+)/gi, '$1 $2')
 		.replace(/\b(?:n\/store|s\/store|e\/store|w\/store|south\s+store|north\s+store|east\s+store|west\s+store|corner\s+store)\b.*$/i, '')
-		.replace(/\b(?:apt|suite|ste|unit|fl|floor|store|stores|cellar|bsmt|basement|ground|grd)\b.*$/i, '')
+		.replace(/\b(?:apt|suite|ste|unit|fl|flr|floor|1st\s+flr?|2nd\s+flr?|store|stores|cellar|bsmt|basement|ground|grnd|grd|rear|front|corner)\b.*$/i, '')
 		.trim();
 
 	// Strip leading space-separated range (NYS SLA format: "79 81 MACDOUGAL ST") OR hyphen/slash range OR single number
@@ -100,7 +103,8 @@ function normalizeStreetCore(raw: string): string {
 		.replace(/\bsaint\b/g, 'st')
 		.replace(/\bmount\b/g, 'mt')
 		.replace(/\bfort\b/g, 'ft')
-		.replace(/\bavenue\s+of\s+the\s+americas\b/g, '6 ave')
+		.replace(/\bave(?:nue)?\s+of\s+(?:the\s+)?americas\b/g, '6 ave')
+		.replace(/\bso\b\.?$/g, 's')
 		.replace(/[^a-z0-9\s]/g, ' ')
 		.replace(/\s+/g, ' ')
 		.trim();
@@ -181,11 +185,13 @@ export function parseHistoricalAddress(raw: string): ParsedHistoricalAddress | n
 function streetsMatch(a: string, b: string): boolean {
 	if (!a || !b) return false;
 	if (a === b) return true;
-	// Never confuse numbered Streets with numbered Avenues (e.g. "9th St" vs "9th Ave")
-	const typeA = a.match(/\b(st|ave|blvd|pl|rd|dr|ln|way|sq)\b/)?.[1] || '';
-	const typeB = b.match(/\b(st|ave|blvd|pl|rd|dr|ln|way|sq)\b/)?.[1] || '';
+	// Match street suffix at the END (allowing trailing compass like "7 ave s") so leading "st"
+	// in "st marks pl" / "st nicholas ave" is never misread as Street.
+	const typeA = a.match(/\b(st|ave|blvd|pl|rd|dr|ln|way|sq)(?:\s+[nesw])?$/)?.[1] || '';
+	const typeB = b.match(/\b(st|ave|blvd|pl|rd|dr|ln|way|sq)(?:\s+[nesw])?$/)?.[1] || '';
 	if (typeA && typeB && typeA !== typeB) return false;
-	const stripType = (s: string) => s.replace(/\b(st|ave|blvd|pl|rd|dr|ln|way|sq)\b/g, '').replace(/\s+/g, ' ').trim();
+	const stripType = (s: string) =>
+		s.replace(/\b(st|ave|blvd|pl|rd|dr|ln|way|sq)(?=\s+[nesw]$|$)/g, '').replace(/\s+/g, ' ').trim();
 	const ca = stripType(a);
 	const cb = stripType(b);
 	if (ca && cb && (ca === cb || ca.replace(/\s+/g, '') === cb.replace(/\s+/g, ''))) return true;

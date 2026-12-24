@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import { classifyDohmhTenant, compactDohmhStatusCode } from '../src/lib/tenantStatus.js';
 import { diffAndArchiveVanishedTenants } from '../src/lib/tenantHistoryDiff.js';
+import { loadCondoUnitMap } from './lib/condo-map.mjs';
 
 function loadSocrataToken() {
 	if (process.env.SOCRATA_APP_TOKEN) return process.env.SOCRATA_APP_TOKEN.trim();
@@ -171,14 +172,15 @@ for (const f of shardFiles) {
 		}
 	}
 }
+const condoMap = loadCondoUnitMap('static/data');
 console.log(
-	`Collected ${targetBbls.size} commercial BBLs (${addrToBbl.size} address keys) across ${shardFiles.length} clusters.`
+	`Collected ${targetBbls.size} commercial BBLs (${addrToBbl.size} address keys, ${condoMap.billingToUnits.size} condo billing lots) across ${shardFiles.length} clusters.`
 );
 
 // Compact tuple per tenant:
 // [name, category, source ('R'=DOHMH, 'L'=DCWP, 'D'=DINING_OUT, 'G'=NYS_AG, 'C'=OCM), status ('a'=active,'r'=recent,'f'=former), lastDate]
 const byBbl = new Map();
-function addTenant(bbl, name, cat, src, status, date) {
+function addTenantDirect(bbl, name, cat, src, status, date) {
 	if (!targetBbls.has(bbl) || !name) return;
 	const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
 	if (!key || key.length < 2) return;
@@ -191,10 +193,16 @@ function addTenant(bbl, name, cat, src, status, date) {
 		!prev ||
 		rank[status] > rank[prev[3]] ||
 		(rank[status] === rank[prev[3]] &&
-			((date || '') > (prev[4] || '') ||
-				((date || '') === (prev[4] || '') && (srcPriority[src] || 0) > (srcPriority[prev[2]] || 0))))
+			((srcPriority[src] || 0) > (srcPriority[prev[2]] || 0) ||
+				((srcPriority[src] || 0) === (srcPriority[prev[2]] || 0) && (date || '') > (prev[4] || ''))))
 	) {
 		m.set(key, [name, cat, src, status, date || '']);
+	}
+}
+function addTenant(rawBbl, name, cat, src, status, date) {
+	const matchedBbls = condoMap.resolveTargetBbls(rawBbl, (b) => targetBbls.has(b));
+	for (const bbl of matchedBbls) {
+		addTenantDirect(bbl, name, cat, src, status, date);
 	}
 }
 
@@ -221,11 +229,13 @@ async function fetchWithRetry(url, attempts = 8) {
 async function fetchAll(baseUrl, select, extraParams = {}) {
 	const rows = [];
 	const limit = 50000;
+	const orderParam = extraParams.$group || extraParams.$order ? {} : { $order: ':id' };
 	for (let offset = 0; offset < 250000; offset += limit) {
 		const params = new URLSearchParams({
 			$select: select,
 			$limit: String(limit),
 			$offset: String(offset),
+			...orderParam,
 			...extraParams
 		});
 		const batch = await fetchWithRetry(`${baseUrl}?${params.toString()}`);
@@ -294,11 +304,13 @@ try {
 		'bbl,business_name,business_category,license_status,lic_expir_dd',
 		{ $where: "bbl IS NOT NULL AND business_name IS NOT NULL AND license_status = 'Active'" }
 	);
+	const todayIso = new Date().toISOString().slice(0, 10);
 	for (const r of dcwp) {
 		const bbl = String(r.bbl || '').split('.')[0].trim();
 		const name = cleanBusinessName(r.business_name);
 		const cat = String(r.business_category || 'Licensed Business').split(' - ')[0];
-		const dt = String(r.lic_expir_dd || '').slice(0, 10);
+		const rawDt = String(r.lic_expir_dd || '').slice(0, 10);
+		const dt = rawDt && rawDt > todayIso ? todayIso : rawDt;
 		addTenant(bbl, name, cat, 'L', 'a', dt);
 	}
 } catch (err) {
@@ -318,7 +330,7 @@ try {
 	for (const r of dining) {
 		const bbl = String(r.bbl || '').split('.')[0].trim();
 		const name = cleanBusinessName(r.assumed_name_s || r.business_legal_name);
-		if (!name || !targetBbls.has(bbl)) continue;
+		if (!name || condoMap.resolveTargetBbls(bbl, (b) => targetBbls.has(b)).length === 0) continue;
 		const cafeType = String(r.license_type || '').trim();
 		const cat = cafeType ? `Outdoor Dining (${cafeType})` : 'Outdoor Dining';
 		const dt = String(r.license_issue_date || '').slice(0, 10);
@@ -402,12 +414,19 @@ try {
 	console.warn('  NYS OCM fetch skipped:', err.message);
 }
 
+const fullByBbl = {};
 const out = {};
 const rank = { a: 3, r: 2, f: 1 };
+const srcOrder = { C: 5, D: 4, R: 3, G: 2, L: 1 };
 for (const [bbl, m] of byBbl.entries()) {
-	out[bbl] = [...m.values()]
-		.sort((a, b) => rank[b[3]] - rank[a[3]] || (b[4] || '').localeCompare(a[4] || ''))
-		.slice(0, 6);
+	const sorted = [...m.values()].sort(
+		(a, b) =>
+			rank[b[3]] - rank[a[3]] ||
+			(srcOrder[b[2]] || 0) - (srcOrder[a[2]] || 0) ||
+			(b[4] || '').localeCompare(a[4] || '')
+	);
+	fullByBbl[bbl] = sorted;
+	out[bbl] = sorted.slice(0, 6);
 }
 
 const outPath = 'static/data/nyc-tenants-index.json';
@@ -415,8 +434,8 @@ fs.writeFileSync(outPath, JSON.stringify({ syncedAt: new Date().toISOString(), b
 const sizeKb = Math.round(fs.statSync(outPath).size / 1024);
 console.log(`Wrote ${outPath}: ${Object.keys(out).length} BBLs (${sizeKb} KB uncompressed).`);
 
-// Append-only snapshot diff archive: preserve any DOHMH or Dining Out NYC restaurant
-// that vanished since the previous sync (closed or re-concepted under the same LLC).
+// Append-only snapshot diff archive: diff against the UNTRUNCATED fullByBbl map so active tenants
+// ranked #7+ on dense multi-tenant buildings are never falsely archived as vanished.
 const historyPath = 'static/data/nyc-tenants-history.json';
 let existingHistory = {};
 try {
@@ -427,7 +446,7 @@ try {
 }
 const diffed = diffAndArchiveVanishedTenants({
 	prevByBbl,
-	nextByBbl: out,
+	nextByBbl: fullByBbl,
 	existingHistory,
 	succeededSources
 });

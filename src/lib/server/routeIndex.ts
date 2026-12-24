@@ -6,7 +6,11 @@ import { getDiningHonorsIndex } from './diningHonorsIndex';
 import { getDiningRadarIndex } from './diningRadarIndex';
 import { getOpeningsIndex } from './openingsIndex';
 import { getClosingsIndex } from './closingsIndex';
-import { lookupCondoBillingBbl } from './condoUnitsIndex';
+import {
+	lookupCondoBillingBbl,
+	lookupCondoUnitsForBillingBbl,
+	resolveCondoBillingBblLive
+} from './condoUnitsIndex';
 
 export interface ResolvedBlockTarget {
 	cid: string;
@@ -48,7 +52,7 @@ interface RouteIndexData {
 }
 
 let indexCache: RouteIndexData | null = null;
-const dynamicBblCache = new Map<string, ResolvedBblRoute | null>();
+const dynamicBblCache = new Map<string, ResolvedBblRoute>();
 
 function resolveDataDir(): string | null {
 	const candidates = [
@@ -111,13 +115,33 @@ function distToLine(lng: number, lat: number, line: [number, number][]): number 
 }
 
 function normStreet(raw: string): string {
-	return raw
+	return (raw || '')
 		.toLowerCase()
-		.replace(/\bavenue of the americas\b/g, '6th ave')
+		.replace(/\bavenue of (?:the )?americas\b/g, '6 ave')
+		.replace(/\bfirst\b/g, '1')
+		.replace(/\bsecond\b/g, '2')
+		.replace(/\bthird\b/g, '3')
+		.replace(/\bfourth\b/g, '4')
+		.replace(/\bfifth\b/g, '5')
+		.replace(/\bsixth\b/g, '6')
+		.replace(/\bseventh\b/g, '7')
+		.replace(/\beighth\b/g, '8')
+		.replace(/\bninth\b/g, '9')
+		.replace(/\btenth\b/g, '10')
+		.replace(/\beleventh\b/g, '11')
+		.replace(/\btwelfth\b/g, '12')
+		.replace(/(\d+)(?:st|nd|rd|th)\b/g, '$1')
 		.replace(/\bstreet\b/g, 'st')
 		.replace(/\bavenue\b/g, 'ave')
+		.replace(/\bboulevard\b/g, 'blvd')
+		.replace(/\bplace\b/g, 'pl')
+		.replace(/\broad\b/g, 'rd')
+		.replace(/\bdrive\b/g, 'dr')
+		.replace(/\bparkway\b/g, 'pkwy')
 		.replace(/\bwest\b/g, 'w')
 		.replace(/\beast\b/g, 'e')
+		.replace(/\bnorth\b/g, 'n')
+		.replace(/\bsouth\b/g, 's')
 		.replace(/[^a-z0-9]/g, '');
 }
 
@@ -135,7 +159,16 @@ function ensureIndex(): RouteIndexData {
 
 	const dataDir = resolveDataDir();
 	if (!dataDir) {
-		indexCache = {
+		// Alias condo unit BBLs onto their parent billing BBLs (7501+) so all ~3,000 condo buildings
+	// resolve at 0ms without hitting live ArcGIS MapPLUTO.
+	for (const [unitBbl, route] of [...bblRoute.entries()]) {
+		const billing = lookupCondoBillingBbl(unitBbl);
+		if (billing && !bblRoute.has(billing)) {
+			bblRoute.set(billing, route);
+		}
+	}
+
+	indexCache = {
 			clusterById,
 			clusterBySlug,
 			clustersFeatures,
@@ -274,6 +307,15 @@ function ensureIndex(): RouteIndexData {
 		}
 	}
 
+	// Alias condo unit BBLs onto their parent billing BBLs (7501+) so all ~3,000 condo buildings
+	// resolve at 0ms without hitting live ArcGIS MapPLUTO.
+	for (const [unitBbl, route] of [...bblRoute.entries()]) {
+		const billing = lookupCondoBillingBbl(unitBbl);
+		if (billing && !bblRoute.has(billing)) {
+			bblRoute.set(billing, route);
+		}
+	}
+
 	indexCache = {
 		clusterById,
 		clusterBySlug,
@@ -316,6 +358,10 @@ export function resolveBblRouteFast(bbl: string): ResolvedBblRoute | null {
 	const parent = lookupCondoBillingBbl(clean);
 	if (parent) {
 		const hit = idx.bblRoute.get(parent);
+		if (hit) return hit;
+	}
+	for (const unit of lookupCondoUnitsForBillingBbl(clean)) {
+		const hit = idx.bblRoute.get(unit);
 		if (hit) return hit;
 	}
 	if (dynamicBblCache.has(clean)) return dynamicBblCache.get(clean) ?? null;
@@ -391,7 +437,14 @@ export async function resolveBblRoute(bbl: string): Promise<ResolvedBblRoute | n
 	const fast = resolveBblRouteFast(clean);
 	if (fast) return fast;
 
-	const parentBbl = lookupCondoBillingBbl(clean) || clean;
+	const parentBbl = (await resolveCondoBillingBblLive(clean)) || lookupCondoBillingBbl(clean) || clean;
+	if (parentBbl !== clean) {
+		const parentFast = resolveBblRouteFast(parentBbl);
+		if (parentFast) {
+			dynamicBblCache.set(clean, parentFast);
+			return parentFast;
+		}
+	}
 	try {
 		const url =
 			'https://services5.arcgis.com/GfwWNkhOj9bNBqoJ/arcgis/rest/services/MAPPLUTO/FeatureServer/0/query?' +
@@ -420,7 +473,6 @@ export async function resolveBblRoute(bbl: string): Promise<ResolvedBblRoute | n
 			const streetPart = addr.replace(/^\d+[A-Z]?(?:-\d+[A-Z]?)?\s+/i, '').trim();
 			const blk = resolveNearestBlockByCoord(lng, lat, streetPart);
 			if (!blk) {
-				dynamicBblCache.set(clean, null);
 				return null;
 			}
 			const resolved: ResolvedBblRoute = {
@@ -433,6 +485,7 @@ export async function resolveBblRoute(bbl: string): Promise<ResolvedBblRoute | n
 				blockHref: blk.href
 			};
 			dynamicBblCache.set(clean, resolved);
+			if (parentBbl !== clean) dynamicBblCache.set(parentBbl, resolved);
 			return resolved;
 		} finally {
 			clearTimeout(timer);

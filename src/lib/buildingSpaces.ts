@@ -142,7 +142,7 @@ export function extractAddressFloorHint(raw: string | null | undefined): Address
 	const s = String(raw || '').trim();
 	if (!s) return 'unknown';
 	if (
-		/\b(?:suite|ste|floor|fl|room|rm|apt|unit)\s*\.?\s*[2-9]\d*[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*[2-9]\d{0,3}[a-z]?\b|\bmezzanine\b/i.test(
+		/\b(?:suite|ste|floor|fl|room|rm|apt)\s*\.?\s*(?:[2-9]\d*|1\d+)[a-z]?\b|\bunit\s*\.?\s*(?:[2-9]\d*|1\d{2,})[a-z]?\b|\b[2-9](?:nd|rd|th)\s+(?:floor|fl)\b|\b1\d(?:th)?\s+(?:floor|fl)\b|#\s*(?:[2-9]\d{0,3}|1\d{2,3})[a-z]?\b|\bmezzanine\b/i.test(
 			s
 		)
 	) {
@@ -439,7 +439,7 @@ export function matchAddressToFrontage(
 			}
 		}
 
-		// 3. House-number range inclusion on the same street
+		// 3. House-number range inclusion on the same street (preserving odd/even street parity)
 		if (norm.houseRange) {
 			const [lo, hi] = norm.houseRange;
 			const sameStreet = frontages.filter(
@@ -448,7 +448,10 @@ export function matchAddressToFrontage(
 			if (hi > lo) {
 				// Input is a range (e.g. "87-89 MacDougal St"): if it covers multiple bays, treat as ambiguous (lot-wide)
 				const covered = sameStreet.filter(
-					(f) => f.houseRange![0] >= lo && f.houseRange![1] <= hi
+					(f) =>
+						f.houseRange![0] % 2 === lo % 2 &&
+						f.houseRange![0] >= lo &&
+						f.houseRange![1] <= hi
 				);
 				if (covered.length === 1) {
 					matched.set(covered[0].compactKey, covered[0]);
@@ -456,9 +459,13 @@ export function matchAddressToFrontage(
 					return null;
 				}
 			} else {
-				// Input is a single number (e.g. "87 MacDougal St"): check if a single range bay covers it
+				// Input is a single number (e.g. "87 MacDougal St"): check if a single same-parity range bay covers it
 				const covering = sameStreet.filter(
-					(f) => f.houseRange![1] > f.houseRange![0] && lo >= f.houseRange![0] && lo <= f.houseRange![1]
+					(f) =>
+						f.houseRange![1] > f.houseRange![0] &&
+						f.houseRange![0] % 2 === lo % 2 &&
+						lo >= f.houseRange![0] &&
+						lo <= f.houseRange![1]
 				);
 				if (covering.length === 1) {
 					matched.set(covering[0].compactKey, covering[0]);
@@ -572,7 +579,10 @@ export function extractBuildingFrontages(opts: {
 				if (!norm.houseRange || norm.houseRange[0] !== norm.houseRange[1]) continue;
 				const ranges = lotRangesByStreet.get(norm.compactStreetKey) || [];
 				const inLotRange = ranges.some(
-					([lo, hi]) => norm.houseRange![0] >= lo && norm.houseRange![0] <= hi
+					([lo, hi]) =>
+						norm.houseRange![0] % 2 === lo % 2 &&
+						norm.houseRange![0] >= lo &&
+						norm.houseRange![0] <= hi
 				);
 				if (!inLotRange) continue;
 			}
@@ -650,12 +660,17 @@ export function resolveFocusedFrontage(
 	const raw = String(spaceParam || '').trim();
 	if (!raw) return null;
 	const cleanSlug = raw.toLowerCase().replace(/[^a-z0-9-]+/g, '');
-	const normParam = normalizeFrontageAddress(raw.replace(/-/g, ' '));
+	// Match exact slug first (handles Queens hyphenated house numbers like "82-15-roosevelt-ave" cleanly)
+	const slugMatch = frontages.find((f) => f.slug === cleanSlug);
+	if (slugMatch) return slugMatch.isPrimary ? null : slugMatch;
+
+	// Preserve leading Queens hyphenated numbers (e.g. "82-15-roosevelt-ave" -> "82-15 roosevelt ave")
+	const queensPreserved = raw.replace(/^(\d+-\d+)-/, '$1 ').replace(/-/g, ' ');
+	const normParam =
+		normalizeFrontageAddress(queensPreserved) || normalizeFrontageAddress(raw.replace(/-/g, ' '));
 
 	const matched = frontages.find(
-		(f) =>
-			f.slug === cleanSlug ||
-			(normParam && (f.key === normParam.key || f.compactKey === normParam.compactKey))
+		(f) => normParam && (f.key === normParam.key || f.compactKey === normParam.compactKey)
 	);
 	if (!matched || matched.isPrimary) return null;
 	return matched;

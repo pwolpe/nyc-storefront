@@ -522,6 +522,8 @@ export function resolveSideBySideHeroSelection(opts: {
 	const chosenSvCand =
 		pickedSv && pickedSv.type === 'street' && pickedSv.streetView ? pickedSv : primaryStreet;
 
+	const modelExplicitlyRejectedPlaces =
+		opts.modelChoice != null && raw.bestPlacePhotoIndex === null;
 	const pickedPlace =
 		typeof raw.bestPlacePhotoIndex === 'number' && Number.isInteger(raw.bestPlacePhotoIndex)
 			? byIdx.get(raw.bestPlacePhotoIndex)
@@ -529,14 +531,18 @@ export function resolveSideBySideHeroSelection(opts: {
 	const chosenPlaceCand =
 		pickedPlace && pickedPlace.type === 'place' && pickedPlace.placePhotoName
 			? pickedPlace
-			: placeCands[0] ?? null;
+			: modelExplicitlyRejectedPlaces
+				? null
+				: placeCands[0] ?? null;
 
 	const rawKind = String(raw.bestPlacePhotoKind || '').toLowerCase().trim();
 	const bestPlacePhotoKind: BestPlacePhotoKind =
 		rawKind === 'exterior' || rawKind === 'doorway' || rawKind === 'interior' ? rawKind : 'other';
 
 	const streetViewBlocked = Boolean(raw.streetViewBlocked) || !chosenSvCand;
-	const bestPlacePhotoName = chosenPlaceCand?.placePhotoName ?? opts.fallbackPlacePhotoName ?? null;
+	const bestPlacePhotoName =
+		chosenPlaceCand?.placePhotoName ??
+		(modelExplicitlyRejectedPlaces ? null : opts.fallbackPlacePhotoName ?? null);
 	const bestPlaceIsExterior = bestPlacePhotoKind === 'exterior' || bestPlacePhotoKind === 'doorway';
 
 	let recommendedMode: 'street' | 'live' =

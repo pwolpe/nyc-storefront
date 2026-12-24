@@ -1113,7 +1113,8 @@
 	});
 
 	const focusedFrontage = $derived.by(() => {
-		const resolved = resolveFocusedFrontage(buildingFrontages, rawSpaceParam);
+		const effectiveFrontages = spaceLedger?.frontages ?? buildingFrontages;
+		const resolved = resolveFocusedFrontage(effectiveFrontages, rawSpaceParam);
 		if (resolved) return resolved;
 		// When landing from a business search (?tenant=Pastis, ?tenant=Dame) without ?space=,
 		// resolve its exact non-primary doorway synchronously so both search entry paths match.
@@ -1128,13 +1129,16 @@
 		const normPrimary = normalizeFrontageAddress(ssrDossier.address);
 		if (
 			(normPrimary && normPrimary.slug === cleanSlug) ||
-			buildingFrontages.some((f) => f.isPrimary && f.slug === cleanSlug)
+			effectiveFrontages.some((f) => f.isPrimary && f.slug === cleanSlug)
 		) {
 			return null;
 		}
 		// Only allow SSR/pre-hydration fallback before client liveSignals (carrying Marshal eviction doorways) load
 		if (liveSignals.loadedClosings) return null;
-		const normParam = normalizeFrontageAddress(rawSpaceParam.replace(/-/g, ' '));
+		const queensPreserved = rawSpaceParam.replace(/^(\d+-\d+)-/, '$1 ').replace(/-/g, ' ');
+		const normParam =
+			normalizeFrontageAddress(queensPreserved) ||
+			normalizeFrontageAddress(rawSpaceParam.replace(/-/g, ' '));
 		if (normParam && (!normPrimary || normParam.compactKey !== normPrimary.compactKey)) {
 			return {
 				...normParam,
@@ -5060,7 +5064,7 @@
 						{dossier}
 						aliases={data.initialAliases || []}
 						liveReconciliation={closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial ? null : liveReconciliation}
-						livePlaces={isSpaceScopedView && focusedSpace?.livePlaces.length ? focusedSpace.livePlaces : activeLivePlaces}
+						livePlaces={isSpaceScopedView ? (focusedSpace?.livePlaces ?? []) : activeLivePlaces}
 						tenantResolution={activeTenantResolution}
 						{visionAudit}
 						focusedTenant={heroFeaturedTenantName || focusedTenant || null}

@@ -5,10 +5,12 @@ import {
 	cleanPlaceDisplayName,
 	foldTenantName,
 	isGenericStorefrontName,
-	isPlaceVerifiedGroundFloor
+	isPlaceVerifiedGroundFloor,
+	tenantNamesMatch
 } from '$lib/tenantStatus';
 import { isRealGroundFloorPlace } from '$lib/stackingPlan';
 import { lotTruthCache } from './briefCache';
+import { expandCondoRelatedBbls } from './condoUnitsIndex';
 import { getDiningHonorsIndex } from './diningHonorsIndex';
 import { getDiningRadarIndex } from './diningRadarIndex';
 import { buildingHref } from '$lib/urls';
@@ -180,17 +182,28 @@ export function lookupPrebakedTenants(bbls: Iterable<string>): Record<string, Bl
 
 	for (const raw of bbls) {
 		const bbl = (raw || '').split('.')[0].trim();
-		const rows = db[bbl];
-		if (!rows || rows.length === 0) continue;
+		const related = expandCondoRelatedBbls(bbl);
+		const merged: TenantRecord[] = [];
+		const seenNames: string[] = [];
+		for (const candidateBbl of related) {
+			const rows = db[candidateBbl];
+			if (!rows || rows.length === 0) continue;
+			for (const [name, category, src, st, dt] of rows) {
+				if (seenNames.some((prev) => tenantNamesMatch(prev, name))) continue;
+				seenNames.push(name);
+				merged.push({
+					name,
+					category,
+					source: SOURCE_CODE_MAP[src] || 'DCWP',
+					// Self-heal uninspected DOHMH rows (src === 'R' with blank date) as active
+					status: src === 'R' && !dt ? 'active' : statusMap[st] || 'active',
+					lastDate: dt || null
+				});
+			}
+		}
+		if (merged.length === 0) continue;
 		out[bbl] = {
-			tenants: rows.map(([name, category, src, st, dt]) => ({
-				name,
-				category,
-				source: SOURCE_CODE_MAP[src] || 'DCWP',
-				// Self-heal uninspected DOHMH rows (src === 'R' with blank date) as active
-				status: src === 'R' && !dt ? 'active' : statusMap[st] || 'active',
-				lastDate: dt || null
-			})),
+			tenants: merged,
 			vacantYears: 0,
 			vacantSinceYear: null,
 			priorActivity: null
@@ -264,21 +277,17 @@ export function enrichBlockTenantsWithHonorsAndPlaces(
 		const bbl = String(raw || '').split('.')[0].trim();
 		if (!/^[1-5]\d{9}$/.test(bbl)) continue;
 
-		const honors = honorsDb[bbl];
-		const radar = radarDb.get(bbl);
-		const lotTruth = lotTruthCache.get(bbl);
+		const related = expandCondoRelatedBbls(bbl);
+		const honors = related.flatMap((rb) => honorsDb[rb] || []);
+		const radar = related.flatMap((rb) => radarDb.get(rb) || []);
+		const lotTruth = related.map((rb) => lotTruthCache.get(rb)).find(Boolean) ?? null;
 
-		if (!honors?.length && !radar?.length && !lotTruth?.clientPlaces?.length) continue;
+		if (!honors.length && !radar.length && !lotTruth?.clientPlaces?.length) continue;
 
 		const info = ensure(bbl);
-		const foldKey = (s: string) => foldTenantName(s);
 		const findExistingIdx = (name: string) => {
-			const k = foldKey(name);
-			if (!k) return -1;
-			return info.tenants.findIndex((t) => {
-				const tk = foldKey(t.name);
-				return tk === k || (tk.length >= 5 && k.length >= 5 && (tk.includes(k) || k.includes(tk)));
-			});
+			if (!name) return -1;
+			return info.tenants.findIndex((t) => tenantNamesMatch(t.name, name));
 		};
 
 		// 1. Michelin / James Beard honors — always bubble to front and tag with honor tier
@@ -315,14 +324,15 @@ export function enrichBlockTenantsWithHonorsAndPlaces(
 		}
 
 		// 2. Dining Radar (just opened / liquor pending)
-		if (radar?.length) {
+		if (radar.length) {
 			for (const r of radar) {
 				if (!r.name || findExistingIdx(r.name) !== -1) continue;
+				const isPending = r.stage === 'liquor_pending';
 				info.tenants.push({
 					name: r.name,
-					category: r.stage === 'liquor_pending' ? 'Restaurant (Liquor Pending)' : 'Restaurant',
-					source: 'DOHMH',
-					status: 'active',
+					category: isPending ? 'Restaurant (Liquor Pending)' : 'Restaurant',
+					source: isPending ? 'SLA_PENDING' : 'DOHMH',
+					status: isPending ? 'recent' : 'active',
 					lastDate: r.date || null
 				});
 			}

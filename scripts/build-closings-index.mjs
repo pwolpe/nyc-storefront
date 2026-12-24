@@ -17,6 +17,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { loadCondoUnitMap } from './lib/condo-map.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DATA_DIR = path.join(ROOT, 'static', 'data');
@@ -80,7 +81,10 @@ function normAddr(raw) {
 		.replace(/\bNORTH\b/g, 'N')
 		.replace(/\bSOUTH\b/g, 'S')
 		.replace(/(\d+)(ST|ND|RD|TH)\b/g, '$1')
-		.replace(/\b(?:SUITE|STE|APT|UNIT|FL|FLOOR|ROOM|RM|STORE|PORTION|BASEMENT|CELLAR)\b.*$/i, '')
+		.replace(
+			/\b(?:SUITE|STE|APT|UNIT|FL|FLR|FLOOR|ROOM|RM|STORE|STORES|SPACE|GROUND|GRND|GRD|1ST|2ND|3RD|PORTION|BASEMENT|BSMT|CELLAR|REAR|FRONT|CORNER|NORTH|SOUTH|EAST|WEST)\b.*$/i,
+			''
+		)
 		.replace(/[^A-Z0-9 ]/g, ' ')
 		.replace(/\s+/g, ' ')
 		.trim();
@@ -284,7 +288,10 @@ for (const feat of clustersFile.clusters.features) {
 for (const [bbl, rec] of [...occupiedByBbl.entries()]) {
 	if (rec.occupiedCount <= 0) occupiedByBbl.delete(bbl);
 }
-console.log(`Loaded ${occupiedByBbl.size} DOF-${dofYear} occupied commercial BBLs across 349 clusters.`);
+const condoMap = loadCondoUnitMap(DATA_DIR);
+console.log(
+	`Loaded ${occupiedByBbl.size} DOF-${dofYear} occupied commercial BBLs (${condoMap.billingToUnits.size} condo billing mappings) across 349 clusters.`
+);
 
 // Load existing openings index so we don't flag a building that ALREADY has a newer opening/reopening
 let openingsByBbl = {};
@@ -364,9 +371,11 @@ const candidatesByBbl = new Map(); // bbl -> { bbl, address, borough, raw: [], m
 function addCandidate(bbl, src, dateIso, text, kind, label, detail, extra = {}) {
 	const meta = occupiedByBbl.get(bbl);
 	if (!meta) return;
-	// If there is ALREADY a newer opening/reopening signal after this closing date, skip!
+	// If there is ALREADY a newer opening/reopening signal after this closing date, skip —
+	// but never let a blank-date SLA opening on a vacant bay suppress a real closing on an occupied bay.
 	const openSig = openingsByBbl[bbl];
-	if (openSig && (!openSig.date || openSig.date >= dateIso)) return;
+	const isSplitLot = meta.totalCount >= 2 && meta.vacantCount > 0;
+	if (openSig && ((openSig.date && openSig.date >= dateIso) || (!openSig.date && !isSplitLot))) return;
 
 	let cur = candidatesByBbl.get(bbl);
 	if (!cur) {
@@ -416,14 +425,19 @@ for (const r of marshalRows) {
 		const mapped = bblByBoroAddr.get(`${bc}:${normAddr(r.eviction_address)}`);
 		if (mapped) bbl = mapped;
 	}
-	if (!occupiedByBbl.has(bbl)) continue;
+	const targetBblsForMarshal = occupiedByBbl.has(bbl)
+		? [bbl]
+		: condoMap.resolveTargetBbls(bbl, (b) => occupiedByBbl.has(b));
+	if (targetBblsForMarshal.length === 0) continue;
 
 	// City Marshal records (6z8x-wfk4) do NOT name the evicted tenant — only the address/unit.
 	// Never guess a tenant name from another licensed business on the same tax lot (which falsely
 	// blames open corner/neighboring storefronts when an unlicensed shop next door is locked out).
 	const label = formatMarshalEvictionLabel(fullDesc);
 	const detail = `NYC City Marshal executed commercial lockout on ${dateIso}${cleanApt ? ` (${cleanApt})` : ''}`;
-	addCandidate(bbl, 'MARSHAL', dateIso, fullDesc, 'evicted', label, detail, { marshalDesc: fullDesc });
+	addCandidate(targetBblsForMarshal[0], 'MARSHAL', dateIso, fullDesc, 'evicted', label, detail, {
+		marshalDesc: fullDesc
+	});
 	marshalMatched++;
 }
 
@@ -452,10 +466,13 @@ for (const [camis, r] of latestClosedByCamis.entries()) {
 		const mapped = bblByBoroAddr.get(`${bc}:${normAddr(`${r.building || ''} ${r.street || ''}`)}`);
 		if (mapped) bbl = mapped;
 	}
-	if (!occupiedByBbl.has(bbl)) continue;
+	const targetBblsForDohmh = occupiedByBbl.has(bbl)
+		? [bbl]
+		: condoMap.resolveTargetBbls(bbl, (b) => occupiedByBbl.has(b));
+	if (targetBblsForDohmh.length === 0) continue;
 	const dba = cleanName(r.dba) || 'Restaurant';
 	addCandidate(
-		bbl,
+		targetBblsForDohmh[0],
 		'DOHMH',
 		r.dateIso,
 		`${dba}: Closed by DOHMH (${r.dateIso}, no reopening recorded)`,
@@ -486,8 +503,10 @@ for (const r of slaInactiveRows) {
 	if (activeSlaAddrSet.has(addrKey)) continue; // Active or pending replacement license exists!
 	const bbl = bblByBoroAddr.get(addrKey);
 	if (!bbl || !occupiedByBbl.has(bbl)) continue;
-	// If DOHMH inspected this BBL as OPEN after the SLA expiration date, it's still operating (just without liquor)
-	const dohmhAfter = dohmhActiveByBbl.get(bbl);
+	// If DOHMH inspected this BBL (or its parent condo billing BBL) as OPEN after the SLA expiration date, it's still operating
+	const billingBblForSla = condoMap.unitToBilling.get(bbl);
+	const dohmhAfter =
+		dohmhActiveByBbl.get(bbl) || (billingBblForSla ? dohmhActiveByBbl.get(billingBblForSla) : undefined);
 	if (dohmhAfter && dohmhAfter > dateIso) {
 		slaSkippedStillOpen++;
 		continue;

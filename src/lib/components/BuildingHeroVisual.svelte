@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import 'maplibre-gl/dist/maplibre-gl.css';
 	import type {
 		BuildingDossier,
@@ -64,6 +64,9 @@
 	let aiPlaceImgFailed = $state(false);
 	let heroSelection = $state<HeroPhotoSelectionResponse | null>(null);
 	let heroSelectionScopeKey = $state('');
+	let heroHoldActive = $state(false);
+	let crossfadeUnderlaySrc = $state<string | null>(null);
+	let crossfadeTimer: ReturnType<typeof setTimeout> | null = null;
 	let historicPhoto = $state<HistoricPhotoResponse | null>(null);
 	let historicImgFailed = $state(false);
 	let wipePct = $state(50);
@@ -139,7 +142,44 @@
 
 	function selectMode(next: ViewMode) {
 		userPickedMode = true;
+		heroHoldActive = false;
+		crossfadeUnderlaySrc = null;
 		mode = next;
+	}
+
+	function preloadImageUrl(src: string | null | undefined, timeoutMs = 1200): Promise<void> {
+		if (!src || typeof Image === 'undefined') return Promise.resolve();
+		return new Promise((resolve) => {
+			let settled = false;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(t);
+				resolve();
+			};
+			const t = setTimeout(done, timeoutMs);
+			const img = new Image();
+			img.onload = done;
+			img.onerror = done;
+			img.src = src;
+			if (img.complete) done();
+		});
+	}
+
+	function buildStreetViewSrcFromChoice(sv: HeroPhotoSelectionResponse['bestStreetView']): string | null {
+		if (!sv) return null;
+		if ((sv.provider === 'mapillary' || sv.provider === 'kartaview') && sv.imageUrl) {
+			return sv.imageUrl;
+		}
+		const params = new URLSearchParams();
+		if (sv.panoId) params.set('pano', sv.panoId);
+		if (sv.heading != null && Number.isFinite(sv.heading)) params.set('heading', String(sv.heading));
+		if (sv.pitch != null && Number.isFinite(sv.pitch)) params.set('pitch', String(sv.pitch));
+		if (sv.cameraLat != null && sv.cameraLng != null) {
+			params.set('lat', String(sv.cameraLat));
+			params.set('lng', String(sv.cameraLng));
+		}
+		return `/api/streetview?${params.toString()}`;
 	}
 
 	// Reset cleanly when switching buildings; auto-probe alternates if primary Street View is unavailable
@@ -158,6 +198,9 @@
 		aiSvFailed = false;
 		aiPlaceImgFailed = false;
 		heroSelection = null;
+		heroSelectionScopeKey = '';
+		heroHoldActive = false;
+		crossfadeUnderlaySrc = null;
 		heroSelectionScopeKey = '';
 		historicImgFailed = false;
 		wipePct = 50;
@@ -297,6 +340,8 @@
 			aiPlaceImgFailed = false;
 			heroSelection = null;
 			heroSelectionScopeKey = '';
+			heroHoldActive = false;
+			crossfadeUnderlaySrc = null;
 			altIndex = -1;
 			mode = dossier.streetViewAvailable ? 'street' : 'parcel';
 		}
@@ -335,30 +380,54 @@
 	);
 
 	// Single authoritative AI Hero Photo Selector: fires ONCE per (bbl, focusAddress, focusedTenant, primaryPanoId).
-	// The server directly fetches all 10 fresh Google Places photos + doorway/alternate Street View + Mapillary + KartaView
-	// and compares them side-by-side in one multimodal LLM call (cached 30d server + 1h client).
+	// Best-practice UX: hold a calm architectural shimmer for up to 1.6s while hero-photo resolves (covers 100% of
+	// cached hits + fast cold calls with ZERO photo swap), preloading primary Street View in memory as fallback;
+	// if a slow cold call finishes after the hold, preload the winning image and crossfade smoothly with zero flash.
+	const HERO_HOLD_MS = 1600;
+
 	$effect(() => {
 		const targetBbl = dossier.bbl;
-		if (!/^[1-5]\d{9}$/.test(targetBbl)) return;
-		if (dossier.lat === null && dossier.lng === null) return;
+		if (!/^[1-5]\d{9}$/.test(targetBbl)) {
+			heroHoldActive = false;
+			return;
+		}
+		if (dossier.lat === null && dossier.lng === null) {
+			heroHoldActive = false;
+			return;
+		}
 
 		const scopeKey = activeHeroScopeKey;
 		const cleanFocusAddr = (focusAddress || '').trim();
 		const cleanTenant = (focusedTenant || '').trim();
 
-		const applyResult = (res: HeroPhotoSelectionResponse) => {
+		const commitResult = (res: HeroPhotoSelectionResponse, previousVisibleSrc: string | null) => {
+			const nextPlaceName = res.bestPlacePhotoName || primaryLivePlace?.photoName || null;
+			const willSwitchToLive =
+				!userPickedMode &&
+				res.recommendedMode === 'live' &&
+				Boolean(nextPlaceName) &&
+				!placeImgFailed &&
+				(mode === 'street' || mode === 'parcel');
+			const nextSrc = willSwitchToLive && nextPlaceName
+				? `/api/place-photo?name=${encodeURIComponent(nextPlaceName)}`
+				: buildStreetViewSrcFromChoice(res.bestStreetView);
+
+			if (previousVisibleSrc && nextSrc && previousVisibleSrc !== nextSrc) {
+				crossfadeUnderlaySrc = previousVisibleSrc;
+				if (crossfadeTimer) clearTimeout(crossfadeTimer);
+				crossfadeTimer = setTimeout(() => {
+					crossfadeUnderlaySrc = null;
+					crossfadeTimer = null;
+				}, 360);
+			}
+
 			heroSelection = res;
 			heroSelectionScopeKey = scopeKey;
 			aiSvFailed = false;
 			aiPlaceImgFailed = false;
-			const resolvedPhoto = res.bestPlacePhotoName || primaryLivePlace?.photoName || null;
-			if (
-				!userPickedMode &&
-				res.recommendedMode === 'live' &&
-				resolvedPhoto &&
-				!placeImgFailed &&
-				(mode === 'street' || mode === 'parcel')
-			) {
+			heroHoldActive = false;
+
+			if (willSwitchToLive) {
 				mode = 'live';
 			} else if (
 				!userPickedMode &&
@@ -372,11 +441,26 @@
 
 		const cached = heroPhotoClientCache.get(scopeKey);
 		if (cached) {
-			applyResult(cached);
+			untrack(() => commitResult(cached, null));
 			return;
 		}
 
 		const controller = new AbortController();
+		const alreadyPicked = untrack(() => userPickedMode);
+		heroHoldActive = !alreadyPicked;
+
+		// Silently preload primary Street View during the 1.6s hold so fallback reveal is instantaneous
+		const initialSvSrc = untrack(() => (dossier.streetViewAvailable ? svImageSrc : null));
+		if (initialSvSrc) {
+			void preloadImageUrl(initialSvSrc, HERO_HOLD_MS);
+		}
+
+		const holdTimer = setTimeout(() => {
+			if (!controller.signal.aborted) {
+				heroHoldActive = false;
+			}
+		}, HERO_HOLD_MS);
+
 		fetch('/api/ai/hero-photo', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -400,18 +484,51 @@
 			})
 		})
 			.then((r) => (r.ok ? (r.json() as Promise<HeroPhotoSelectionResponse>) : null))
-			.then((res) => {
-				if (!controller.signal.aborted && res && res.bbl === targetBbl && res.configured) {
-					heroPhotoClientCache.set(scopeKey, res);
-					applyResult(res);
+			.then(async (res) => {
+				if (controller.signal.aborted) return;
+				if (!res || res.bbl !== targetBbl || !res.configured) {
+					clearTimeout(holdTimer);
+					heroHoldActive = false;
+					return;
 				}
+				heroPhotoClientCache.set(scopeKey, res);
+
+				// Preload winning photo in memory before revealing or crossfading so there is zero blank flash
+				const resolvedPhoto = res.bestPlacePhotoName || primaryLivePlace?.photoName || null;
+				const nextUrl =
+					res.recommendedMode === 'live' && resolvedPhoto
+						? `/api/place-photo?name=${encodeURIComponent(resolvedPhoto)}`
+						: buildStreetViewSrcFromChoice(res.bestStreetView);
+				if (nextUrl) {
+					await preloadImageUrl(nextUrl, 1200);
+				}
+				if (controller.signal.aborted) return;
+
+				clearTimeout(holdTimer);
+				const prevVisible =
+					!heroHoldActive && !userPickedMode
+						? mode === 'live'
+							? placePhotoSrc
+							: mode === 'street'
+								? svImageSrc
+								: null
+						: null;
+				commitResult(res, prevVisible);
 			})
-			.catch(() => {});
+			.catch(() => {
+				clearTimeout(holdTimer);
+				if (!controller.signal.aborted) heroHoldActive = false;
+			});
 
 		return () => {
+			clearTimeout(holdTimer);
 			controller.abort();
 		};
 	});
+
+	const showHeroShimmer = $derived(
+		heroHoldActive && !userPickedMode && (mode === 'street' || mode === 'live')
+	);
 
 	const livePhotoCaption = $derived.by(() => {
 		if (!effectiveLivePlaceMeta) return 'LIVE STOREFRONT PHOTO';
@@ -884,6 +1001,7 @@
 
 	onDestroy(() => {
 		altAbort?.abort();
+		if (crossfadeTimer) clearTimeout(crossfadeTimer);
 		if (mapInstance) {
 			mapInstance.remove();
 			mapInstance = null;
@@ -1120,32 +1238,48 @@
 				<span class="compare-tag is-right">{shortCaptureDate ? `TODAY · ${shortCaptureDate.toUpperCase()}` : 'TODAY'}</span>
 				<div class="hv-caption">NYC MUNICIPAL ARCHIVES · DRAG TO COMPARE</div>
 			</div>
+		{:else if showHeroShimmer}
+			<div class="hv-shimmer" aria-busy="true" aria-label="Loading storefront photo">
+				<div class="hv-caption hv-shimmer-caption">LOADING STOREFRONT VIEW…</div>
+			</div>
 		{:else if mode === 'live' && placePhotoSrc}
-			<img
-				src={placePhotoSrc}
-				alt="Live storefront photo of {effectiveLivePlaceMeta?.name || dossier.address}"
-				class="sv-img"
-				onerror={() => {
-					if (
-						effectiveAiPlacePhotoName &&
-						primaryLivePlace?.photoName &&
-						primaryLivePlace.photoName !== effectiveAiPlacePhotoName
-					) {
-						aiPlaceImgFailed = true;
-						return;
-					}
-					placeImgFailed = true;
-					mode = hasStreetTab ? 'street' : 'parcel';
-				}}
-			/>
+			{#if crossfadeUnderlaySrc}
+				<img src={crossfadeUnderlaySrc} alt="" aria-hidden="true" class="sv-img sv-underlay" />
+			{/if}
+			{#key placePhotoSrc}
+				<img
+					src={placePhotoSrc}
+					alt="Live storefront photo of {effectiveLivePlaceMeta?.name || dossier.address}"
+					class="sv-img"
+					class:sv-fade-in={Boolean(crossfadeUnderlaySrc || activeHeroSelection)}
+					onerror={() => {
+						if (
+							effectiveAiPlacePhotoName &&
+							primaryLivePlace?.photoName &&
+							primaryLivePlace.photoName !== effectiveAiPlacePhotoName
+						) {
+							aiPlaceImgFailed = true;
+							return;
+						}
+						placeImgFailed = true;
+						mode = hasStreetTab ? 'street' : 'parcel';
+					}}
+				/>
+			{/key}
 			<div class="hv-caption">{livePhotoCaption}</div>
 		{:else if mode === 'street' && hasStreetTab}
-			<img
-				src={svImageSrc}
-				alt="Street View facade of {dossier.address}"
-				class="sv-img"
-				onerror={handleStreetImgError}
-			/>
+			{#if crossfadeUnderlaySrc}
+				<img src={crossfadeUnderlaySrc} alt="" aria-hidden="true" class="sv-img sv-underlay" />
+			{/if}
+			{#key svImageSrc}
+				<img
+					src={svImageSrc}
+					alt="Street View facade of {dossier.address}"
+					class="sv-img"
+					class:sv-fade-in={Boolean(crossfadeUnderlaySrc || activeHeroSelection)}
+					onerror={handleStreetImgError}
+				/>
+			{/key}
 			<div class="hv-footer">
 				<div class="hv-caption">{svDateLabel}</div>
 				{#if dossier.lat !== null && dossier.lng !== null && (!altLoaded || totalStreetViews > 1 || (usableAltViews.length === 0 && primaryUsable))}
@@ -1433,6 +1567,47 @@
 		height: 100%;
 		object-fit: cover;
 		display: block;
+	}
+
+	.sv-underlay {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		pointer-events: none;
+	}
+
+	.sv-fade-in {
+		position: relative;
+		z-index: 2;
+		animation: heroFadeIn 0.28s ease-out both;
+	}
+
+	@keyframes heroFadeIn {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+
+	.hv-shimmer {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		background: linear-gradient(110deg, #e7e6e0 8%, #f2f1ec 18%, #e7e6e0 33%);
+		background-size: 200% 100%;
+		animation: heroShimmer 1.35s linear infinite;
+	}
+
+	.hv-shimmer-caption {
+		opacity: 0.72;
+	}
+
+	@keyframes heroShimmer {
+		to {
+			background-position-x: -200%;
+		}
 	}
 
 	.map-canvas {

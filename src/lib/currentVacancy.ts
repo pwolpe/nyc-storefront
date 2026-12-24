@@ -6,6 +6,7 @@ import type {
 	SegmentDetail,
 	SegmentSummary
 } from './types';
+import { normalizeFrontageAddress } from './buildingSpaces.ts';
 
 export interface CurrentVacancySignals {
 	openingsByBbl?: Record<string, OpeningSignal>;
@@ -278,31 +279,9 @@ export function formatMarshalEvictionLabel(rawText: string | null | undefined): 
 }
 
 function normalizeFrontageKey(raw: string | null | undefined): { num: string; street: string } | null {
-	let s = String(raw || '')
-		.toUpperCase()
-		.replace(/\bST\s+REET\b/g, 'STREET')
-		.replace(/\bAVENUE OF THE AMERICAS\b/g, '6 AVE')
-		.replace(/\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH)\b/g, (m) => {
-			const ord = ORDINAL_WORDS[m] || m;
-			return ord.replace(/[A-Z]+$/i, '');
-		})
-		.replace(/\bWEST\b/g, 'W')
-		.replace(/\bEAST\b/g, 'E')
-		.replace(/\bNORTH\b/g, 'N')
-		.replace(/\bSOUTH\b/g, 'S')
-		.replace(/\bSTREET\b/g, 'ST')
-		.replace(/\bAVENUE\b/g, 'AVE')
-		.replace(/\bBOULEVARD\b/g, 'BLVD')
-		.replace(/\bPLACE\b/g, 'PL')
-		.replace(/(\d+)(ST|ND|RD|TH)\b/g, '$1')
-		.replace(/\([^)]*\)/g, ' ')
-		.replace(/\b(?:GROUND|GRD|STREET\s*LEVEL|1ST|FIRST|STORE|UNIT|SPACE|PORTION|BASEMENT|CELLAR|COMMERCIAL|RETAIL|FLOOR|FL)\b.*$/i, '')
-		.replace(/[^A-Z0-9 -]/g, ' ')
-		.replace(/\s+/g, ' ')
-		.trim();
-	const m = s.match(/^(\d+(?:-\d+)?)\s+(.+)$/);
-	if (!m) return null;
-	return { num: m[1], street: m[2].trim() };
+	const norm = normalizeFrontageAddress(raw);
+	if (!norm) return null;
+	return { num: norm.houseNum, street: norm.compactStreetKey };
 }
 
 export interface PartialEvictionInfo {
@@ -483,7 +462,8 @@ export function adjustLotForCurrentTruth(
 	}
 
 	// 2. DOF-occupied building with post-DOF confirmed closure, community-verified vacancy, or City Marshal eviction
-	if (lot.occupiedCount > 0) {
+	//    Skip when a newer live reconciliation already confirmed the space has re-leased & reopened!
+	if (lot.occupiedCount > 0 && liveRec?.status !== 'reopened') {
 		const liveClosed = liveRec?.status === 'closed' || liveRec?.status === 'vacant';
 		if (liveClosed || closingSignal) {
 			const isCommunity = liveRec?.source === 'user_photo';
@@ -659,7 +639,7 @@ export function adjustSegmentForCurrentTruth(
 			if (seenOccupiedBbls.has(b)) continue;
 			const rec = liveByBbl[b];
 			const csig = closingsByBbl[b];
-			if (rec?.status === 'closed' || csig) {
+			if (rec?.status !== 'reopened' && (rec?.status === 'closed' || rec?.status === 'vacant' || csig)) {
 				seenOccupiedBbls.add(b);
 				seenActivityBbls.add(b);
 				closedCount++;

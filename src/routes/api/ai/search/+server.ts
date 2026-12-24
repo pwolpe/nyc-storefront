@@ -129,13 +129,33 @@ function distToLine(lng: number, lat: number, line: [number, number][]): number 
 }
 
 function normStreet(raw: string): string {
-	return raw
+	return (raw || '')
 		.toLowerCase()
-		.replace(/\bavenue of the americas\b/g, '6th ave')
+		.replace(/\bavenue of (?:the )?americas\b/g, '6 ave')
+		.replace(/\bfirst\b/g, '1')
+		.replace(/\bsecond\b/g, '2')
+		.replace(/\bthird\b/g, '3')
+		.replace(/\bfourth\b/g, '4')
+		.replace(/\bfifth\b/g, '5')
+		.replace(/\bsixth\b/g, '6')
+		.replace(/\bseventh\b/g, '7')
+		.replace(/\beighth\b/g, '8')
+		.replace(/\bninth\b/g, '9')
+		.replace(/\btenth\b/g, '10')
+		.replace(/\beleventh\b/g, '11')
+		.replace(/\btwelfth\b/g, '12')
+		.replace(/(\d+)(?:st|nd|rd|th)\b/g, '$1')
 		.replace(/\bstreet\b/g, 'st')
 		.replace(/\bavenue\b/g, 'ave')
+		.replace(/\bboulevard\b/g, 'blvd')
+		.replace(/\bplace\b/g, 'pl')
+		.replace(/\broad\b/g, 'rd')
+		.replace(/\bdrive\b/g, 'dr')
+		.replace(/\bparkway\b/g, 'pkwy')
 		.replace(/\bwest\b/g, 'w')
 		.replace(/\beast\b/g, 'e')
+		.replace(/\bnorth\b/g, 'n')
+		.replace(/\bsouth\b/g, 's')
 		.replace(/[^a-z0-9]/g, '');
 }
 
@@ -336,6 +356,14 @@ async function resolveAddressToTarget(
 					subtitle: `${hitCluster.properties.name} · ${boro || hitCluster.properties.borough}`
 				};
 			}
+		}
+		if (/^[1-5]\d{9}$/.test(padBbl)) {
+			return {
+				href: buildingHref(padBbl, { address: label }),
+				type: 'building',
+				label,
+				subtitle: `${hitCluster.properties.name} · ${boro || hitCluster.properties.borough}`
+			};
 		}
 		return {
 			href: clusterHref(hitCluster.properties),

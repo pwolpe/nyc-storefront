@@ -48,7 +48,7 @@ import {
 } from '$lib/server/openrouter';
 
 const heroPhotoCache = new PersistentCache<HeroPhotoSelectionResponse>(
-	'ai-hero-photo-v4',
+	'ai-hero-photo-v5',
 	1000 * 60 * 60 * 24 * 30, // 30 days fresh
 	3000
 );
@@ -250,23 +250,24 @@ interface RawCandidateItem {
 function pickTargetPlaceFromLookup(
 	places: LivePlaceSignal[],
 	focusedTenant: string,
-	placeName: string
+	placeName: string,
+	focusAddress = ''
 ): LivePlaceSignal | null {
+	// Never fall back to rejected upstairs offices / corporate listings when ground-floor retail is empty.
 	const retail = places.filter(
 		(p) => p.isGroundFloorRetail && isRealGroundFloorPlace(p) && (p.photoCandidates.length > 0 || p.photoName)
 	);
-	const pool = retail.length > 0 ? retail : places.filter((p) => p.photoCandidates.length > 0 || p.photoName);
-	if (pool.length === 0) return null;
+	if (retail.length === 0) return null;
 
 	const target = focusedTenant || placeName;
 	if (target) {
-		const exact = pool.find((p) => areTenantsEquivalent(p.name, target));
+		const exact = retail.find((p) => areTenantsEquivalent(p.name, target));
 		if (exact) return exact;
 		const normTarget = target.toLowerCase().replace(/[^a-z0-9]/g, '');
-		if (normTarget.length >= 3) {
-			const partial = pool.find((p) => {
+		if (normTarget.length >= 4) {
+			const partial = retail.find((p) => {
 				const np = p.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-				return np.includes(normTarget) || normTarget.includes(np);
+				return np.length >= 4 && (np.includes(normTarget) || normTarget.includes(np));
 			});
 			if (partial) return partial;
 		}
@@ -274,7 +275,30 @@ function pickTargetPlaceFromLookup(
 		// do NOT steal another co-tenant's photos (e.g. never show Somssi's photos on Dante's page).
 		if (focusedTenant) return null;
 	}
-	return pool[0] ?? null;
+
+	// When viewing a specific secondary doorway (?space=262-w-15th-st) without ?tenant=,
+	// only pick a Place whose address matches that doorway — never bleed the primary-street tenant.
+	if (focusAddress) {
+		const focusNorm = normalizeFrontageAddress(focusAddress);
+		if (focusNorm) {
+			const doorMatch = retail.find((p) => {
+				const pNorm = normalizeFrontageAddress(p.formattedAddress);
+				if (!pNorm) return false;
+				if (pNorm.compactKey === focusNorm.compactKey) return true;
+				if (pNorm.compactStreetKey === focusNorm.compactStreetKey && pNorm.houseRange && focusNorm.houseRange) {
+					return (
+						pNorm.houseRange[0] % 2 === focusNorm.houseRange[0] % 2 &&
+						pNorm.houseRange[0] >= focusNorm.houseRange[0] &&
+						pNorm.houseRange[1] <= focusNorm.houseRange[1]
+					);
+				}
+				return false;
+			});
+			return doorMatch ?? null;
+		}
+	}
+
+	return retail[0] ?? null;
 }
 
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
@@ -429,14 +453,20 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					candidateNames,
 					alternateAddresses: focusAddress ? [focusAddress] : []
 				});
-				const matchedPlace = pickTargetPlaceFromLookup(serverPlaces, focusedTenant, placeName);
+				const matchedPlace = pickTargetPlaceFromLookup(
+					serverPlaces,
+					focusedTenant,
+					placeName,
+					hasDifferentDoorwayAddress ? focusAddress : ''
+				);
 				if (matchedPlace) {
 					resolvedPlaceName = matchedPlace.name;
 					bestPlaceMeta = {
 						name: matchedPlace.name,
 						rating: matchedPlace.rating,
 						reviewCount: matchedPlace.reviewCount,
-						openNow: matchedPlace.openNow,
+						// Never freeze transient openNow inside the 30-day heroPhotoCache; live Places supplies it fresh.
+						openNow: null,
 						mapsUrl: matchedPlace.mapsUrl
 					};
 					const validFromServer = matchedPlace.photoCandidates.filter((p) =>
@@ -484,6 +514,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			//    + ±14m lateral street probes so parked SUVs/buses right at the doorway can be cleared!
 			let doorwayCamLat: number | null = null;
 			let doorwayCamLng: number | null = null;
+			let doorwayPanoId: string | null = null;
 			if (hasDifferentDoorwayAddress && focusAddress) {
 				const doorQuery = formatStreetViewAddress(focusAddress, borough, zipcode);
 				const doorMeta = await fetchSvMeta(doorQuery, mapsKey);
@@ -502,10 +533,14 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					if (Number.isFinite(distM) && distM > 0 && distM <= 65) {
 						doorwayCamLat = dLat;
 						doorwayCamLng = dLng;
+						doorwayPanoId = doorMeta.pano_id;
 						const aim = computeFacadeAimPoint(dLat, dLng, parcelGeometry, lat, lng);
 						const heading = aim ? computeCompassBearing(dLat, dLng, aim.lat, aim.lng) : null;
 						if (!seenPanoIds.has(doorMeta.pano_id)) {
 							seenPanoIds.add(doorMeta.pano_id);
+							for (const rc of rawCandidates) {
+								if (rc.type === 'street') rc.isPrimaryStreet = false;
+							}
 							const sv: HeroStreetViewChoice = {
 								provider: 'google',
 								panoId: doorMeta.pano_id,
@@ -522,6 +557,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 								rawCandidates.push({
 									id: `sv:doorway:${doorMeta.pano_id}`,
 									type: 'street',
+									isPrimaryStreet: true,
 									thumbUrl,
 									streetView: sv,
 									sourceNote: `Google Street View directly outside doorway ${focusAddress}`
@@ -557,7 +593,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 				const svAlts = selectAlternateStreetViewCandidates({
 					candidates: probeMetas,
-					primaryPanoId: primaryIsOfficial ? primaryPanoId : null,
+					primaryPanoId: doorwayPanoId || (primaryIsOfficial ? primaryPanoId : null),
 					primaryCameraLat: anchorCamLat,
 					primaryCameraLng: anchorCamLng,
 					primaryHeading: doorwayCamLat !== null ? null : primaryHeading,

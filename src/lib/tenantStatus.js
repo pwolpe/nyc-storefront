@@ -17,7 +17,7 @@
  */
 
 export const EXPLICIT_STOREFRONT_TYPE_RE =
-	/\b(restaurant|cafe|coffee|bakery|bar|pub|tavern|lounge|brewery|winery|bistro|diner|pizzeria|pizza|steakhouse|deli|bagel|donut|ice\s+cream|dessert|juice|tea|sandwich|burger|sushi|ramen|taco|noodle|food|store|shop|market|supermarket|grocery|convenience|bodega|boutique|pharmacy|drugstore|salon|barber|spa|nail|beauty|gym|fitness|yoga|pilates|bank|credit\s+union|dry\s+clean|laundr|florist|flower|bookstore|book\s+store|clothing|shoe|jewelry|optician|eyewear|hardware|pet\s+store|veterinar|dentist|dental|clinic|urgent\s+care|medical|doctor|chiropractor|gallery|art\s+gallery|museum|theater|theatre|cinema|hotel|inn|hostel|club|liquor|wine|thrift|vintage|tailor|shoe\s+repair|locksmith|print\s+shop|shipping|post\s+office|auto\s+repair|car\s+wash|gas\s+station|dispensary|cannabis|smoke|vape)\b/i;
+	/\b(restaurant|cafe|coffee|bakery|patisserie|bar|pub|gastropub|tavern|lounge|brewery|winery|bistro|brasserie|trattoria|osteria|izakaya|taqueria|diner|pizzeria|pizza|steakhouse|deli|bagel|donut|ice\s+cream|dessert|juice|tea|sandwich|burger|sushi|ramen|taco|noodle|food|butcher|store|shop|market|supermarket|grocery|convenience|bodega|boutique|pharmacy|drugstore|salon|barber|spa|nail|beauty|tattoo|gym|fitness|yoga|pilates|bank|credit\s+union|dry\s+clean|laundr|florist|flower|bookstore|book\s+store|clothing|shoe|jewelry|optician|eyewear|hardware|pet\s+store|veterinar|dentist|dental|clinic|urgent\s+care|medical|doctor|chiropractor|gallery|art\s+gallery|museum|theater|theatre|cinema|hotel|inn|hostel|club|liquor|wine|thrift|vintage|tailor|shoe\s+repair|locksmith|print\s+shop|shipping|post\s+office|auto\s+repair|car\s+wash|gas\s+station|dispensary|cannabis|smoke|vape)\b/i;
 
 /**
  * Returns true if a Google Places `primaryType` explicitly identifies a ground-floor retail/service storefront.
@@ -174,10 +174,144 @@ function normalizeForTenantMatch(name) {
 	return { full: withoutAnd, locCore };
 }
 
+const GENERIC_VENUE_MODIFIER_WORDS = new Set([
+	'the',
+	'a',
+	'an',
+	'of',
+	'at',
+	'on',
+	'in',
+	'by',
+	'nyc',
+	'ny',
+	'new',
+	'york',
+	'manhattan',
+	'brooklyn',
+	'queens',
+	'bronx',
+	'chelsea',
+	'soho',
+	'tribeca',
+	'midtown',
+	'village',
+	'east',
+	'west',
+	'north',
+	'south',
+	'uptown',
+	'downtown',
+	'restaurant',
+	'restaurants',
+	'bar',
+	'cafe',
+	'caffe',
+	'coffee',
+	'bakery',
+	'bistro',
+	'brasserie',
+	'osteria',
+	'trattoria',
+	'pizzeria',
+	'pizza',
+	'grill',
+	'kitchen',
+	'pub',
+	'tavern',
+	'lounge',
+	'club',
+	'deli',
+	'market',
+	'grocery',
+	'shop',
+	'store',
+	'house',
+	'room',
+	'inc',
+	'llc',
+	'corp',
+	'co'
+]);
+
+function tokenizeForTenantMatch(name) {
+	let s = String(name || '')
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	for (let i = 0; i < 2; i++) {
+		const next = s.replace(TRAILING_LEGAL_SUFFIX_RE, '').trim();
+		if (next.length >= 2 && next !== s) s = next;
+		else break;
+	}
+	return s
+		.toLowerCase()
+		.replace(/['’`]/g, '')
+		.replace(/&/g, ' ')
+		.replace(/\band\b/g, ' ')
+		.replace(/[^a-z0-9\s]+/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+}
+
+function tokensRepresentSameVenue(toksA, toksB) {
+	if (toksA.length === 0 || toksB.length === 0) return false;
+	const [short, long] = toksA.length <= toksB.length ? [toksA, toksB] : [toksB, toksA];
+	if (short.join('') === long.join('')) return true;
+
+	// Check if `short` is a contiguous whole-token subsequence of `long`
+	let matchStart = -1;
+	for (let i = 0; i <= long.length - short.length; i++) {
+		let ok = true;
+		for (let j = 0; j < short.length; j++) {
+			if (long[i + j] !== short[j]) {
+				ok = false;
+				break;
+			}
+		}
+		if (ok) {
+			matchStart = i;
+			break;
+		}
+	}
+	if (matchStart === -1) return false;
+
+	// Multi-token match (e.g. ["gourmet", "deli"] inside ["gourmet", "deli", "pizza"] or ["cucina", "alba"] inside ["cucina", "alba", "nyc"])
+	if (short.length >= 2) {
+		const shortNonGeneric = short.some((t) => !GENERIC_VENUE_MODIFIER_WORDS.has(t));
+		if (shortNonGeneric || short.join('').length >= 7) {
+			// For slash-separated multi-venue DBAs, handled before calling this; here allow prefix/suffix match
+			return true;
+		}
+		return false;
+	}
+
+	// Single-token match (e.g. "Dante" <-> "Cafe Dante", "Pastis" <-> "Pastis Restaurant"):
+	// require a distinctive >= 5-char token AND every extra token in `long` must be a generic venue/location modifier
+	// so "Nami" never merges with "Nami Nori", "Mala" never merges with "Mala Project", and "Polo" never merges with "The Polo Bar".
+	const tok = short[0];
+	if (tok.length < 5 || GENERIC_VENUE_MODIFIER_WORDS.has(tok)) return false;
+	const extras = [...long.slice(0, matchStart), ...long.slice(matchStart + short.length)];
+	return extras.length > 0 && extras.every((w) => GENERIC_VENUE_MODIFIER_WORDS.has(w));
+}
+
+function splitSlashConcepts(raw) {
+	const s = String(raw || '').trim();
+	if (!/[\/|]/.test(s)) return null;
+	const parts = s
+		.split(/\s*[\/|]\s*/)
+		.map((p) => p.trim())
+		.filter((p) => p.length >= 2);
+	return parts.length >= 2 ? parts : null;
+}
+
 /**
  * Returns true if two business names refer to the same establishment.
- * Handles `&` vs `and`, trailing corporate suffixes (including `Corp. I`), and
- * DCWP/DOHMH street-location suffixes (e.g. "Gourmet Deli On 8th Ave" <-> "Gourmet Deli & Pizza").
+ * Uses whole-token / modifier-aware matching (never raw 4-char substring `.includes()`)
+ * so "Dame" never merges with "Madame Vo", "Rose" never merges with "Rosemary's", and
+ * multi-venue DBAs like "Cucina Alba / Enzo / Accanto" match their lead concept without swallowing sister concepts.
  * @param {string | null | undefined} a
  * @param {string | null | undefined} b
  * @returns {boolean}
@@ -187,20 +321,29 @@ export function tenantNamesMatch(a, b) {
 	const kb = foldTenantName(b);
 	if (!ka || !kb) return false;
 	if (ka === kb) return true;
-	if (ka.length >= 4 && kb.length >= 4 && (ka.includes(kb) || kb.includes(ka))) return true;
 
 	const na = normalizeForTenantMatch(a);
 	const nb = normalizeForTenantMatch(b);
-	if (na.full && nb.full) {
-		if (na.full === nb.full) return true;
-		if (na.full.length >= 4 && nb.full.length >= 4 && (na.full.includes(nb.full) || nb.full.includes(na.full))) {
-			return true;
-		}
-	}
+	if (na.full && nb.full && na.full === nb.full) return true;
+
+	// If one is a slash-delimited multi-venue DBA ("Cucina Alba / Enzo / Accanto"), compare the single
+	// venue only against the lead concept ("Cucina Alba") so sister venues ("Enzo", "Accanto") stay distinct.
+	const slashA = splitSlashConcepts(a);
+	const slashB = splitSlashConcepts(b);
+	if (slashA && !slashB) return tenantNamesMatch(slashA[0], b);
+	if (slashB && !slashA) return tenantNamesMatch(a, slashB[0]);
+
+	const toksA = tokenizeForTenantMatch(a);
+	const toksB = tokenizeForTenantMatch(b);
+	if (tokensRepresentSameVenue(toksA, toksB)) return true;
+
 	const ca = na.locCore || na.full;
 	const cb = nb.locCore || nb.full;
 	if ((na.locCore || nb.locCore) && ca.length >= 6 && cb.length >= 6) {
-		if (ca === cb || ca.includes(cb) || cb.includes(ca)) return true;
+		if (ca === cb) return true;
+		const locToksA = na.locCore ? tokenizeForTenantMatch(String(a || '').replace(TRAILING_NYC_LOCATION_RE, '')) : toksA;
+		const locToksB = nb.locCore ? tokenizeForTenantMatch(String(b || '').replace(TRAILING_NYC_LOCATION_RE, '')) : toksB;
+		if (tokensRepresentSameVenue(locToksA, locToksB)) return true;
 	}
 	return false;
 }
@@ -603,7 +746,11 @@ export function partitionBuildingTenants(opts) {
 				active.push(normalized);
 			}
 		} else if (status === 'recent') {
-			recent.push(normalized);
+			const dupInActive = active.some((t) => areTenantsEquivalent(t.name, normalized.name, resolution));
+			const dupInRecent = recent.some((t) => areTenantsEquivalent(t.name, normalized.name, resolution));
+			if (!dupInActive && !dupInRecent) {
+				recent.push(normalized);
+			}
 		} else {
 			rawFormer.push(normalized);
 		}
@@ -617,23 +764,31 @@ export function partitionBuildingTenants(opts) {
 		(opts.consecutiveVacantYears ?? 0) >= 2 &&
 		!opts.reconciledReopened;
 
-	if (!isMultiYearAllVacant && livePlaces.length > 0) {
+	if (livePlaces.length > 0) {
 		for (const p of livePlaces) {
 			const rawName = String(p.name || '').trim();
 			const name = cleanPlaceDisplayName(rawName);
 			if (!name) continue;
 
-			// Always allow matching an already-active city tenant (e.g. enriching rating/reviews),
-			// even if the Place itself has <3 reviews; for adding a NEW standalone Place, require
-			// verified ground-floor storefront status (Decision 2 verdict or deterministic fallback).
-			const existingActive = active.find(
+			// Always allow matching an already-active city tenant (e.g. enriching rating/reviews or
+			// demoting stale SLA/DCWP licenses when Google Maps confirms CLOSED_PERMANENTLY).
+			const existingActiveIdx = active.findIndex(
 				(t) =>
 					areTenantsEquivalent(t.name, name, resolution) ||
 					areTenantsEquivalent(t.name, rawName, resolution)
 			);
+			const existingActive = existingActiveIdx !== -1 ? active[existingActiveIdx] : null;
 			const placeVerified = isPlaceVerifiedGroundFloor(p, resolution, checkGroundFloor);
 
 			if (existingActive) {
+				if (p.businessStatus === 'CLOSED_PERMANENTLY') {
+					// Stale SLA_ACTIVE / DCWP licenses often stay active 6-18 months after closure.
+					if (existingActive.source === 'SLA_ACTIVE' || existingActive.source === 'DCWP') {
+						const [demoted] = active.splice(existingActiveIdx, 1);
+						rawFormer.push({ ...demoted, status: 'former' });
+					}
+					continue;
+				}
 				if (p.businessStatus !== 'OPERATIONAL') continue;
 				// Enrich existing active city tenant with live rating/reviews and doorway address if missing
 				if (p.rating != null && existingActive.rating == null) {
@@ -669,6 +824,9 @@ export function partitionBuildingTenants(opts) {
 				continue;
 			}
 
+			// On multi-year all-vacant DOF lots, only admit a new standalone Place when Decision 2
+			// explicitly verified it as ground-floor retail (never unverified upstairs pins).
+			if (isMultiYearAllVacant && lookupPlaceStorefrontVerdict(p, resolution) !== true) continue;
 			if (!placeVerified) continue;
 
 			// If a Google Place matches a 'recent' record, promote it to active!
