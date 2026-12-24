@@ -1083,12 +1083,35 @@
 	}
 	const buildingFrontages = $derived.by(() => {
 		if (!ssrDossier) return [];
+		// Include operational ground-floor Google Places addresses directly (acyclic wrt spaceLedger/mergedTenants)
+		// so clicking a Places-discovered doorway tab (?space=58-gansevoort-st) resolves cleanly.
+		const placeStubs: BuildingTenantItem[] = activeLivePlaces
+			.filter(
+				(p) =>
+					p.businessStatus === 'OPERATIONAL' &&
+					Boolean(p.formattedAddress) &&
+					isRealGroundFloorPlace(p)
+			)
+			.map((p) => {
+				const shortAddr = String(p.formattedAddress || '').split(',')[0].trim();
+				return {
+					name: p.name,
+					category: p.primaryType || 'Storefront',
+					source: 'GOOGLE_PLACES' as const,
+					status: 'active' as const,
+					firstDate: null,
+					lastDate: null,
+					inspections: 0,
+					address: shortAddr || null,
+					...(shortAddr ? { addresses: [shortAddr] } : {})
+				};
+			});
 		return extractBuildingFrontages({
 			primaryAddress: ssrDossier.address,
 			dofHistory: ssrDossier.dofHistory,
 			closingSignal,
 			openingSignal,
-			tenants: ssrDossier.tenants
+			tenants: [...ssrDossier.tenants, ...placeStubs]
 		});
 	});
 
@@ -1113,8 +1136,7 @@
 	});
 
 	const focusedFrontage = $derived.by(() => {
-		const effectiveFrontages = spaceLedger?.frontages ?? buildingFrontages;
-		const resolved = resolveFocusedFrontage(effectiveFrontages, rawSpaceParam);
+		const resolved = resolveFocusedFrontage(buildingFrontages, rawSpaceParam);
 		if (resolved) return resolved;
 		// When landing from a business search (?tenant=Pastis, ?tenant=Dame) without ?space=,
 		// resolve its exact non-primary doorway synchronously so both search entry paths match.
@@ -1129,7 +1151,7 @@
 		const normPrimary = normalizeFrontageAddress(ssrDossier.address);
 		if (
 			(normPrimary && normPrimary.slug === cleanSlug) ||
-			effectiveFrontages.some((f) => f.isPrimary && f.slug === cleanSlug)
+			buildingFrontages.some((f) => f.isPrimary && f.slug === cleanSlug)
 		) {
 			return null;
 		}
