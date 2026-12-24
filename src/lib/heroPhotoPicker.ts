@@ -54,7 +54,16 @@ export interface ScoredHeroCandidate {
 	compositeScore: number;
 	placePhotoName?: string | null;
 	isOwnerUpload?: boolean;
+	isLandscape?: boolean;
 	streetView?: HeroStreetViewChoice | null;
+}
+
+export interface HeroPlaceMeta {
+	name: string;
+	rating: number | null;
+	reviewCount: number | null;
+	openNow: boolean | null;
+	mapsUrl: string | null;
 }
 
 export interface HeroPhotoSelectionResponse {
@@ -68,6 +77,7 @@ export interface HeroPhotoSelectionResponse {
 	bestPlacePhotoIsExterior: boolean;
 	bestPlacePhotoKind?: BestPlacePhotoKind;
 	bestPlacePhotoMatchesTarget: boolean;
+	bestPlaceMeta?: HeroPlaceMeta | null;
 	primaryStreetViewBlocked: boolean;
 	evaluatedCount: number;
 }
@@ -183,6 +193,7 @@ export function computeHeroCandidateScore(opts: {
 	qualityScore: number; // 1..5
 	hasFocusedTenant: boolean;
 	isOwnerUpload?: boolean;
+	isLandscape?: boolean;
 }): number {
 	const unobstructed = Math.max(0, Math.min(1, opts.unobstructed));
 	const qualityNorm = Math.max(0, Math.min(1, (opts.qualityScore - 1) / 4));
@@ -195,10 +206,18 @@ export function computeHeroCandidateScore(opts: {
 
 	// Architectural dining/shop interiors are ranked below real exteriors, but cleanly above
 	// food close-ups and scaffolding/dumpster-blocked Street View when focused on a tenant.
+	// Favor landscape architectural shots (fit the 840x520 hero viewport cleanly) and owner uploads.
 	if (opts.viewType === 'dining_interior') {
 		const baseInt = opts.hasFocusedTenant ? 26 : 10;
-		const intScore = baseInt + qualityNorm * 22 + (matchVal ?? 0.5) * (opts.hasFocusedTenant ? 10 : 0);
-		return Math.round(Math.max(0, Math.min(62, intScore)) * 10) / 10;
+		const landscapeBonus = opts.isLandscape ? 6 : 0;
+		const ownerBonus = opts.isOwnerUpload ? 4 : 0;
+		const intScore =
+			baseInt +
+			qualityNorm * 22 +
+			(matchVal ?? 0.5) * (opts.hasFocusedTenant ? 10 : 0) +
+			landscapeBonus +
+			ownerBonus;
+		return Math.round(Math.max(0, Math.min(68, intScore)) * 10) / 10;
 	}
 
 	let base = 0;
@@ -317,7 +336,7 @@ export function selectBestHeroCandidate(opts: {
 			(c.viewType === 'storefront_exterior' && c.unobstructed >= 0.25)
 	);
 	const tier3Interior = placeCands.filter(
-		(c) => c.viewType === 'dining_interior' && c.qualityScore >= 3.2
+		(c) => c.viewType === 'dining_interior' && c.qualityScore >= 2.2
 	);
 
 	const bestPlaceCand =
@@ -336,7 +355,7 @@ export function selectBestHeroCandidate(opts: {
 			(bestPlaceCand.viewType === 'storefront_exterior' && bestPlaceCand.unobstructed >= 0.25)
 		) {
 			bestPlacePhotoKind = 'doorway';
-		} else if (bestPlaceCand.viewType === 'dining_interior' && bestPlaceCand.qualityScore >= 3.2) {
+		} else if (bestPlaceCand.viewType === 'dining_interior' && bestPlaceCand.qualityScore >= 2.2) {
 			bestPlacePhotoKind = 'interior';
 		}
 	}
@@ -373,17 +392,18 @@ export function selectBestHeroCandidate(opts: {
 		svUnusable &&
 		bestPlacePhotoKind === 'doorway' &&
 		Boolean(bestPlaceCand?.placePhotoName) &&
-		bestPlaceCand!.qualityScore >= 2.2 &&
+		bestPlaceCand!.qualityScore >= 2.0 &&
 		bestPlaceMatchesTarget;
 
 	// Tier 3 promotion (?tenant= only, when Street View is blocked AND no exterior/doorway exists):
-	// clean architectural dining-room interior (never food close-ups!)
+	// clean architectural dining-room / bar interior (never food close-ups!)
 	const canPromoteInteriorFallback =
 		opts.hasFocusedTenant &&
 		svUnusable &&
 		bestPlacePhotoKind === 'interior' &&
 		Boolean(bestPlaceCand?.placePhotoName) &&
-		bestPlaceCand!.qualityScore >= 3.5;
+		bestPlaceCand!.qualityScore >= 2.5 &&
+		bestPlaceMatchesTarget;
 
 	if (canPromoteCleanExterior) {
 		if (svUnusable) {
@@ -453,6 +473,115 @@ export function selectBestHeroCandidate(opts: {
 		bestPlacePhotoKind,
 		bestPlacePhotoMatchesTarget: bestPlaceMatchesTarget,
 		primaryStreetViewBlocked,
+		evaluatedCount: opts.candidates.length
+	};
+}
+
+export interface SideBySideModelChoice {
+	bestStreetViewIndex?: number | null;
+	streetViewBlocked?: boolean;
+	bestPlacePhotoIndex?: number | null;
+	bestPlacePhotoKind?: string | null;
+	recommendedMode?: string | null;
+	reason?: string | null;
+}
+
+export interface SideBySideCandidateDescriptor {
+	idx: number;
+	type: 'street' | 'place';
+	isPrimaryStreet?: boolean;
+	streetView?: HeroStreetViewChoice | null;
+	placePhotoName?: string | null;
+}
+
+/**
+ * Deterministic guardrail layer over a single side-by-side multimodal LLM photo selection.
+ * Validates returned indices against candidate types and enforces strict editorial invariants:
+ *  - NEVER promotes food/drinks/logos (`other`) as the default hero.
+ *  - NEVER promotes `interior` or `doorway` on whole-building pages (no focused tenant).
+ *  - NEVER promotes `interior` or `doorway` when Street View is unobstructed.
+ */
+export function resolveSideBySideHeroSelection(opts: {
+	bbl: string;
+	candidates: SideBySideCandidateDescriptor[];
+	modelChoice: SideBySideModelChoice | null;
+	hasFocusedTenant: boolean;
+	bestPlaceMeta?: HeroPlaceMeta | null;
+	fallbackPlacePhotoName?: string | null;
+}): HeroPhotoSelectionResponse {
+	const byIdx = new Map(opts.candidates.map((c) => [c.idx, c]));
+	const streetCands = opts.candidates.filter((c) => c.type === 'street' && c.streetView);
+	const placeCands = opts.candidates.filter((c) => c.type === 'place' && c.placePhotoName);
+	const primaryStreet = streetCands.find((c) => c.isPrimaryStreet) ?? streetCands[0] ?? null;
+
+	const raw = opts.modelChoice ?? {};
+	const pickedSv =
+		typeof raw.bestStreetViewIndex === 'number' && Number.isInteger(raw.bestStreetViewIndex)
+			? byIdx.get(raw.bestStreetViewIndex)
+			: null;
+	const chosenSvCand =
+		pickedSv && pickedSv.type === 'street' && pickedSv.streetView ? pickedSv : primaryStreet;
+
+	const pickedPlace =
+		typeof raw.bestPlacePhotoIndex === 'number' && Number.isInteger(raw.bestPlacePhotoIndex)
+			? byIdx.get(raw.bestPlacePhotoIndex)
+			: null;
+	const chosenPlaceCand =
+		pickedPlace && pickedPlace.type === 'place' && pickedPlace.placePhotoName
+			? pickedPlace
+			: placeCands[0] ?? null;
+
+	const rawKind = String(raw.bestPlacePhotoKind || '').toLowerCase().trim();
+	const bestPlacePhotoKind: BestPlacePhotoKind =
+		rawKind === 'exterior' || rawKind === 'doorway' || rawKind === 'interior' ? rawKind : 'other';
+
+	const streetViewBlocked = Boolean(raw.streetViewBlocked) || !chosenSvCand;
+	const bestPlacePhotoName = chosenPlaceCand?.placePhotoName ?? opts.fallbackPlacePhotoName ?? null;
+	const bestPlaceIsExterior = bestPlacePhotoKind === 'exterior' || bestPlacePhotoKind === 'doorway';
+
+	let recommendedMode: 'street' | 'live' =
+		String(raw.recommendedMode || '').toLowerCase().trim() === 'live' ? 'live' : 'street';
+
+	// Hard editorial guardrails (independent of model output):
+	if (!bestPlacePhotoName) {
+		recommendedMode = 'street';
+	} else if (bestPlacePhotoKind === 'other') {
+		recommendedMode = 'street';
+	} else if (!opts.hasFocusedTenant) {
+		// Whole-building page: exterior Place photo only (never an interior or single-tenant doorway)
+		if (bestPlacePhotoKind !== 'exterior') {
+			recommendedMode = 'street';
+		}
+	} else {
+		// Focused tenant page: exterior can win anytime; doorway/interior only when Street View is blocked
+		if (
+			(bestPlacePhotoKind === 'doorway' || bestPlacePhotoKind === 'interior') &&
+			!streetViewBlocked
+		) {
+			recommendedMode = 'street';
+		}
+	}
+
+	const cleanReason =
+		typeof raw.reason === 'string' && raw.reason.trim()
+			? raw.reason.trim().slice(0, 180)
+			: recommendedMode === 'live'
+				? 'Selected verified storefront photo'
+				: 'Selected clearest street view';
+
+	return {
+		configured: true,
+		bbl: opts.bbl,
+		recommendedMode,
+		reason: cleanReason,
+		bestStreetView: chosenSvCand?.streetView ?? null,
+		bestStreetViewScore: null,
+		bestPlacePhotoName,
+		bestPlacePhotoIsExterior: bestPlaceIsExterior,
+		bestPlacePhotoKind,
+		bestPlacePhotoMatchesTarget: bestPlacePhotoKind !== 'other',
+		bestPlaceMeta: opts.bestPlaceMeta ?? null,
+		primaryStreetViewBlocked: streetViewBlocked,
 		evaluatedCount: opts.candidates.length
 	};
 }

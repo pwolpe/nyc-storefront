@@ -7,7 +7,6 @@
 		HeroPhotoSelectionResponse,
 		HistoricPhotoResponse,
 		LiveReconciliation,
-		PlacePhotoCandidate,
 		StreetViewAlternate,
 		StreetViewAlternatesResponse,
 		StreetViewAuditResult,
@@ -38,7 +37,6 @@
 		visionAudit?: StreetViewAuditResult | null;
 		focusedTenant?: string | null;
 		focusAddress?: string | null;
-		placesReady?: boolean;
 		focusHistoricNonce?: number;
 		onHistoricAvailability?: (info: { available: boolean; yearLabel: string }) => void;
 	}
@@ -52,7 +50,6 @@
 		visionAudit = null,
 		focusedTenant = null,
 		focusAddress = null,
-		placesReady = false,
 		focusHistoricNonce = 0,
 		onHistoricAvailability
 	}: Props = $props();
@@ -66,6 +63,7 @@
 	let aiSvFailed = $state(false);
 	let aiPlaceImgFailed = $state(false);
 	let heroSelection = $state<HeroPhotoSelectionResponse | null>(null);
+	let heroSelectionScopeKey = $state('');
 	let historicPhoto = $state<HistoricPhotoResponse | null>(null);
 	let historicImgFailed = $state(false);
 	let wipePct = $state(50);
@@ -160,6 +158,7 @@
 		aiSvFailed = false;
 		aiPlaceImgFailed = false;
 		heroSelection = null;
+		heroSelectionScopeKey = '';
 		historicImgFailed = false;
 		wipePct = 50;
 		altIndex = -1;
@@ -274,7 +273,7 @@
 			const focusedMatch = retail.find((p) =>
 				areTenantsEquivalent(p.name, focusedTenant, tenantResolution)
 			);
-			if (focusedMatch) return focusedMatch;
+			return focusedMatch ?? null;
 		}
 		if (liveReconciliation?.businessName) {
 			const target = liveReconciliation.businessName.toLowerCase();
@@ -284,31 +283,35 @@
 		return retail.find((p) => Boolean(p.photoName)) ?? retail[0] ?? null;
 	});
 
-	// Reset manual tab lock when switching focused doorway or tenant within the same building
+	const activeHeroScopeKey = $derived(
+		`${dossier.bbl}:${(focusAddress || '').trim().toLowerCase()}:${(focusedTenant || '').trim().toLowerCase()}:${dossier.streetViewPanoId || 'none'}`
+	);
+
+	// Reset manual tab lock & clear stale selection immediately when switching focused doorway or tenant
 	let lastFocusScopeKey = '';
 	$effect(() => {
-		const scopeKey = `${dossier.bbl}:${(focusAddress || '').trim().toLowerCase()}:${(focusedTenant || '').trim().toLowerCase()}`;
+		const scopeKey = activeHeroScopeKey;
 		if (lastFocusScopeKey && scopeKey !== lastFocusScopeKey) {
 			userPickedMode = false;
 			aiSvFailed = false;
 			aiPlaceImgFailed = false;
+			heroSelection = null;
+			heroSelectionScopeKey = '';
 			altIndex = -1;
 			mode = dossier.streetViewAvailable ? 'street' : 'parcel';
 		}
 		lastFocusScopeKey = scopeKey;
 	});
 
-	const candidatePlacePhotos = $derived.by((): PlacePhotoCandidate[] => {
-		if (!primaryLivePlace) return [];
-		if (Array.isArray(primaryLivePlace.photoCandidates) && primaryLivePlace.photoCandidates.length > 0) {
-			return primaryLivePlace.photoCandidates.slice(0, 10);
-		}
-		return primaryLivePlace.photoName ? [{ name: primaryLivePlace.photoName }] : [];
-	});
+	const activeHeroSelection = $derived(
+		heroSelection && heroSelectionScopeKey === activeHeroScopeKey ? heroSelection : null
+	);
+
+	const effectiveLivePlaceMeta = $derived(primaryLivePlace ?? activeHeroSelection?.bestPlaceMeta ?? null);
 
 	const effectiveAiPlacePhotoName = $derived(
-		!aiPlaceImgFailed && heroSelection?.bbl === dossier.bbl && heroSelection.bestPlacePhotoName
-			? heroSelection.bestPlacePhotoName
+		!aiPlaceImgFailed && activeHeroSelection?.bestPlacePhotoName
+			? activeHeroSelection.bestPlacePhotoName
 			: null
 	);
 
@@ -331,25 +334,21 @@
 			: null
 	);
 
-	// AI Storefront Hero Selector (Gemini Decision 2): evaluates doorway-targeted Street View,
-	// ±15m unobstructed street angles, Mapillary, and top pre-ranked Google Places photos in parallel
-	// to eliminate food shots, buses/trucks, rooftop photospheres, and wrong-street corner angles.
+	// Single authoritative AI Hero Photo Selector: fires ONCE per (bbl, focusAddress, focusedTenant, primaryPanoId).
+	// The server directly fetches all 10 fresh Google Places photos + doorway/alternate Street View + Mapillary + KartaView
+	// and compares them side-by-side in one multimodal LLM call (cached 30d server + 1h client).
 	$effect(() => {
 		const targetBbl = dossier.bbl;
 		if (!/^[1-5]\d{9}$/.test(targetBbl)) return;
-		const hasCoords = dossier.lat !== null && dossier.lng !== null;
-		const photos = candidatePlacePhotos;
-		if (!hasCoords && photos.length === 0) return;
+		if (dossier.lat === null && dossier.lng === null) return;
 
+		const scopeKey = activeHeroScopeKey;
 		const cleanFocusAddr = (focusAddress || '').trim();
 		const cleanTenant = (focusedTenant || '').trim();
-		const cleanPlaceName = (primaryLivePlace?.name || '').trim();
-		const primaryPano = dossier.streetViewPanoId || '';
-		const photoSig = photos.map((p) => p.name.slice(-10)).join(',');
-		const selKey = `${targetBbl}:${cleanFocusAddr.toLowerCase()}:${cleanTenant.toLowerCase()}:${cleanPlaceName.toLowerCase()}:${primaryPano}:${photoSig}`;
 
 		const applyResult = (res: HeroPhotoSelectionResponse) => {
 			heroSelection = res;
+			heroSelectionScopeKey = scopeKey;
 			aiSvFailed = false;
 			aiPlaceImgFailed = false;
 			const resolvedPhoto = res.bestPlacePhotoName || primaryLivePlace?.photoName || null;
@@ -371,89 +370,68 @@
 			}
 		};
 
-		const cached = heroPhotoClientCache.get(selKey);
+		const cached = heroPhotoClientCache.get(scopeKey);
 		if (cached) {
 			applyResult(cached);
 			return;
 		}
 
-		// Wait briefly for Places to stream in (~300ms) before running so we evaluate Street View + Places
-		// together in one pass, unless Places is already ready/populated or we have a different doorway / blocked view.
-		const hasDiffDoor = Boolean(
-			cleanFocusAddr &&
-				dossier.address &&
-				cleanFocusAddr.toLowerCase() !== dossier.address.toLowerCase()
-		);
-		const svBlockedHint = Boolean(
-			visionAudit && visionAudit.bbl === targetBbl && visionAudit.visualStatus === 'unclear'
-		);
-		const delayMs = photos.length > 0 || placesReady || hasDiffDoor || svBlockedHint ? 0 : 750;
-
 		const controller = new AbortController();
-		const runFetch = () => {
-			fetch('/api/ai/hero-photo', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				signal: controller.signal,
-				body: JSON.stringify({
-					bbl: targetBbl,
-					address: dossier.address,
-					borough: dossier.borough,
-					zipcode: dossier.zipcode,
-					lat: dossier.lat,
-					lng: dossier.lng,
-					parcelGeometry: dossier.parcelGeometry ?? null,
-					primaryPanoId: dossier.streetViewPanoId ?? null,
-					primaryHeading: dossier.streetViewHeading ?? null,
-					primaryPitch: dossier.streetViewPitch ?? null,
-					primaryCameraLat: dossier.streetViewCameraLat ?? null,
-					primaryCameraLng: dossier.streetViewCameraLng ?? null,
-					primaryDate: dossier.streetViewDate ?? null,
-					focusAddress: cleanFocusAddr || null,
-					focusedTenant: cleanTenant || null,
-					placeName: cleanPlaceName || null,
-					placePhotos: photos,
-					primaryStreetViewBlocked: svBlockedHint
-				})
+		fetch('/api/ai/hero-photo', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			signal: controller.signal,
+			body: JSON.stringify({
+				bbl: targetBbl,
+				address: dossier.address,
+				borough: dossier.borough,
+				zipcode: dossier.zipcode,
+				lat: dossier.lat,
+				lng: dossier.lng,
+				parcelGeometry: dossier.parcelGeometry ?? null,
+				primaryPanoId: dossier.streetViewPanoId ?? null,
+				primaryHeading: dossier.streetViewHeading ?? null,
+				primaryPitch: dossier.streetViewPitch ?? null,
+				primaryCameraLat: dossier.streetViewCameraLat ?? null,
+				primaryCameraLng: dossier.streetViewCameraLng ?? null,
+				primaryDate: dossier.streetViewDate ?? null,
+				focusAddress: cleanFocusAddr || null,
+				focusedTenant: cleanTenant || null
 			})
-				.then((r) => (r.ok ? (r.json() as Promise<HeroPhotoSelectionResponse>) : null))
-				.then((res) => {
-					if (!controller.signal.aborted && res && res.bbl === targetBbl && res.configured) {
-						heroPhotoClientCache.set(selKey, res);
-						applyResult(res);
-					}
-				})
-				.catch(() => {});
-		};
-
-		const timer = delayMs > 0 ? setTimeout(runFetch, delayMs) : null;
-		if (delayMs === 0) runFetch();
+		})
+			.then((r) => (r.ok ? (r.json() as Promise<HeroPhotoSelectionResponse>) : null))
+			.then((res) => {
+				if (!controller.signal.aborted && res && res.bbl === targetBbl && res.configured) {
+					heroPhotoClientCache.set(scopeKey, res);
+					applyResult(res);
+				}
+			})
+			.catch(() => {});
 
 		return () => {
-			if (timer) clearTimeout(timer);
 			controller.abort();
 		};
 	});
 
 	const livePhotoCaption = $derived.by(() => {
-		if (!primaryLivePlace) return 'LIVE STOREFRONT PHOTO';
-		const bits = ['GOOGLE PLACES', (cleanPlaceDisplayName(primaryLivePlace.name) || primaryLivePlace.name).toUpperCase()];
-		if (
-			heroSelection?.bbl === dossier.bbl &&
-			effectivePlacePhotoName === heroSelection.bestPlacePhotoName
-		) {
-			if (heroSelection.bestPlacePhotoKind === 'exterior') bits.push('STOREFRONT');
-			else if (heroSelection.bestPlacePhotoKind === 'doorway') bits.push('ENTRANCE');
-			else if (heroSelection.bestPlacePhotoKind === 'interior') bits.push('INTERIOR');
-			else if (heroSelection.bestPlacePhotoIsExterior) bits.push('STOREFRONT');
+		if (!effectiveLivePlaceMeta) return 'LIVE STOREFRONT PHOTO';
+		const bits = [
+			'GOOGLE PLACES',
+			(cleanPlaceDisplayName(effectiveLivePlaceMeta.name) || effectiveLivePlaceMeta.name).toUpperCase()
+		];
+		if (activeHeroSelection && effectivePlacePhotoName === activeHeroSelection.bestPlacePhotoName) {
+			if (activeHeroSelection.bestPlacePhotoKind === 'exterior') bits.push('STOREFRONT');
+			else if (activeHeroSelection.bestPlacePhotoKind === 'doorway') bits.push('ENTRANCE');
+			else if (activeHeroSelection.bestPlacePhotoKind === 'interior') bits.push('INTERIOR');
+			else if (activeHeroSelection.bestPlacePhotoIsExterior) bits.push('STOREFRONT');
 		}
-		if (primaryLivePlace.rating) {
+		if (effectiveLivePlaceMeta.rating) {
 			bits.push(
-				`${primaryLivePlace.rating.toFixed(1)}★${primaryLivePlace.reviewCount ? ` (${primaryLivePlace.reviewCount})` : ''}`
+				`${effectiveLivePlaceMeta.rating.toFixed(1)}★${effectiveLivePlaceMeta.reviewCount ? ` (${effectiveLivePlaceMeta.reviewCount})` : ''}`
 			);
 		}
-		if (primaryLivePlace.openNow === true) bits.push('OPEN NOW');
-		else if (primaryLivePlace.openNow === false) bits.push('CLOSED NOW');
+		if (effectiveLivePlaceMeta.openNow === true) bits.push('OPEN NOW');
+		else if (effectiveLivePlaceMeta.openNow === false) bits.push('CLOSED NOW');
 		return bits.join(' · ');
 	});
 
@@ -572,8 +550,8 @@
 	const showAuditStrip = $derived(Boolean(timelineDelta || visionStrip));
 
 	const effectiveAiSv = $derived(
-		!aiSvFailed && heroSelection?.bbl === dossier.bbl && heroSelection.bestStreetView
-			? heroSelection.bestStreetView
+		!aiSvFailed && activeHeroSelection?.bestStreetView
+			? activeHeroSelection.bestStreetView
 			: null
 	);
 	const aiUpgradedStreetView = $derived(
@@ -951,8 +929,8 @@
 						use:cite={{
 							source: 'google_places',
 							field: 'places.photos',
-							detail: primaryLivePlace?.name ? `Recent business photo for ${primaryLivePlace.name}` : 'Recent Google Places photo',
-							href: primaryLivePlace?.mapsUrl,
+							detail: effectiveLivePlaceMeta?.name ? `Recent business photo for ${effectiveLivePlaceMeta.name}` : 'Recent Google Places photo',
+							href: effectiveLivePlaceMeta?.mapsUrl,
 							hrefLabel: 'Open on Google Maps ↗'
 						}}
 					>
@@ -1014,13 +992,13 @@
 				>
 					80s.nyc ↗
 				</a>
-			{:else if mode === 'live' && primaryLivePlace?.mapsUrl}
+			{:else if mode === 'live' && effectiveLivePlaceMeta?.mapsUrl}
 				<a
-					href={primaryLivePlace.mapsUrl}
+					href={effectiveLivePlaceMeta.mapsUrl}
 					target="_blank"
 					rel="noopener noreferrer"
 					class="hv-ext"
-					title="Open {primaryLivePlace.name} on Google Maps"
+					title="Open {effectiveLivePlaceMeta.name} on Google Maps"
 				>
 					Maps ↗
 				</a>
@@ -1145,7 +1123,7 @@
 		{:else if mode === 'live' && placePhotoSrc}
 			<img
 				src={placePhotoSrc}
-				alt="Live storefront photo of {primaryLivePlace?.name || dossier.address}"
+				alt="Live storefront photo of {effectiveLivePlaceMeta?.name || dossier.address}"
 				class="sv-img"
 				onerror={() => {
 					if (

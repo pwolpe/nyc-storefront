@@ -9,6 +9,9 @@ import {
 } from '$lib/server/aiGuard';
 import { PersistentCache } from '$lib/server/cache';
 import { normalizeFrontageAddress } from '$lib/buildingSpaces';
+import { isRealGroundFloorPlace } from '$lib/stackingPlan';
+import { areTenantsEquivalent } from '$lib/tenantStatus';
+import { lookupBuildingPlaces, type LivePlaceSignal } from '$lib/server/places';
 import {
 	angularDiffDeg,
 	computeAlternateProbePoints,
@@ -30,25 +33,22 @@ import {
 	type StreetViewMetadataRaw
 } from '$lib/streetView';
 import {
-	computeHeroCandidateScore,
-	selectBestHeroCandidate,
+	resolveSideBySideHeroSelection,
 	type HeroPhotoSelectionResponse,
-	type HeroPhotoViewType,
+	type HeroPlaceMeta,
 	type HeroStreetViewChoice,
 	type PlacePhotoCandidate,
-	type ScoredHeroCandidate
+	type SideBySideCandidateDescriptor,
+	type SideBySideModelChoice
 } from '$lib/heroPhotoPicker';
 import {
-	callOpenRouterDecision,
-	getDecisionModel,
-	getOpenRouterKey,
-	type DecisionChoiceAnswer,
-	type DecisionNoulAnswer,
-	type DecisionQuestionSpec
+	extractJsonObject,
+	getDefaultModel,
+	getOpenRouterKey
 } from '$lib/server/openrouter';
 
 const heroPhotoCache = new PersistentCache<HeroPhotoSelectionResponse>(
-	'ai-hero-photo-v2',
+	'ai-hero-photo-v4',
 	1000 * 60 * 60 * 24 * 30, // 30 days fresh
 	3000
 );
@@ -239,12 +239,42 @@ function buildStreetViewThumbUrl(sv: HeroStreetViewChoice, apiKey: string): stri
 
 interface RawCandidateItem {
 	id: string;
-	kind: ScoredHeroCandidate['kind'];
+	type: 'street' | 'place';
+	isPrimaryStreet?: boolean;
 	thumbUrl: string;
 	placePhotoName?: string | null;
-	isOwnerUpload?: boolean;
 	streetView?: HeroStreetViewChoice | null;
 	sourceNote: string;
+}
+
+function pickTargetPlaceFromLookup(
+	places: LivePlaceSignal[],
+	focusedTenant: string,
+	placeName: string
+): LivePlaceSignal | null {
+	const retail = places.filter(
+		(p) => p.isGroundFloorRetail && isRealGroundFloorPlace(p) && (p.photoCandidates.length > 0 || p.photoName)
+	);
+	const pool = retail.length > 0 ? retail : places.filter((p) => p.photoCandidates.length > 0 || p.photoName);
+	if (pool.length === 0) return null;
+
+	const target = focusedTenant || placeName;
+	if (target) {
+		const exact = pool.find((p) => areTenantsEquivalent(p.name, target));
+		if (exact) return exact;
+		const normTarget = target.toLowerCase().replace(/[^a-z0-9]/g, '');
+		if (normTarget.length >= 3) {
+			const partial = pool.find((p) => {
+				const np = p.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+				return np.includes(normTarget) || normTarget.includes(np);
+			});
+			if (partial) return partial;
+		}
+		// When a specific tenant was requested (?tenant=Dante) and none of the lot's places match it,
+		// do NOT steal another co-tenant's photos (e.g. never show Somssi's photos on Dante's page).
+		if (focusedTenant) return null;
+	}
+	return pool[0] ?? null;
 }
 
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {
@@ -348,11 +378,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const primaryAddrKey = normalizeAddrKey(address);
 	const hasDifferentDoorwayAddress = Boolean(focusAddrKey && focusAddrKey !== primaryAddrKey);
 	const tenantKey = (focusedTenant || placeName).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32);
-	const photoSig = sanitizedPlacePhotos
-		.map((p) => p.name.slice(-10))
-		.join(',');
 
-	const cacheKey = `${bbl}:${focusAddrKey || 'main'}:${tenantKey || 'none'}:${primaryPanoId || 'nopano'}:${photoSig || 'noplace'}`;
+	const cacheKey = `${bbl}:${focusAddrKey || 'main'}:${tenantKey || 'none'}:${primaryPanoId || 'nopano'}`;
 	const hit = heroPhotoCache.get(cacheKey);
 	if (hit) return json(hit);
 
@@ -382,6 +409,50 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			const rawCandidates: RawCandidateItem[] = [];
 			const seenPanoIds = new Set<string>();
 
+			// Authoritative server-side Google Places lookup (48h PersistentCache) so we ALWAYS get
+			// all 10 fresh photoCandidates for the exact focused tenant — zero dependency on briefCache
+			// or client-side timing races!
+			let resolvedPlacePhotos: PlacePhotoCandidate[] = sanitizedPlacePhotos;
+			let resolvedPlaceName = placeName;
+			let bestPlaceMeta: HeroPlaceMeta | null = null;
+
+			if (mapsKey && address && !address.startsWith('BBL ')) {
+				const candidateNames = [...new Set([focusedTenant, placeName].filter((s) => s.length >= 2))];
+				const serverPlaces = await lookupBuildingPlaces({
+					apiKey: mapsKey,
+					bbl,
+					address,
+					borough,
+					zipcode,
+					lat,
+					lng,
+					candidateNames,
+					alternateAddresses: focusAddress ? [focusAddress] : []
+				});
+				const matchedPlace = pickTargetPlaceFromLookup(serverPlaces, focusedTenant, placeName);
+				if (matchedPlace) {
+					resolvedPlaceName = matchedPlace.name;
+					bestPlaceMeta = {
+						name: matchedPlace.name,
+						rating: matchedPlace.rating,
+						reviewCount: matchedPlace.reviewCount,
+						openNow: matchedPlace.openNow,
+						mapsUrl: matchedPlace.mapsUrl
+					};
+					const validFromServer = matchedPlace.photoCandidates.filter((p) =>
+						VALID_PHOTO_NAME_RE.test(p.name)
+					);
+					if (validFromServer.length > 0) {
+						resolvedPlacePhotos = validFromServer.slice(0, 10);
+					} else if (matchedPlace.photoName && VALID_PHOTO_NAME_RE.test(matchedPlace.photoName)) {
+						resolvedPlacePhotos = [{ name: matchedPlace.photoName }];
+					}
+				} else if (focusedTenant && serverPlaces.length > 0) {
+					// Focused tenant did not match any returned Place at this building; don't bleed a co-tenant's photos.
+					resolvedPlacePhotos = [];
+				}
+			}
+
 			// 1. Primary Street View candidate (skip if it was a legacy CAoS user photosphere)
 			const primaryIsOfficial = Boolean(primaryPanoId && !/^CAoS/i.test(primaryPanoId));
 			if (primaryIsOfficial) {
@@ -400,7 +471,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				if (thumbUrl) {
 					rawCandidates.push({
 						id: `sv:primary:${primaryPanoId}`,
-						kind: 'streetview_primary',
+						type: 'street',
+						isPrimaryStreet: true,
 						thumbUrl,
 						streetView: sv,
 						sourceNote: `Google Street View primary building view (${address || 'NYC'})`
@@ -449,7 +521,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 							if (thumbUrl) {
 								rawCandidates.push({
 									id: `sv:doorway:${doorMeta.pano_id}`,
-									kind: 'streetview_doorway',
+									type: 'street',
 									thumbUrl,
 									streetView: sv,
 									sourceNote: `Google Street View directly outside doorway ${focusAddress}`
@@ -528,7 +600,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					if (thumbUrl) {
 						rawCandidates.push({
 							id: `sv:alt:${alt.panoId}`,
-							kind: isSameStreetAsDoorway ? 'streetview_doorway' : 'streetview_alt',
+							type: 'street',
 							thumbUrl,
 							streetView: sv,
 							sourceNote: `Google Street View alternate angle (${sv.label})`
@@ -539,7 +611,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				}
 
 				// If primary was missing or CAoS and we somehow have no doorway/alt yet, try one direct angle from probes
-				if (rawCandidates.filter((c) => c.kind !== 'place_photo').length === 0) {
+				if (rawCandidates.filter((c) => c.type === 'street').length === 0) {
 					for (const item of probeMetas) {
 						const m = item.meta;
 						if (
@@ -580,7 +652,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						if (thumbUrl) {
 							rawCandidates.push({
 								id: `sv:alt:${m.pano_id}`,
-								kind: 'streetview_alt',
+								type: 'street',
 								thumbUrl,
 								streetView: sv,
 								sourceNote: `Google Street View (${sv.label})`
@@ -615,7 +687,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					if (!dup) {
 						rawCandidates.push({
 							id: mlyBest.id,
-							kind: 'mapillary',
+							type: 'street',
 							thumbUrl: mlyBest.imageUrl,
 							streetView: {
 								provider: 'mapillary',
@@ -642,7 +714,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				if (kvBest?.imageUrl) {
 					rawCandidates.push({
 						id: kvBest.id,
-						kind: 'kartaview',
+						type: 'street',
 						thumbUrl: kvBest.imageUrl,
 						streetView: {
 							provider: 'kartaview',
@@ -661,15 +733,15 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			}
 
 			// 4. All pre-ranked Google Places photos (up to 10, fetched concurrently at compact 400px thumbnails)
-			for (let i = 0; i < sanitizedPlacePhotos.length; i++) {
-				const ph = sanitizedPlacePhotos[i];
+			for (let i = 0; i < resolvedPlacePhotos.length; i++) {
+				const ph = resolvedPlacePhotos[i];
+				const dims = ph.widthPx && ph.heightPx ? `${ph.widthPx}x${ph.heightPx}` : 'unknown size';
 				rawCandidates.push({
 					id: `place:${i}:${ph.name.slice(-12)}`,
-					kind: 'place_photo',
+					type: 'place',
 					thumbUrl: `https://places.googleapis.com/v1/${ph.name}/media?maxWidthPx=400&key=${encodeURIComponent(mapsKey)}`,
 					placePhotoName: ph.name,
-					isOwnerUpload: Boolean(ph.isOwnerUpload),
-					sourceNote: `Google Places photo #${i + 1}${ph.isOwnerUpload ? ' (business owner upload)' : ''} for ${placeName || focusedTenant || address}`
+					sourceNote: `Google Places photo #${i + 1} (${dims}${ph.isOwnerUpload ? ', business owner upload' : ''}) for ${resolvedPlaceName || focusedTenant || address}`
 				});
 			}
 
@@ -683,168 +755,158 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					bestStreetViewScore: null,
 					bestPlacePhotoName: null,
 					bestPlacePhotoIsExterior: false,
+					bestPlacePhotoKind: 'other',
 					bestPlacePhotoMatchesTarget: false,
+					bestPlaceMeta,
 					primaryStreetViewBlocked: false,
 					evaluatedCount: 0
 				} satisfies HeroPhotoSelectionResponse;
 			}
 
-			const targetLabel = focusedTenant || placeName;
+			const targetLabel = focusedTenant || resolvedPlaceName;
 			const targetAddress = focusAddress || address || `NYC BBL ${bbl}`;
 			const hasFocusedTenant = Boolean(focusedTenant);
 
-			// 5. Fetch compact thumbnails + evaluate EVERY candidate in parallel with Gemini Decision 2
-			const decisionModel = getDecisionModel(platform);
-			const scoredList = await Promise.all(
-				rawCandidates.map(async (cand): Promise<ScoredHeroCandidate | null> => {
-					const dataUrl = await fetchImageAsDataUrl(cand.thumbUrl, 5500);
-					if (!dataUrl) return null;
+			// 5. Fetch compact thumbnails in parallel and let ONE side-by-side vision LLM compare ALL candidates directly
+			const loaded = (
+				await Promise.all(
+					rawCandidates.map(async (cand) => {
+						const dataUrl = await fetchImageAsDataUrl(cand.thumbUrl, 5500);
+						return dataUrl ? { ...cand, dataUrl } : null;
+					})
+				)
+			).filter((x): x is RawCandidateItem & { dataUrl: string } => x !== null);
 
-					const questions: Record<string, DecisionQuestionSpec> = {
-						view_type: {
-							type: 'choice',
-							instructions:
-								'Classify what this photo primarily shows for an NYC street-level storefront directory.',
-							criteria: {
-								storefront_exterior:
-									'Full street-level exterior photo clearly showing a ground-floor commercial storefront, awning, windows, entrance, or retail signage from the sidewalk or street',
-								storefront_doorway:
-									'Tight or close-up exterior entrance/doorway photo of the storefront facade (including shots taken right outside the door or partially under a sidewalk shed/scaffolding)',
-								building_exterior:
-									'Wider exterior photo of a building facade from the street where the ground floor is residential, office, or less prominent',
-								dining_interior:
-									'Wide architectural view of an indoor restaurant dining room, bar, cafe counter, or retail shop interior (NOT a close-up plate of food)',
-								food_or_unusable:
-									'Close-up of food, drinks, plates, menus, receipts, graphic logo, rooftop deck/patio, or portrait of people',
-								blocked_or_unusable:
-									'Exterior street view where the ground-floor storefront is heavily blocked by a bus, delivery truck, dumpster, scaffolding/shed with plywood, or blurry/unusable'
-							}
-						},
-						unobstructed: {
-							type: 'noul',
-							instructions:
-								'Is the ground-floor storefront facade clearly visible from outside with minimal or no obstruction from buses, trucks, dumpsters, parked vehicles, trees, or scaffolding?',
-							criteria: {
-								true: 'Clear, unobstructed street-level view of the ground-floor storefront or entrance',
-								false:
-									'Heavily obstructed by a bus, truck, dumpster, SUV/car, sidewalk shed/scaffolding, or not an exterior storefront view'
-							}
-						},
-						quality: {
-							type: 'choice',
-							instructions:
-								'Rate how suitable this photo is as the hero image for a storefront/restaurant listing.',
-							criteria: {
-								excellent:
-									'Crisp, direct, well-framed, completely unobstructed exterior storefront photo (or exceptionally clean architectural interior)',
-								good: 'Clear exterior storefront, doorway, or architectural interior with only minor distraction or angle',
-								fair: 'Usable exterior/doorway photo, but partially obstructed by scaffolding, vehicles, or tight/awkward framing',
-								poor: 'Plate of food, logo/menu, rooftop, severely blocked by a bus/truck/dumpster, wrong subject, or very low quality'
-							}
-						}
+			if (loaded.length === 0) {
+				return {
+					configured: true,
+					bbl,
+					recommendedMode: 'street',
+					reason: 'No candidate thumbnails loaded',
+					bestStreetView: null,
+					bestStreetViewScore: null,
+					bestPlacePhotoName: resolvedPlacePhotos[0]?.name ?? null,
+					bestPlacePhotoIsExterior: false,
+					bestPlacePhotoKind: 'other',
+					bestPlacePhotoMatchesTarget: false,
+					bestPlaceMeta,
+					primaryStreetViewBlocked: false,
+					evaluatedCount: 0
+				} satisfies HeroPhotoSelectionResponse;
+			}
+
+			const descriptors: SideBySideCandidateDescriptor[] = loaded.map((item, idx) => ({
+				idx,
+				type: item.type,
+				isPrimaryStreet: item.isPrimaryStreet,
+				streetView: item.streetView ?? null,
+				placePhotoName: item.placePhotoName ?? null
+			}));
+
+			const content: Array<
+				{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+			> = [
+				{
+					type: 'text',
+					text: `You are the photo editor for an NYC storefront directory (nycstorefront.com).
+Target: ${hasFocusedTenant ? `Business "${targetLabel}" at ${targetAddress}` : `Building at ${targetAddress}`} (${borough}, NYC).
+Page mode: ${hasFocusedTenant ? 'FOCUSED TENANT PAGE (user clicked this specific business)' : 'WHOLE BUILDING PAGE (user is inspecting the building facade)'}.
+
+Compare ALL ${loaded.length} numbered candidate photos below side-by-side and return JSON ONLY:
+{
+  "bestStreetViewIndex": <integer index of best type="street" candidate, or null>,
+  "streetViewBlocked": <boolean — true if even the best street photo of the target storefront is heavily blocked by a bus, truck, dumpster, or sidewalk shed/scaffolding>,
+  "bestPlacePhotoIndex": <integer index of best type="place" candidate, or null>,
+  "bestPlacePhotoKind": <"exterior" | "doorway" | "interior" | "other">,
+  "recommendedMode": <"street" | "live">,
+  "reason": <one brief plain factual sentence>
+}
+
+Strict editorial rules:
+1. For Street View (type="street"): choose the clearest view of the TARGET building/doorway (preferring matching signage if visible). Never pick a street view that mainly frames a neighboring building.
+2. For Google Places (type="place"): rank strictly in this order:
+   (a) "exterior": clean, unobstructed street-level storefront facade photo of the target business (BEST)
+   (b) "doorway": real close-up entrance/doorway photo of the target storefront (even if partially under scaffolding)
+   (c) "interior": crisp, wide, well-lit architectural photo of the bar, dining room, or shop interior (strongly prefer landscape wide shots over vertical snapshots)
+   (d) "other": close-up plates of food, drinks/cocktails, menus, logos, people portraits, or unrelated venues.
+3. Choosing recommendedMode ("street" vs "live"):
+   - NEVER pick "live" if bestPlacePhotoKind is "other" (never show a plate of food or cocktail close-up as the default hero).
+   - On a WHOLE BUILDING page (no focused tenant): stay on "street" UNLESS Street View is severely blocked AND there is a clean "exterior" Place photo of the building. Never use "interior" or "doorway" on a whole building page.
+   - On a FOCUSED TENANT page:
+     - Pick "live" if bestPlacePhotoKind is "exterior" and it is cleaner/better-framed than Street View.
+     - Pick "live" if streetViewBlocked is true AND bestPlacePhotoKind is "doorway" or a crisp architectural "interior" of the venue.
+     - Otherwise pick "street".`
+				}
+			];
+
+			for (let idx = 0; idx < loaded.length; idx++) {
+				const item = loaded[idx];
+				content.push({
+					type: 'text',
+					text: `Candidate #${idx} [type="${item.type}"]: ${item.sourceNote}`
+				});
+				content.push({
+					type: 'image_url',
+					image_url: { url: item.dataUrl }
+				});
+			}
+
+			const primaryModel = getDefaultModel(platform, false);
+			const models = [...new Set([primaryModel, 'google/gemini-3.5-flash-lite', 'openai/gpt-6-luna'])];
+
+			const controller = new AbortController();
+			const onAbort = () => controller.abort();
+			if (request.signal.aborted) controller.abort();
+			else request.signal.addEventListener('abort', onAbort, { once: true });
+			const timer = setTimeout(() => controller.abort(), 14000);
+
+			let modelChoice: SideBySideModelChoice | null = null;
+			try {
+				const bodyPayload: Record<string, unknown> = {
+					model: models[0],
+					models,
+					messages: [{ role: 'user', content }],
+					temperature: 0.1,
+					max_tokens: 280,
+					response_format: { type: 'json_object' }
+				};
+				if (/^google\/gemini-3/i.test(models[0])) {
+					bodyPayload.reasoning = { effort: 'minimal' };
+				}
+
+				const orRes = await globalThis.fetch('https://openrouter.ai/api/v1/chat/completions', {
+					method: 'POST',
+					signal: controller.signal,
+					headers: {
+						Authorization: `Bearer ${orKey}`,
+						'Content-Type': 'application/json',
+						'HTTP-Referer': 'https://nycstorefront.com',
+						'X-Title': 'NYC Storefront Vacancy'
+					},
+					body: JSON.stringify(bodyPayload)
+				});
+				if (orRes.ok) {
+					const data = (await orRes.json()) as {
+						choices?: Array<{ message?: { content?: string } }>;
 					};
+					const rawText = (data.choices?.[0]?.message?.content || '').trim();
+					modelChoice = extractJsonObject<SideBySideModelChoice>(rawText);
+				}
+			} finally {
+				clearTimeout(timer);
+				request.signal.removeEventListener('abort', onAbort);
+			}
 
-					if (targetLabel) {
-						questions.matches_target = {
-							type: 'noul',
-							instructions: `Does the exterior storefront signage, entrance, or space in this photo plausibly belong to "${targetLabel}" at "${targetAddress}"?`,
-							criteria: {
-								true: `Visible storefront signage, entrance/doorway, or dining space plausibly belongs to "${targetLabel}" at ${targetAddress}`,
-								false: `Shows only food/menu/rooftop, is completely blocked by a bus/dumpster/scaffolding, or clearly shows a different unrelated business`
-							}
-						};
-					}
-
-					try {
-						const dec = await callOpenRouterDecision({
-							apiKey: orKey,
-							model: decisionModel,
-							timeoutMs: 8500,
-							signal: request.signal,
-							state: [
-								`Evaluate this candidate hero storefront photo for ${targetLabel ? `"${targetLabel}" at ` : ''}${targetAddress} (${borough}, NYC). Source: ${cand.sourceNote}.`,
-								{ type: 'image_url', image_url: { url: dataUrl } }
-							],
-							questions
-						});
-
-						const vtAns = dec.answers.view_type as DecisionChoiceAnswer | undefined;
-						const unobsAns = dec.answers.unobstructed as DecisionNoulAnswer | undefined;
-						const qualAns = dec.answers.quality as DecisionChoiceAnswer | undefined;
-						const matchAns = dec.answers.matches_target as DecisionNoulAnswer | undefined;
-
-						const rawVt = vtAns?.choice;
-						const viewType: HeroPhotoViewType =
-							rawVt === 'storefront_exterior' ||
-							rawVt === 'storefront_doorway' ||
-							rawVt === 'building_exterior' ||
-							rawVt === 'dining_interior' ||
-							rawVt === 'food_or_unusable' ||
-							rawVt === 'blocked_or_unusable'
-								? rawVt
-								: 'blocked_or_unusable';
-
-						const qProbs = qualAns?.probabilities || {};
-						const qualityScore =
-							typeof qProbs.excellent === 'number' ||
-							typeof qProbs.good === 'number' ||
-							typeof qProbs.fair === 'number' ||
-							typeof qProbs.poor === 'number'
-								? (qProbs.excellent ?? 0) * 5 +
-									(qProbs.good ?? 0) * 4 +
-									(qProbs.fair ?? 0) * 2.5 +
-									(qProbs.poor ?? 0) * 1
-								: qualAns?.choice === 'excellent'
-									? 5
-									: qualAns?.choice === 'good'
-										? 4
-										: qualAns?.choice === 'fair'
-											? 2.5
-											: 1;
-
-						const unobstructed = unobsAns?.noul ?? 0;
-						const matchesTarget = targetLabel ? (matchAns?.noul ?? 0.5) : null;
-
-						const compositeScore = computeHeroCandidateScore({
-							kind: cand.kind,
-							viewType,
-							viewTypeConfidence: vtAns?.confidence ?? 0.5,
-							unobstructed,
-							matchesTarget,
-							qualityScore,
-							hasFocusedTenant,
-							isOwnerUpload: cand.isOwnerUpload
-						});
-
-						return {
-							id: cand.id,
-							kind: cand.kind,
-							viewType,
-							viewTypeConfidence: vtAns?.confidence ?? 0.5,
-							unobstructed,
-							matchesTarget,
-							qualityScore: Math.round(qualityScore * 100) / 100,
-							compositeScore,
-							placePhotoName: cand.placePhotoName ?? null,
-							isOwnerUpload: cand.isOwnerUpload,
-							streetView: cand.streetView ?? null
-						};
-					} catch {
-						return null;
-					}
-				})
-			);
-
-			const validScored = scoredList.filter((s): s is ScoredHeroCandidate => s !== null);
-			const selected = selectBestHeroCandidate({
+			const selected = resolveSideBySideHeroSelection({
 				bbl,
-				candidates: validScored,
+				candidates: descriptors,
+				modelChoice,
 				hasFocusedTenant,
-				hasDifferentDoorwayAddress,
-				fallbackPlacePhotoName: sanitizedPlacePhotos[0]?.name ?? null
+				bestPlaceMeta,
+				fallbackPlacePhotoName: resolvedPlacePhotos[0]?.name ?? null
 			});
 
-			if (validScored.length > 0) {
+			if (modelChoice) {
 				heroPhotoCache.set(cacheKey, selected);
 			}
 			return selected;

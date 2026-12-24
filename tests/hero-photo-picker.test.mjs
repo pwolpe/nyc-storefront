@@ -4,6 +4,7 @@ import {
 	computeHeroCandidateScore,
 	isLikelyOwnerPhotoAuthor,
 	rankPlacePhotoCandidates,
+	resolveSideBySideHeroSelection,
 	selectBestHeroCandidate
 } from '../src/lib/heroPhotoPicker.ts';
 
@@ -403,4 +404,75 @@ test('selectBestHeroCandidate auto-heals primary Street View blocked by an MTA b
 	assert.equal(res.recommendedMode, 'street');
 	assert.equal(res.primaryStreetViewBlocked, true);
 	assert.equal(res.bestStreetView?.panoId, 'CLEAR_ALT_9M');
+});
+
+test('resolveSideBySideHeroSelection promotes Dante wide bar interior when Street View is blocked and enforces strict editorial guardrails', () => {
+	const cands = [
+		{
+			idx: 0,
+			type: 'street',
+			isPrimaryStreet: true,
+			streetView: { provider: 'google', panoId: 'eAgyOIFtt_bNbUH5NbyvjA', heading: 340.4, pitch: 5, date: '2024-09', label: 'Primary view' }
+		},
+		{
+			idx: 1,
+			type: 'place',
+			placePhotoName: 'places/ChIJUw68/photos/dante_wide_bar'
+		},
+		{
+			idx: 2,
+			type: 'place',
+			placePhotoName: 'places/ChIJUw68/photos/negroni_closeup'
+		}
+	];
+
+	// 1. Focused tenant Dante with blocked Street View -> promotes interior bar photo
+	const danteRes = resolveSideBySideHeroSelection({
+		bbl: '1005260028',
+		candidates: cands,
+		hasFocusedTenant: true,
+		bestPlaceMeta: { name: 'Dante NYC', rating: 4.5, reviewCount: 2893, openNow: true, mapsUrl: 'https://maps.google.com/?cid=1' },
+		modelChoice: {
+			bestStreetViewIndex: 0,
+			streetViewBlocked: true,
+			bestPlacePhotoIndex: 1,
+			bestPlacePhotoKind: 'interior',
+			recommendedMode: 'live',
+			reason: 'Street View is obstructed by scaffolding; candidate 1 shows Dante bar interior.'
+		}
+	});
+	assert.equal(danteRes.recommendedMode, 'live');
+	assert.equal(danteRes.bestPlacePhotoName, 'places/ChIJUw68/photos/dante_wide_bar');
+	assert.equal(danteRes.bestPlacePhotoKind, 'interior');
+	assert.equal(danteRes.bestPlaceMeta?.name, 'Dante NYC');
+
+	// 2. Whole-building page (no focused tenant) -> guardrail MUST override model even if it tries to pick live interior!
+	const buildingRes = resolveSideBySideHeroSelection({
+		bbl: '1005260028',
+		candidates: cands,
+		hasFocusedTenant: false,
+		modelChoice: {
+			bestStreetViewIndex: 0,
+			streetViewBlocked: true,
+			bestPlacePhotoIndex: 1,
+			bestPlacePhotoKind: 'interior',
+			recommendedMode: 'live'
+		}
+	});
+	assert.equal(buildingRes.recommendedMode, 'street');
+
+	// 3. Model tries to promote food ("other") -> guardrail MUST force street mode!
+	const foodRes = resolveSideBySideHeroSelection({
+		bbl: '1005260028',
+		candidates: cands,
+		hasFocusedTenant: true,
+		modelChoice: {
+			bestStreetViewIndex: 0,
+			streetViewBlocked: true,
+			bestPlacePhotoIndex: 2,
+			bestPlacePhotoKind: 'other',
+			recommendedMode: 'live'
+		}
+	});
+	assert.equal(foodRes.recommendedMode, 'street');
 });

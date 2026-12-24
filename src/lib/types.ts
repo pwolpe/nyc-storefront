@@ -1318,6 +1318,7 @@ export interface StreetViewAlternatesResponse {
 export type {
 	BestPlacePhotoKind,
 	HeroPhotoSelectionResponse,
+	HeroPlaceMeta,
 	HeroStreetViewChoice,
 	PlacePhotoCandidate
 } from './heroPhotoPicker';
