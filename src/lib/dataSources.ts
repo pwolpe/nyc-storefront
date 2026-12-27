@@ -28,6 +28,7 @@ export type SourceId =
 	| 'marshal_evictions'
 	| 'cannabis_enforcement'
 	| 'google_places'
+	| 'context_listings'
 	| 'community_checkin'
 	| 'mappluto'
 	| 'cscl'
@@ -191,6 +192,18 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		caveat: 'Ratings, review counts, open/closed status, and Vision AI-screened exterior storefront photos reflect live Google Maps listings.',
 		aboutGroup: 'vacancy',
 		aboutLabel: 'Google Places Live Status, Websites & Vision AI-Selected Storefront Photos'
+	},
+	context_listings: {
+		id: 'context_listings',
+		name: 'Context.dev Commercial Lease Listings',
+		shortName: 'Context.dev',
+		agency: 'Context.dev Web Search & Scrape',
+		cadence: 'On-demand lookup (cached 72h)',
+		trustTier: 'live_signal',
+		url: 'https://www.context.dev/',
+		caveat: 'On-demand commercial brokerage listing search and optional page/PDF spec extraction for vacant ground-floor storefronts.',
+		aboutGroup: 'vacancy',
+		aboutLabel: 'Context.dev Commercial Retail Lease Listings (on-demand)'
 	},
 	community_checkin: {
 		id: 'community_checkin',

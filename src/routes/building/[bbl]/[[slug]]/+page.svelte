@@ -205,6 +205,113 @@
 	let vacancyDiagnosis = $state<VacancyDiagnosisResult | null>(null);
 	let vacancyDiagnosisLoading = $state(false);
 
+	// 🏷️ On-demand Context.dev Commercial Lease Listing Lookup (strictly opt-in, never auto-runs)
+	interface ContextListingState {
+		bbl: string;
+		status: 'for_lease' | 'off_market' | 'unknown';
+		askingRent: string | null;
+		broker: string | null;
+		url: string | null;
+		specs: import('$lib/types').BuildingListingSpecs | null;
+		candidates: Array<{
+			url: string;
+			title: string;
+			broker: string | null;
+			askingRent: string | null;
+			sqft: number | null;
+			isPdf: boolean;
+		}>;
+		deepScraped: boolean;
+		message?: string;
+	}
+	let contextListing = $state<ContextListingState | null>(null);
+	let contextListingLoading = $state(false);
+	let contextListingError = $state<string | null>(null);
+
+	$effect(() => {
+		const targetBbl = dossierBbl;
+		if (untrack(() => contextListing?.bbl !== targetBbl)) {
+			contextListing = null;
+			contextListingError = null;
+			contextListingLoading = false;
+		}
+	});
+
+	const activeListing = $derived.by((): BuildingListingSignal | null => {
+		if (!dossier) return null;
+		if (contextListing?.bbl === dossier.bbl) {
+			return {
+				status: contextListing.status,
+				askingRent: contextListing.askingRent,
+				broker: contextListing.broker,
+				url: contextListing.url,
+				source: 'context_dev',
+				specs: contextListing.specs
+			};
+		}
+		if (aiFieldNote?.bbl === dossier.bbl && aiFieldNote.listing) {
+			return aiFieldNote.listing;
+		}
+		return null;
+	});
+
+	async function checkStorefrontListing(deepScrape = false, explicitListingUrl: string | null = null) {
+		if (!dossier || contextListingLoading) return;
+		const targetBbl = dossier.bbl;
+		const alternateAddresses = (dossier.dofHistory[0]?.units || [])
+			.map((u) => (u.address || '').trim())
+			.filter((a) => a.length >= 4 && a.toLowerCase() !== dossier.address.toLowerCase());
+		const uniqueAlts = [...new Set(alternateAddresses)].slice(0, 3);
+		const listingUrl =
+			explicitListingUrl ||
+			(deepScrape && contextListing?.bbl === targetBbl ? contextListing.url : null) ||
+			(deepScrape && aiFieldNote?.bbl === targetBbl ? aiFieldNote.listing?.url ?? null : null);
+
+		contextListingLoading = true;
+		contextListingError = null;
+		try {
+			const res = await fetch('/api/storefront-listing', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					bbl: targetBbl,
+					address: dossier.address,
+					borough: dossier.borough,
+					alternateAddresses: uniqueAlts,
+					listingUrl,
+					deepScrape
+				})
+			});
+			const payload = await res.json().catch(() => null);
+			if (dossier?.bbl !== targetBbl) return;
+			if (!res.ok || !payload) {
+				contextListingError =
+					(payload && typeof payload.error === 'string' && payload.error) ||
+					'Unable to check commercial lease listings right now.';
+				return;
+			}
+			contextListing = {
+				bbl: targetBbl,
+				status: payload.status === 'for_lease' || payload.status === 'off_market' ? payload.status : 'unknown',
+				askingRent: typeof payload.askingRent === 'string' ? payload.askingRent : null,
+				broker: typeof payload.broker === 'string' ? payload.broker : null,
+				url: typeof payload.url === 'string' ? payload.url : null,
+				specs: payload.specs ?? null,
+				candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
+				deepScraped: Boolean(payload.deepScraped),
+				message: typeof payload.message === 'string' ? payload.message : undefined
+			};
+		} catch {
+			if (dossier?.bbl === targetBbl) {
+				contextListingError = 'Network error checking commercial lease listings.';
+			}
+		} finally {
+			if (dossier?.bbl === targetBbl) {
+				contextListingLoading = false;
+			}
+		}
+	}
+
 	// 🔍 Landlord X-Ray (unmasks shell LLCs via NYC HPD + NYS DOS + finds other empty storefronts in portfolio)
 	let xray = $state<LandlordXrayResponse | null>(null);
 	let xrayOpen = $state(false);
@@ -2761,8 +2868,8 @@
 		const resProf = residentialProfile;
 		const fnVerdict = aiFieldNote?.bbl === targetBbl ? aiFieldNote?.verdictTag ?? null : null;
 		const fnSummary = aiFieldNote?.bbl === targetBbl ? cleanedFieldSummary || null : null;
-		const listing = aiFieldNote?.bbl === targetBbl ? aiFieldNote?.listing ?? null : null;
-		const cacheKey = `${targetBbl}:${latest?.vacant ?? 0}:${opSig?.kind ?? '-'}:${clSig?.kind ?? '-'}:${xr?.vacantStorefronts ?? '-'}:${listing?.status ?? '-'}:${fnVerdict ?? '-'}`;
+		const listing = activeListing;
+		const cacheKey = `${targetBbl}:${latest?.vacant ?? 0}:${opSig?.kind ?? '-'}:${clSig?.kind ?? '-'}:${xr?.vacantStorefronts ?? '-'}:${listing?.status ?? '-'}:${listing?.askingRent ?? '-'}:${fnVerdict ?? '-'}`;
 
 		const cached = vacancyDiagnosisClientCache.get(cacheKey);
 		if (cached) {
@@ -3969,32 +4076,96 @@
 						{:else if currentStatus}
 							<span class="status-pill tone-{currentStatus.tone}" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>{currentStatus.label}</span>
 						{/if}
-						{#if aiFieldNote?.bbl === dossier.bbl && aiFieldNote.listing && !liveReconciliation}
-							{#if aiFieldNote.listing.status === 'for_lease'}
-								{#if aiFieldNote.listing.url}
+						{#if activeListing && !liveReconciliation}
+							{#if activeListing.status === 'for_lease'}
+								{#if activeListing.url}
 									<a
-										href={aiFieldNote.listing.url}
+										href={activeListing.url}
 										target="_blank"
 										rel="noopener noreferrer"
 										class="status-pill tone-listing"
-										title="Active commercial brokerage listing{aiFieldNote.listing.broker ? ` via ${aiFieldNote.listing.broker}` : ''}"
+										use:cite={{
+											source: activeListing.source === 'context_dev' ? 'context_listings' : 'ai_field_note',
+											detail: `Active commercial brokerage listing${activeListing.broker ? ` via ${activeListing.broker}` : ''}${activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}`
+										}}
 									>
-										For lease{aiFieldNote.listing.askingRent ? ` · ${aiFieldNote.listing.askingRent}` : ''} ↗
+										For lease{activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}{activeListing.broker ? ` · ${activeListing.broker}` : ''} ↗
 									</a>
 								{:else}
 									<span
 										class="status-pill tone-listing"
-										title="Active commercial listing{aiFieldNote.listing.broker ? ` via ${aiFieldNote.listing.broker}` : ''}"
+										use:cite={{
+											source: activeListing.source === 'context_dev' ? 'context_listings' : 'ai_field_note',
+											detail: `Active commercial listing${activeListing.broker ? ` via ${activeListing.broker}` : ''}`
+										}}
 									>
-										For lease{aiFieldNote.listing.askingRent ? ` · ${aiFieldNote.listing.askingRent}` : ''}
+										For lease{activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}
 									</span>
 								{/if}
-							{:else if aiFieldNote.listing.status === 'off_market' && dossier.consecutiveVacantYears >= 2}
+								{#if activeListing.specs}
+									{@const sp = activeListing.specs}
+									{@const specBits = [
+										sp.groundSqft ? `${numFmt(Math.round(sp.groundSqft))} SF` : null,
+										sp.frontageFt ? `${sp.frontageFt}ft front` : null,
+										sp.ceilingHeightFt ? `${sp.ceilingHeightFt}ft ceil` : null,
+										sp.ventedForFood === true ? 'Vented' : null
+									].filter(Boolean)}
+									{#if specBits.length > 0}
+										<span
+											class="status-pill tone-listing-specs"
+											use:cite={{ source: 'context_listings', detail: 'Extracted from active commercial broker listing via Context.dev' }}
+										>
+											{specBits.join(' · ')}
+										</span>
+									{/if}
+								{/if}
+							{:else if activeListing.status === 'off_market' && (activeListing.source === 'context_dev' || dossier.consecutiveVacantYears >= 2)}
 								<span
 									class="status-pill tone-offmarket"
-									title="No active LoopNet, Crexi, or brokerage lease listing found on the open web"
+									use:cite={{
+										source: activeListing.source === 'context_dev' ? 'context_listings' : 'ai_field_note',
+										detail: 'No active ground-floor commercial lease listing found on the open web'
+									}}
 								>
 									No active listing
+								</span>
+							{/if}
+						{/if}
+						{#if isCurrentlyVacantForDiagnosis && !isTenantScopedView && !liveReconciliation}
+							{#if (!contextListing || contextListing.bbl !== dossier.bbl) && aiFieldNote?.bbl === dossier.bbl && aiFieldNote.listing?.status === 'for_lease' && aiFieldNote.listing.url}
+								<button
+									type="button"
+									class="status-pill tone-listing-action"
+									disabled={contextListingLoading}
+									onclick={() => checkStorefrontListing(true, aiFieldNote?.listing?.url ?? null)}
+									title="Extract asking rent, square footage, frontage, and venting directly from this listing via Context.dev"
+								>
+									{contextListingLoading ? 'Reading flyer…' : 'Extract flyer specs'}
+								</button>
+							{:else if !contextListing || contextListing.bbl !== dossier.bbl}
+								<button
+									type="button"
+									class="status-pill tone-listing-action"
+									disabled={contextListingLoading}
+									onclick={() => checkStorefrontListing(false)}
+									title="Search live commercial brokerage listings and asking prices via Context.dev"
+								>
+									{contextListingLoading ? 'Checking listings…' : 'Check lease listings'}
+								</button>
+							{:else if contextListing.status === 'for_lease' && !contextListing.deepScraped && contextListing.url}
+								<button
+									type="button"
+									class="status-pill tone-listing-action"
+									disabled={contextListingLoading}
+									onclick={() => checkStorefrontListing(true, contextListing?.url ?? null)}
+									title="Extract asking rent, square footage, frontage, and venting directly from the broker listing via Context.dev"
+								>
+									{contextListingLoading ? 'Reading flyer…' : 'Extract flyer specs'}
+								</button>
+							{/if}
+							{#if contextListingError}
+								<span class="status-pill tone-offmarket" title={contextListingError}>
+									{contextListingError}
 								</span>
 							{/if}
 						{/if}
@@ -7179,6 +7350,32 @@
 		background: #f4f4f2;
 		color: #57534e;
 		border: 1px solid var(--rule);
+	}
+
+	.status-pill.tone-listing-specs {
+		background: #fefce8;
+		color: #713f12;
+		border: 1px solid rgba(161, 98, 7, 0.24);
+	}
+
+	button.status-pill.tone-listing-action {
+		background: var(--surface, #fff);
+		color: var(--ink);
+		border: 1px dashed var(--line);
+		cursor: pointer;
+		font-family: inherit;
+		transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+	}
+
+	button.status-pill.tone-listing-action:hover:not(:disabled) {
+		background: #fffbeb;
+		border-color: #b45309;
+		color: #92400e;
+	}
+
+	button.status-pill.tone-listing-action:disabled {
+		opacity: 0.65;
+		cursor: wait;
 	}
 
 	.xr-full-link {

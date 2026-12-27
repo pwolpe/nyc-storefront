@@ -943,11 +943,28 @@ export interface BuildingTenantItem {
 	relocatedTo?: TenantRelocationLink | null;
 }
 
+export interface BuildingListingSpecs {
+	listingStatus: 'for_lease' | 'leased' | 'off_market' | 'unknown';
+	isGroundFloorRetail: boolean | null;
+	askingRent: string | null;
+	rentPeriod: 'monthly' | 'per_sf_yr' | 'annual' | 'upon_request' | null;
+	groundSqft: number | null;
+	basementSqft: number | null;
+	frontageFt: number | null;
+	ceilingHeightFt: number | null;
+	ventedForFood: boolean | null;
+	floorLevel: string | null;
+	brokerage: string | null;
+	listingDate: string | null;
+}
+
 export interface BuildingListingSignal {
 	status: 'for_lease' | 'off_market' | 'unknown';
 	askingRent?: string | null;
 	broker?: string | null;
 	url?: string | null;
+	source?: 'ai_brief' | 'context_dev';
+	specs?: BuildingListingSpecs | null;
 }
 
 export interface BuildingStoryBeat {
