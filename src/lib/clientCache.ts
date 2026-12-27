@@ -113,6 +113,10 @@ export const streetViewAlternatesClientCache = new ClientCache<StreetViewAlterna
 export const vacancyDiagnosisClientCache = new ClientCache<
 	import('$lib/types').VacancyDiagnosisResult
 >(1000 * 60 * 30, 120);
+export const leaseXrayClientCache = new ClientCache<import('$lib/types').LeaseXrayData>(
+	1000 * 60 * 30,
+	120
+);
 export const historicPhotoClientCache = new ClientCache<import('$lib/types').HistoricPhotoResponse>(
 	1000 * 60 * 60,
 	200

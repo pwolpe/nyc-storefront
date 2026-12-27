@@ -97,9 +97,9 @@
 						<p>
 							Annual NYC DOF landlord filings (scrubbed of ~1,700 duplicate Feb/June reports and
 							corrupted 2023+ codes) update in real time with post-{dofYear} reopenings, evictions,
-							DOB/SLA filings, a dedicated <a href="/pulse?view=dining">Dining Radar</a> (new
-							restaurant permits, pending liquor licenses &amp; Michelin/James Beard honors), and
-							Vision-AI verified community photo check-ins across the
+							DOB/SLA filings, live Google Places &amp; commercial lease checks, and a dedicated
+							<a href="/pulse?view=dining">Dining Radar</a> (new restaurant permits, pending liquor
+							licenses &amp; Michelin/James Beard honors) across the
 							<a href="/">Map</a>, <a href="/pulse">Pulse</a>, and <a href="/trends">Trends</a>.
 						</p>
 					</div>

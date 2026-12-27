@@ -1737,7 +1737,7 @@
 					<span
 						class="pf-counts"
 						data-cite="live_vacancy_model"
-						data-cite-field="Post-DOF openings, evictions & check-ins"
+						data-cite-field="Post-DOF openings & evictions"
 					>
 						<b class="pf-open">{numFmt(cityState.reopened)}</b> reopened
 						<span class="ro-sep">·</span>

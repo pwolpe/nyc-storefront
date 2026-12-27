@@ -15,7 +15,6 @@ class LiveSignalsStore {
 	openings = $state<OpeningsIndexFile | null>(null);
 	closings = $state<ClosingsIndexFile | null>(null);
 	liveReconciliations = $state<Record<string, LiveReconciliation>>({});
-	canModerate = $state(false);
 	livePulse = $state<LivePulseResponse | null>(null);
 	loadedOpenings = $state(false);
 	loadedClosings = $state(false);
@@ -67,7 +66,6 @@ class LiveSignalsStore {
 				r.ok
 					? (r.json() as Promise<{
 							byBbl?: Record<string, LiveReconciliation>;
-							canModerate?: boolean;
 						}>)
 					: null
 			)
@@ -78,9 +76,6 @@ class LiveSignalsStore {
 						...parsed.byBbl,
 						...this.liveReconciliations
 					};
-				}
-				if (typeof parsed?.canModerate === 'boolean') {
-					this.canModerate = parsed.canModerate;
 				}
 				this.loadedLive = true;
 				this.liveFetchedAt = Date.now();

@@ -14,6 +14,7 @@
 		BuildingStoryBeat,
 		BuildingTenantItem,
 		LandlordXrayResponse,
+		LeaseXrayData,
 		LiveReconciliation,
 		ResidentialProfile,
 		StreetViewAuditResult,
@@ -59,6 +60,7 @@
 		clearClientReconciliation,
 		fieldNoteClientCache,
 		getMergedLiveReconciliations,
+		leaseXrayClientCache,
 		lotTruthClientCache,
 		recordClientReconciliation,
 		rememberBlockRoute,
@@ -98,9 +100,9 @@
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
 	import NycGradePlacard from '$lib/components/NycGradePlacard.svelte';
+	import LeaseMarketXray from '$lib/components/LeaseMarketXray.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 	import LinkedProse from '$lib/components/LinkedProse.svelte';
-	import StorefrontCheckIn from '$lib/components/StorefrontCheckIn.svelte';
 	import BuildingAskBar from '$lib/components/BuildingAskBar.svelte';
 	import { generateBuildingQuestions } from '$lib/buildingQuestions';
 	import {
@@ -205,35 +207,20 @@
 	let vacancyDiagnosis = $state<VacancyDiagnosisResult | null>(null);
 	let vacancyDiagnosisLoading = $state(false);
 
-	// 🏷️ On-demand Context.dev Commercial Lease Listing Lookup (strictly opt-in, never auto-runs)
-	interface ContextListingState {
-		bbl: string;
-		status: 'for_lease' | 'off_market' | 'unknown';
-		askingRent: string | null;
-		broker: string | null;
-		url: string | null;
-		specs: import('$lib/types').BuildingListingSpecs | null;
-		candidates: Array<{
-			url: string;
-			title: string;
-			broker: string | null;
-			askingRent: string | null;
-			sqft: number | null;
-			isPdf: boolean;
-		}>;
-		deepScraped: boolean;
-		message?: string;
-	}
-	let contextListing = $state<ContextListingState | null>(null);
+	// 🏷️ On-demand Commercial Lease & Asking-Rent Card (strictly opt-in, 2-stage progressive load + session cache)
+	let contextListing = $state<LeaseXrayData | null>(null);
 	let contextListingLoading = $state(false);
+	let contextListingEnriching = $state(false);
 	let contextListingError = $state<string | null>(null);
 
 	$effect(() => {
 		const targetBbl = dossierBbl;
 		if (untrack(() => contextListing?.bbl !== targetBbl)) {
-			contextListing = null;
+			const cached = targetBbl ? leaseXrayClientCache.get(targetBbl) : null;
+			contextListing = cached ?? null;
 			contextListingError = null;
 			contextListingLoading = false;
+			contextListingEnriching = false;
 		}
 	});
 
@@ -255,31 +242,90 @@
 		return null;
 	});
 
-	async function checkStorefrontListing(deepScrape = false, explicitListingUrl: string | null = null) {
-		if (!dossier || contextListingLoading) return;
+	const offMarketHints = $derived.by(() => {
+		if (!dossier) return [] as string[];
+		const hints: string[] = [];
+		if ((residentialProfile?.cannabisEnforcement?.count ?? 0) > 0) {
+			hints.push('NYC Sheriff cannabis enforcement on file');
+		}
+		if (dossier.landmarkName || dossier.historicDistrict) {
+			hints.push(
+				dossier.landmarkName
+					? `NYC Landmark (${dossier.landmarkName})`
+					: `Historic District (${dossier.historicDistrict})`
+			);
+		}
+		if (dossier.activeSidewalkShed) {
+			hints.push('Active sidewalk shed');
+		}
+		if ((residentialProfile?.marshalEvictions?.commercial ?? 0) > 0 || closingSignal?.kind === 'evicted') {
+			hints.push('Commercial Marshal eviction on file');
+		}
+		return hints;
+	});
+
+	function parseLeasePayload(
+		payload: Record<string, unknown>,
+		targetBbl: string,
+		fallbackAddress: string,
+		fallbackBorough: string | null
+	): LeaseXrayData {
+		return {
+			bbl: targetBbl,
+			status: payload.status === 'for_lease' || payload.status === 'off_market' ? payload.status : 'unknown',
+			address: typeof payload.address === 'string' ? payload.address : fallbackAddress,
+			borough: typeof payload.borough === 'string' ? payload.borough : fallbackBorough,
+			askingRent: typeof payload.askingRent === 'string' ? payload.askingRent : null,
+			monthlyRentUsd: typeof payload.monthlyRentUsd === 'number' ? payload.monthlyRentUsd : null,
+			annualPerSqftUsd: typeof payload.annualPerSqftUsd === 'number' ? payload.annualPerSqftUsd : null,
+			broker: typeof payload.broker === 'string' ? payload.broker : null,
+			url: typeof payload.url === 'string' ? payload.url : null,
+			specs: (payload.specs as LeaseXrayData['specs']) ?? null,
+			candidates: Array.isArray(payload.candidates) ? (payload.candidates as LeaseXrayData['candidates']) : [],
+			deepScraped: Boolean(payload.deepScraped),
+			fallbackSearched: Boolean(payload.fallbackSearched),
+			message: typeof payload.message === 'string' ? payload.message : undefined
+		};
+	}
+
+	async function checkStorefrontListing() {
+		if (!dossier || contextListingLoading || contextListingEnriching) return;
 		const targetBbl = dossier.bbl;
+		const targetAddress = dossier.address;
+		const targetBorough = dossier.borough;
+
+		const cached = leaseXrayClientCache.get(targetBbl);
+		if (cached) {
+			contextListing = cached;
+			contextListingError = null;
+			return;
+		}
+
 		const alternateAddresses = (dossier.dofHistory[0]?.units || [])
 			.map((u) => (u.address || '').trim())
-			.filter((a) => a.length >= 4 && a.toLowerCase() !== dossier.address.toLowerCase());
+			.filter((a) => a.length >= 4 && a.toLowerCase() !== targetAddress.toLowerCase());
 		const uniqueAlts = [...new Set(alternateAddresses)].slice(0, 3);
-		const listingUrl =
-			explicitListingUrl ||
-			(deepScrape && contextListing?.bbl === targetBbl ? contextListing.url : null) ||
-			(deepScrape && aiFieldNote?.bbl === targetBbl ? aiFieldNote.listing?.url ?? null : null);
+		const managingAgent = residentialProfile?.managingAgent?.name ?? null;
+		const ownerName = dossier.ownerName ?? null;
 
 		contextListingLoading = true;
+		contextListingEnriching = false;
 		contextListingError = null;
+
+		let stage1Data: LeaseXrayData | null = null;
 		try {
+			// Stage 1: fast broker search (~1.5s, or <5ms if server already cached Stage 2)
 			const res = await fetch('/api/storefront-listing', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					bbl: targetBbl,
-					address: dossier.address,
-					borough: dossier.borough,
+					address: targetAddress,
+					borough: targetBorough,
 					alternateAddresses: uniqueAlts,
-					listingUrl,
-					deepScrape
+					managingAgent,
+					ownerName,
+					deepScrape: false
 				})
 			});
 			const payload = await res.json().catch(() => null);
@@ -290,24 +336,64 @@
 					'Unable to check commercial lease listings right now.';
 				return;
 			}
-			contextListing = {
-				bbl: targetBbl,
-				status: payload.status === 'for_lease' || payload.status === 'off_market' ? payload.status : 'unknown',
-				askingRent: typeof payload.askingRent === 'string' ? payload.askingRent : null,
-				broker: typeof payload.broker === 'string' ? payload.broker : null,
-				url: typeof payload.url === 'string' ? payload.url : null,
-				specs: payload.specs ?? null,
-				candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
-				deepScraped: Boolean(payload.deepScraped),
-				message: typeof payload.message === 'string' ? payload.message : undefined
-			};
+			stage1Data = parseLeasePayload(payload, targetBbl, targetAddress, targetBorough);
+			contextListing = stage1Data;
+
+			// If server returned a cached Stage 2 result, or building is off-market, we're completely done!
+			if (stage1Data.deepScraped || stage1Data.status !== 'for_lease' || !stage1Data.url) {
+				leaseXrayClientCache.set(targetBbl, stage1Data);
+				return;
+			}
 		} catch {
 			if (dossier?.bbl === targetBbl) {
 				contextListingError = 'Network error checking commercial lease listings.';
 			}
+			return;
 		} finally {
 			if (dossier?.bbl === targetBbl) {
 				contextListingLoading = false;
+			}
+		}
+
+		// Stage 2: hydrate full specs, lease terms, broker phone/email & interior photos inline
+		if (!stage1Data || !stage1Data.url) return;
+		contextListingEnriching = true;
+		try {
+			const res2 = await fetch('/api/storefront-listing', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					bbl: targetBbl,
+					address: targetAddress,
+					borough: targetBorough,
+					alternateAddresses: uniqueAlts,
+					managingAgent,
+					ownerName,
+					listingUrl: stage1Data.url,
+					candidateUrls: stage1Data.candidates.map((c) => c.url),
+					deepScrape: true
+				})
+			});
+			const payload2 = await res2.json().catch(() => null);
+			if (!res2.ok || !payload2) {
+				// Keep Stage 1 listing visible rather than discarding it on a transient scrape error
+				return;
+			}
+			const stage2Data = parseLeasePayload(payload2, targetBbl, targetAddress, targetBorough);
+			if (stage2Data.status === 'for_lease' && stage2Data.candidates.length === 0) {
+				const deadPrimary =
+					stage1Data.url && stage2Data.url && stage1Data.url !== stage2Data.url ? stage1Data.url : null;
+				stage2Data.candidates = stage1Data.candidates.filter((c) => !deadPrimary || c.url !== deadPrimary);
+			}
+			leaseXrayClientCache.set(targetBbl, stage2Data);
+			if (dossier?.bbl === targetBbl) {
+				contextListing = stage2Data;
+			}
+		} catch {
+			// Keep Stage 1 result on screen
+		} finally {
+			if (dossier?.bbl === targetBbl) {
+				contextListingEnriching = false;
 			}
 		}
 	}
@@ -3709,7 +3795,7 @@
 
 	const notableSignals = $derived.by(() => {
 		if (!dossier) return [] as NotableBuildingSignal[];
-		return extractNotableBuildingSignals({
+		const raw = extractNotableBuildingSignals({
 			facadeSafety: residentialProfile?.facadeSafety ?? null,
 			taxLien: residentialProfile?.taxLien ?? null,
 			marshalEvictions: residentialProfile?.marshalEvictions ?? null,
@@ -3734,6 +3820,43 @@
 			cannabisEnforcement: dossier.cannabisEnforcement ?? residentialProfile?.cannabisEnforcement ?? null,
 			ll97Exposure: residentialProfile?.ll97Exposure ?? null,
 			floodRiskTier: data.corridorContext?.byCluster?.[cluster.id]?.floodRisk?.tier ?? null
+		});
+		// Suppress pills already displayed prominently inside the Field Note's closingSignal filing bar
+		const closingText = closingSignal
+			? `${closingSignal.label} ${closingSignal.sources.join(' ')}`
+			: '';
+		return raw.filter((sig) => {
+			if (sig.key === 'evictions-comm' && /evict|marshal/i.test(closingText)) return false;
+			if (sig.key === 'sheriff-cannabis' && /cannabis|sheriff/i.test(closingText)) return false;
+			return true;
+		});
+	});
+
+	const heroAlreadyShowsTenants = $derived(
+		Boolean(
+			roomLineage ||
+				(!hideDuplicateHeroChips &&
+					(heroActiveTenants.length > 0 || heroFormerHospitality.length > 0))
+		)
+	);
+
+	const dedupedDiagEvidence = $derived.by(() => {
+		if (!vacancyDiagnosis || vacancyDiagnosis.bbl !== dossier?.bbl) return [] as string[];
+		const shownKeys = new Set(notableSignals.map((s) => s.key));
+		const closingText = closingSignal
+			? `${closingSignal.label} ${closingSignal.sources.join(' ')}`
+			: '';
+		return (vacancyDiagnosis.evidence ?? []).filter((item) => {
+			if ((shownKeys.has('evictions-comm') || /evict|marshal/i.test(closingText)) && /marshal|evict/i.test(item)) {
+				return false;
+			}
+			if ((shownKeys.has('sheriff-cannabis') || /cannabis|sheriff/i.test(closingText)) && /cannabis|sheriff/i.test(item)) {
+				return false;
+			}
+			if (shownKeys.has('historic') && /landmark|historic\s+district/i.test(item)) {
+				return false;
+			}
+			return true;
 		});
 	});
 
@@ -3982,11 +4105,9 @@
 							<span
 								class="status-pill tone-reopened"
 								use:cite={{
-									sources: liveReconciliation?.source === 'user_photo'
-										? ['community_checkin', 'dof_storefronts']
-										: liveReconciliation?.source === 'google_places'
-											? ['google_places', 'dof_storefronts']
-											: ['live_vacancy_model', 'dof_storefronts'],
+									sources: liveReconciliation?.source === 'google_places'
+										? ['google_places', 'dof_storefronts']
+										: ['live_vacancy_model', 'dof_storefronts'],
 									detail: `Verified open since NYC DOF ${liveReconciliation?.dofYear ?? latestDofYear} filing${liveReconciliation?.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}`
 								}}
 							>
@@ -4076,7 +4197,7 @@
 						{:else if currentStatus}
 							<span class="status-pill tone-{currentStatus.tone}" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>{currentStatus.label}</span>
 						{/if}
-						{#if activeListing && !liveReconciliation}
+						{#if activeListing && (!liveReconciliation || liveReconciliation.status === 'closed' || liveReconciliation.status === 'vacant')}
 							{#if activeListing.status === 'for_lease'}
 								{#if activeListing.url}
 									<a
@@ -4113,7 +4234,7 @@
 									{#if specBits.length > 0}
 										<span
 											class="status-pill tone-listing-specs"
-											use:cite={{ source: 'context_listings', detail: 'Extracted from active commercial broker listing via Context.dev' }}
+											use:cite={{ source: 'context_listings', detail: 'Extracted from active commercial broker listing' }}
 										>
 											{specBits.join(' · ')}
 										</span>
@@ -4128,44 +4249,6 @@
 									}}
 								>
 									No active listing
-								</span>
-							{/if}
-						{/if}
-						{#if isCurrentlyVacantForDiagnosis && !isTenantScopedView && !liveReconciliation}
-							{#if (!contextListing || contextListing.bbl !== dossier.bbl) && aiFieldNote?.bbl === dossier.bbl && aiFieldNote.listing?.status === 'for_lease' && aiFieldNote.listing.url}
-								<button
-									type="button"
-									class="status-pill tone-listing-action"
-									disabled={contextListingLoading}
-									onclick={() => checkStorefrontListing(true, aiFieldNote?.listing?.url ?? null)}
-									title="Extract asking rent, square footage, frontage, and venting directly from this listing via Context.dev"
-								>
-									{contextListingLoading ? 'Reading flyer…' : 'Extract flyer specs'}
-								</button>
-							{:else if !contextListing || contextListing.bbl !== dossier.bbl}
-								<button
-									type="button"
-									class="status-pill tone-listing-action"
-									disabled={contextListingLoading}
-									onclick={() => checkStorefrontListing(false)}
-									title="Search live commercial brokerage listings and asking prices via Context.dev"
-								>
-									{contextListingLoading ? 'Checking listings…' : 'Check lease listings'}
-								</button>
-							{:else if contextListing.status === 'for_lease' && !contextListing.deepScraped && contextListing.url}
-								<button
-									type="button"
-									class="status-pill tone-listing-action"
-									disabled={contextListingLoading}
-									onclick={() => checkStorefrontListing(true, contextListing?.url ?? null)}
-									title="Extract asking rent, square footage, frontage, and venting directly from the broker listing via Context.dev"
-								>
-									{contextListingLoading ? 'Reading flyer…' : 'Extract flyer specs'}
-								</button>
-							{/if}
-							{#if contextListingError}
-								<span class="status-pill tone-offmarket" title={contextListingError}>
-									{contextListingError}
 								</span>
 							{/if}
 						{/if}
@@ -4708,7 +4791,7 @@
 								Boolean(vacancyDiagnosis.retailGapNote) &&
 								vacancyDiagnosis.archetype !== 'opening_soon' &&
 								vacancyDiagnosis.archetype !== 'land_bank_redev'}
-							{#if !isIncomingTenant || vacancyDiagnosis.evidence.length > 0}
+							{#if !isIncomingTenant || dedupedDiagEvidence.length > 0}
 								<div class="diag-inline" aria-label={isIncomingTenant ? 'Active buildout signals' : 'Vacancy diagnosis'}>
 									{#if !isIncomingTenant}
 										<p class="diag-inline-line">
@@ -4716,9 +4799,9 @@
 											<strong>{vacancyDiagnosis.headline}</strong>
 										</p>
 									{/if}
-									{#if vacancyDiagnosis.evidence.length > 0}
+									{#if dedupedDiagEvidence.length > 0}
 										<div class="diag-ev">
-											{#each vacancyDiagnosis?.evidence ?? [] as item}
+											{#each dedupedDiagEvidence as item}
 												<span class="diag-chip">{item}</span>
 											{/each}
 										</div>
@@ -4779,57 +4862,8 @@
 									</details>
 								{/if}
 							</div>
-
-							<StorefrontCheckIn
-								bbl={dossier.bbl}
-								address={focusedFrontage?.fullDisplay || dossier.address}
-								borough={dossier.borough}
-								clusterId={cluster.id}
-								segmentId={seg.id}
-								dofYear={latestDofYear}
-								dofWasOccupied={Boolean(dossier.dofHistory[0] && dossier.dofHistory[0].vacant === 0 && dossier.dofHistory[0].occupied > 0)}
-								{liveReconciliation}
-								compactTrigger
-								showBanner={false}
-								onUpdated={(rec) => {
-									if (dossier?.bbl) {
-										fieldNoteClientCache.deleteByPrefix(dossier.bbl);
-										lotTruthClientCache.delete(dossier.bbl);
-									}
-									if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl) {
-										aiFieldNote = { ...aiFieldNote, liveReconciliation: rec };
-									}
-									if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl) {
-										earlyPlaces = { ...earlyPlaces, rec };
-									}
-								}}
-							/>
 						</div>
 					</div>
-
-					<!-- Community Photo Provenance / Admin Moderation Strip (renders ONLY when community/admin data or moderator session is active) -->
-					<StorefrontCheckIn
-						bbl={dossier.bbl}
-						address={focusedFrontage?.fullDisplay || dossier.address}
-						borough={dossier.borough}
-						clusterId={cluster.id}
-						segmentId={seg.id}
-						dofYear={latestDofYear}
-						dofWasOccupied={Boolean(dossier.dofHistory[0] && dossier.dofHistory[0].vacant === 0 && dossier.dofHistory[0].occupied > 0)}
-						{liveReconciliation}
-						showTrigger={false}
-						onUpdated={(rec) => {
-							if (dossier?.bbl) {
-								fieldNoteClientCache.deleteByPrefix(dossier.bbl);
-							}
-							if (aiFieldNote && aiFieldNote.bbl === dossier?.bbl) {
-								aiFieldNote = { ...aiFieldNote, liveReconciliation: rec };
-							}
-							if (earlyPlaces && earlyPlaces.bbl === dossier?.bbl) {
-								earlyPlaces = { ...earlyPlaces, rec };
-							}
-						}}
-					/>
 
 					<!-- Search-to-Building Continuity Banner when landing from a specific business search (skipped when already framed by the Tenant Lens title + switcher) -->
 					{#if focusedTenant && !isTenantScopedView}
@@ -5116,17 +5150,24 @@
 						</div>
 					{/if}
 
-					<!-- Context-Aware "Ask This Building" AI over all 25+ loaded datasets + live web -->
-					{#if aiConfigured}
-						<BuildingAskBar
-							bbl={dossier.bbl}
-							address={focusedFrontage?.fullDisplay || dossier.address}
-							focusKey="{focusedFrontage?.slug || ''}:{activeTenantBriefKey || ''}"
-							focusLabel={askFocusLabel}
-							placeholder={askPlaceholder}
-							suggestions={suggestedQuestions}
-							buildContext={buildAskContext}
-							proseTargets={buildingProseTargets}
+					<!-- Inline Commercial Leases Card (replaces itself in place when clicked) -->
+					{#if !isResidentialOnly && !isCivicBuilding && !isTenantScopedView}
+						<LeaseMarketXray
+							data={contextListing?.bbl === dossier.bbl ? contextListing : null}
+							loading={contextListingLoading}
+							enriching={contextListingEnriching}
+							error={contextListingError}
+							address={dossier.address}
+							managingAgentName={residentialProfile?.managingAgent?.name ?? null}
+							managingAgentHref={residentialProfile?.managingAgent?.name
+								? managingAgentHref(residentialProfile.managingAgent.name, {
+										office: residentialProfile.managingAgent.office,
+										bbl: dossier.bbl
+									})
+								: null}
+							ownerName={dossier.ownerName ?? null}
+							{offMarketHints}
+							onRun={() => checkStorefrontListing()}
 						/>
 					{/if}
 
@@ -5249,6 +5290,20 @@
 							{/if}
 						</div>
 					</div>
+
+					<!-- Context-Aware "Ask This Building" AI over all 25+ loaded datasets + live web (quiet utility bar below core metrics) -->
+					{#if aiConfigured}
+						<BuildingAskBar
+							bbl={dossier.bbl}
+							address={focusedFrontage?.fullDisplay || dossier.address}
+							focusKey="{focusedFrontage?.slug || ''}:{activeTenantBriefKey || ''}"
+							focusLabel={askFocusLabel}
+							placeholder={askPlaceholder}
+							suggestions={suggestedQuestions}
+							buildContext={buildAskContext}
+							proseTargets={buildingProseTargets}
+						/>
+					{/if}
 
 				</div>
 
@@ -5550,8 +5605,8 @@
 					</div>
 				{/if}
 
-				<!-- Named Tenant Era Chips (Former → Active / Live, right inside the compact strip) -->
-				{#if tenantEras.length > 0}
+				<!-- Named Tenant Era Chips (only shown when the Hero didn't already render the tenant list / lineage rail) -->
+				{#if !heroAlreadyShowsTenants && tenantEras.length > 0}
 					{@const formerEras = tenantEras.filter((e) => e.status === 'former')}
 					{@const currentEras = tenantEras.filter((e) => e.status === 'live' || e.status === 'active')}
 					<div class="era-section" aria-label="Known storefront tenants by era">
@@ -6697,8 +6752,8 @@
 		align-items: center;
 		flex-wrap: wrap;
 		gap: 8px 12px;
-		padding: 9px 12px;
-		border-radius: 9px;
+		padding: 9px 14px 9px 16px;
+		border-radius: var(--radius-sm, 8px);
 		border: 1px solid var(--rule);
 		background: var(--panel);
 	}
@@ -7356,26 +7411,6 @@
 		background: #fefce8;
 		color: #713f12;
 		border: 1px solid rgba(161, 98, 7, 0.24);
-	}
-
-	button.status-pill.tone-listing-action {
-		background: var(--surface, #fff);
-		color: var(--ink);
-		border: 1px dashed var(--line);
-		cursor: pointer;
-		font-family: inherit;
-		transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-	}
-
-	button.status-pill.tone-listing-action:hover:not(:disabled) {
-		background: #fffbeb;
-		border-color: #b45309;
-		color: #92400e;
-	}
-
-	button.status-pill.tone-listing-action:disabled {
-		opacity: 0.65;
-		cursor: wait;
 	}
 
 	.xr-full-link {
@@ -8318,9 +8353,7 @@
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 10px 16px;
-		padding: 10px 0;
-		border-top: 1px solid var(--rule);
-		border-bottom: 1px solid var(--rule);
+		padding: 4px 14px 4px 17px;
 	}
 
 	.ms-cell {

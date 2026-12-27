@@ -943,19 +943,53 @@ export interface BuildingTenantItem {
 	relocatedTo?: TenantRelocationLink | null;
 }
 
+export interface ListingSpaceItem {
+	label: string;
+	floor: string | null;
+	sqft: number | null;
+	askingRent: string | null;
+	monthlyRentUsd?: number | null;
+	annualPerSqftUsd?: number | null;
+	status?: string | null;
+}
+
+export interface ListingPhotoItem {
+	url: string;
+	alt: string | null;
+}
+
 export interface BuildingListingSpecs {
 	listingStatus: 'for_lease' | 'leased' | 'off_market' | 'unknown';
+	listingType?: 'direct_lease' | 'sublease' | 'assignment' | 'key_money' | 'unknown';
 	isGroundFloorRetail: boolean | null;
+	summary?: string | null;
 	askingRent: string | null;
 	rentPeriod: 'monthly' | 'per_sf_yr' | 'annual' | 'upon_request' | null;
+	monthlyRentUsd?: number | null;
+	annualPerSqftUsd?: number | null;
+	leaseType?: string | null;
+	leaseTerm?: string | null;
+	keyMoney?: string | null;
 	groundSqft: number | null;
 	basementSqft: number | null;
+	basementNotes?: string | null;
 	frontageFt: number | null;
 	ceilingHeightFt: number | null;
 	ventedForFood: boolean | null;
+	useNotes?: string | null;
+	possession?: string | null;
 	floorLevel: string | null;
 	brokerage: string | null;
+	brokerContact?: string | null;
+	brokerPhone?: string | null;
+	brokerEmail?: string | null;
 	listingDate: string | null;
+	daysOnMarket?: number | null;
+	highlights?: string[];
+	infrastructureTags?: string[];
+	spaces?: ListingSpaceItem[];
+	photos?: ListingPhotoItem[];
+	flyerPdfUrl?: string | null;
 }
 
 export interface BuildingListingSignal {
@@ -965,6 +999,32 @@ export interface BuildingListingSignal {
 	url?: string | null;
 	source?: 'ai_brief' | 'context_dev';
 	specs?: BuildingListingSpecs | null;
+}
+
+export interface LeaseXrayCandidate {
+	url: string;
+	title: string;
+	broker: string | null;
+	askingRent: string | null;
+	sqft: number | null;
+	isPdf: boolean;
+}
+
+export interface LeaseXrayData {
+	bbl: string;
+	status: 'for_lease' | 'off_market' | 'unknown';
+	address: string;
+	borough: string | null;
+	askingRent: string | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
+	broker: string | null;
+	url: string | null;
+	specs: BuildingListingSpecs | null;
+	candidates: LeaseXrayCandidate[];
+	deepScraped: boolean;
+	fallbackSearched?: boolean;
+	message?: string;
 }
 
 export interface BuildingStoryBeat {

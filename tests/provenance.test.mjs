@@ -71,9 +71,9 @@ test('sourceForTenantRecord and sourcesForLiveSignal map upstream tags to valid 
 
 	assert.deepEqual(sourcesForLiveSignal(['MARSHAL']), ['marshal_evictions']);
 	assert.deepEqual(sourcesForLiveSignal(['DOB', 'SLA']), ['dob_permits', 'sla']);
-	assert.deepEqual(sourcesForLiveSignal(['GOOGLE_PLACES', 'USER_PHOTO']), [
+	assert.deepEqual(sourcesForLiveSignal(['GOOGLE_PLACES', 'CONTEXT']), [
 		'google_places',
-		'community_checkin'
+		'context_listings'
 	]);
 });
 

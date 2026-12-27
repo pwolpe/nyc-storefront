@@ -32,6 +32,8 @@
 	let citations = $state<Array<{ title: string; url: string }>>([]);
 	let webGrounded = $state(false);
 	let errorMsg = $state('');
+	let showSuggestions = $state(false);
+	let boxEl = $state<HTMLDivElement | null>(null);
 	let abortCtrl: AbortController | null = null;
 
 	// Reset cleanly when navigating to a different building or switching storefront lenses
@@ -47,6 +49,7 @@
 		citations = [];
 		webGrounded = false;
 		errorMsg = '';
+		showSuggestions = false;
 	});
 
 	async function ask(qText: string) {
@@ -116,7 +119,19 @@
 	}
 </script>
 
-<div class="ask-box" role="region" aria-label="Ask AI about {focusLabel || address}">
+<div
+	class="ask-box"
+	bind:this={boxEl}
+	role="region"
+	aria-label="Ask AI about {focusLabel || address}"
+	onfocusin={() => (showSuggestions = true)}
+	onfocusout={(e) => {
+		const next = e.relatedTarget as Node | null;
+		if (!next || !boxEl?.contains(next)) {
+			showSuggestions = false;
+		}
+	}}
+>
 	<div class="ask-top">
 		<span class="ask-kicker">
 			<span class="ask-spark" aria-hidden="true">✦</span>
@@ -139,10 +154,18 @@
 		</button>
 	</form>
 
-	{#if suggestions.length > 0 && !answer && !loading}
+	{#if suggestions.length > 0 && showSuggestions && !answer && !loading}
 		<div class="ask-chips" aria-label="Suggested questions for this building">
 			{#each suggestions as s (s.id)}
-				<button type="button" class="ask-chip" onclick={() => ask(s.question)}>
+				<button
+					type="button"
+					class="ask-chip"
+					onmousedown={(e) => e.preventDefault()}
+					onclick={() => {
+						showSuggestions = false;
+						void ask(s.question);
+					}}
+				>
 					{s.label}
 				</button>
 			{/each}
@@ -187,22 +210,19 @@
 
 <style>
 	.ask-box {
-		border: 1px solid rgba(24, 24, 27, 0.16);
-		border-left: 3px solid var(--ink, #18181b);
-		border-radius: 9px;
-		background: linear-gradient(180deg, #fffdfb 0%, #f8f6f2 100%);
-		box-shadow: 0 1px 3px rgba(17, 17, 17, 0.05);
-		padding: 10px 12px 11px;
+		border: 1px solid var(--rule, rgba(24, 24, 27, 0.14));
+		border-radius: var(--radius-sm, 8px);
+		background: var(--surface, #ffffff);
+		padding: 10px 14px 11px 16px;
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 7px;
 		transition: border-color 0.14s ease, box-shadow 0.14s ease;
 	}
 
 	.ask-box:focus-within {
-		border-color: rgba(24, 24, 27, 0.34);
-		border-left-color: var(--accent, #b91c1c);
-		box-shadow: 0 2px 8px rgba(17, 17, 17, 0.08);
+		border-color: rgba(24, 24, 27, 0.32);
+		box-shadow: 0 2px 8px rgba(17, 17, 17, 0.06);
 	}
 
 	.ask-top {

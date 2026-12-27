@@ -1,10 +1,13 @@
 /**
- * Server-only Context.dev integration for finding posted NYC ground-floor retail
- * lease listings (with asking prices and optional broker-page / PDF spec extraction).
+ * Server-only commercial retail lease listing lookup and structured flyer extraction.
  *
  * Uses the official Context.dev HTTP API:
  * - POST https://api.context.dev/v1/search (web index + highlights)
- * - POST https://api.context.dev/v1/web/scrape (optional JSON Schema extraction on top broker hit)
+ * - POST https://api.context.dev/v1/web/scrape (1-credit mainContentOnly Markdown + listing photos)
+ *
+ * Clean Markdown is parsed via our own injectable fast LLM extractor (or a deterministic fallback)
+ * to stay resilient across messy NYC commercial portals (LoopNet, Showcase, Crexi, direct landlord
+ * pages, and downloadable PDF flyers) while keeping copy strictly factual.
  *
  * Pure module (no SvelteKit virtual imports) so `node --test` can run offline fixture tests directly.
  */
@@ -16,11 +19,15 @@ export interface ListingLookupInput {
 	borough?: string | null;
 	bbl?: string | null;
 	alternateAddresses?: string[];
-	/** Optional known landlord or managing-agent name from HPD/ACRIS to help uncover direct-by-owner listings. */
+	/** Optional known managing-agent name from HPD to uncover direct-by-owner listings. */
 	managingAgent?: string | null;
-	/** Optional already-discovered commercial listing URL (e.g. from AI Field Note) to scrape directly without re-searching. */
+	/** Optional recorded owner name from MapPLUTO/HPD. */
+	ownerName?: string | null;
+	/** Optional already-discovered commercial listing URL to scrape directly without re-searching. */
 	listingUrl?: string | null;
-	/** When true, runs one follow-up POST /v1/web/scrape (JSON extraction) on the top matched broker listing. */
+	/** Optional ordered list of pre-discovered candidate URLs (from Stage 1 search) for 404 fallback during Stage 2 scrape. */
+	candidateUrls?: string[];
+	/** When true, runs POST /v1/web/scrape on up to the top 2 matched broker listings. */
 	deepScrape?: boolean;
 	timeoutMs?: number;
 }
@@ -31,26 +38,63 @@ export interface ListingCandidate {
 	broker: string | null;
 	askingRent: string | null;
 	sqft: number | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
 	snippet: string;
 	isPdf: boolean;
 	isKnownBroker: boolean;
 	publishedAt: string | null;
+	costarId: string | null;
 	score: number;
+}
+
+export interface ListingSpaceItem {
+	label: string;
+	floor: string | null;
+	sqft: number | null;
+	askingRent: string | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
+	status: string | null;
+}
+
+export interface ListingPhotoItem {
+	url: string;
+	alt: string | null;
 }
 
 export interface ScrapedListingSpecs {
 	listingStatus: 'for_lease' | 'leased' | 'off_market' | 'unknown';
+	listingType: 'direct_lease' | 'sublease' | 'assignment' | 'key_money' | 'unknown';
 	isGroundFloorRetail: boolean | null;
+	summary: string | null;
 	askingRent: string | null;
 	rentPeriod: 'monthly' | 'per_sf_yr' | 'annual' | 'upon_request' | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
+	leaseType: string | null;
+	leaseTerm: string | null;
+	keyMoney: string | null;
 	groundSqft: number | null;
 	basementSqft: number | null;
+	basementNotes: string | null;
 	frontageFt: number | null;
 	ceilingHeightFt: number | null;
 	ventedForFood: boolean | null;
+	useNotes: string | null;
+	possession: string | null;
 	floorLevel: string | null;
 	brokerage: string | null;
+	brokerContact: string | null;
+	brokerPhone: string | null;
+	brokerEmail: string | null;
 	listingDate: string | null;
+	daysOnMarket: number | null;
+	highlights: string[];
+	infrastructureTags: string[];
+	spaces: ListingSpaceItem[];
+	photos: ListingPhotoItem[];
+	flyerPdfUrl: string | null;
 }
 
 export interface StorefrontListingLookupResult {
@@ -60,11 +104,14 @@ export interface StorefrontListingLookupResult {
 	borough: string | null;
 	bbl: string | null;
 	askingRent: string | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
 	broker: string | null;
 	url: string | null;
 	specs: ScrapedListingSpecs | null;
 	candidates: ListingCandidate[];
 	deepScraped: boolean;
+	fallbackSearched: boolean;
 	scrapeSkippedReason?: string | null;
 	query: string;
 	requestIds: string[];
@@ -72,6 +119,13 @@ export interface StorefrontListingLookupResult {
 	checkedAt: number;
 	message?: string;
 }
+
+export type MarkdownSpecsExtractor = (opts: {
+	address: string;
+	borough: string | null;
+	url: string;
+	markdown: string;
+}) => Promise<Record<string, unknown> | null>;
 
 export class ContextDevApiError extends Error {
 	readonly status: number;
@@ -89,6 +143,7 @@ const KNOWN_BROKERS: Array<{ hostRe: RegExp; label: string }> = [
 	{ hostRe: /(?:^|\.)loopnet\.com$/i, label: 'LoopNet' },
 	{ hostRe: /(?:^|\.)crexi\.com$/i, label: 'Crexi' },
 	{ hostRe: /(?:^|\.)commercialsearch\.com$/i, label: 'CommercialSearch' },
+	{ hostRe: /(?:^|\.)commercialcafe\.com$/i, label: 'CommercialCafe' },
 	{ hostRe: /(?:^|\.)commercialedge\.com$/i, label: 'CommercialEdge' },
 	{ hostRe: /(?:^|\.)showcase\.com$/i, label: 'Showcase' },
 	{ hostRe: /(?:^|\.)cityfeet\.com$/i, label: 'CityFeet' },
@@ -127,7 +182,8 @@ const KNOWN_BROKERS: Array<{ hostRe: RegExp; label: string }> = [
 	{ hostRe: /(?:^|\.)friedlandproperties\.com$/i, label: 'Friedland Properties' },
 	{ hostRe: /(?:^|\.)ajclarke\.com$/i, label: 'A.J. Clarke' },
 	{ hostRe: /(?:^|\.)retailbykona\.com$/i, label: 'Retail by Kona' },
-	{ hostRe: /(?:^|\.)retailbymona\.com$/i, label: 'Retail by Mona' }
+	{ hostRe: /(?:^|\.)retailbymona\.com$/i, label: 'Retail by Mona' },
+	{ hostRe: /(?:^|\.)craigslist\.org$/i, label: 'Craigslist NYC' }
 ];
 
 const EXCLUDED_DOMAINS = [
@@ -145,11 +201,23 @@ const EXCLUDED_DOMAINS = [
 	'tiktok.com',
 	'youtube.com',
 	'linkedin.com',
-	'pinterest.com'
+	'pinterest.com',
+	'nyc.gov',
+	'ny.gov',
+	'wikipedia.org',
+	'nytimes.com',
+	'curbed.com',
+	'eater.com',
+	'evgrieve.com',
+	'westsiderag.com',
+	'patch.com'
 ];
 
+const GOV_OR_CIVIC_DOC_RE =
+	/(?:\.gov(?:\/|$)|\b(?:community\s+board|cb\s?\d{1,2}|public\s+hearing|board\s+minutes|committee\s+agenda|designation\s+report|landmarks\s+preservation|zoning\s+resolution|certificate\s+of\s+occupancy)\b)/i;
+
 const RETAIL_SIGNAL_RE =
-	/\b(?:retail|storefront|ground\s*floor|commercial\s+(?:space|listing|lease|rental|property)|for\s+lease|for\s+rent|asking\s+rent|psf|\/sf|per\s+sq\.?\s*ft|triple\s+net|nnn|vented|venting|frontage|food\s+use|dry\s+use|turnkey\s+(?:restaurant|cafe|retail)|broker|exclusive)\b/i;
+	/\b(?:retail|storefront|ground\s*floor|commercial\s+(?:space|listing|lease|rental|property)|for\s+lease|for\s+rent|for\s+sublease|asking\s+rent|psf|\/sf|per\s+sq\.?\s*ft|triple\s+net|nnn|modified\s+gross|vented|venting|frontage|food\s+use|dry\s+use|key\s+money|turnkey\s+(?:restaurant|cafe|retail|pizzeria)|broker|exclusive)\b/i;
 
 const RESIDENTIAL_NOISE_RE =
 	/\b(?:\d+\s*(?:bed|br|bedroom)s?\b|\d+(?:\.\d+)?\s*(?:bath|ba|bathroom)s?\b|beds\s*\|\s*baths|post-war\s+rental|studio\s+apartment|no[- ]fee\s+apartment|coop\s+for\s+sale|condo\s+for\s+sale|open\s+house|furnished\s+apartment|roommate)\b/i;
@@ -157,13 +225,16 @@ const RESIDENTIAL_NOISE_RE =
 const UPPER_FLOOR_ONLY_RE =
 	/\b(?:(?:2nd|3rd|4th|5th|6th|7th|8th|9th|\d{2}th)\s+floor|suite\s+#?[2-9]\d{1,3}|office\s+suite|penthouse)\b/i;
 
-const GROUND_FLOOR_RE = /\b(?:ground\s*floor|street\s*level|storefront|retail\s+space|grade\s+level)\b/i;
+const GROUND_FLOOR_RE = /\b(?:ground\s*floor|street\s*level|storefront|retail\s+space|retail\s+for\s+(?:lease|rent|sublease)|grade\s+level)\b/i;
 
 const STALE_LEASED_RE =
 	/\b(?:off[- ]market|no\s+longer\s+(?:available|being\s+advertised|active|listed)|recently\s+leased|space\s+leased|listing\s+(?:expired|removed|inactive)|has\s+no\s+available\s+units|no\s+available\s+(?:units|spaces|listings)|0\s+available|not\s+currently\s+(?:listed|available))\b/i;
 
 const NON_LISTING_URL_RE =
-	/(?:loopnet\.com\/property\/|propertyshark\.com\/mason\/Property\/|(?:streeteasy|corcoran|compass|elliman|bhsusa)\.com\/building\/|(?:loopnet|crexi|commercialsearch|commercialcafe|showcase)\.com\/(?:search|retail\/us)\/)/i;
+	/(?:loopnet\.com\/property\/|propertyshark\.com\/mason\/Property\/|(?:streeteasy|corcoran|compass|elliman|bhsusa)\.com\/building\/|(?:loopnet|crexi|commercialsearch|commercialcafe|showcase|cityfeet)\.com\/(?:search|retail\/us|ny\/new-york\/retail-space|cont\/)\/?|\/listing-demo\/?$)/i;
+
+const CONSUMER_PORTAL_HOST_RE =
+	/(?:^|\.)(?:streeteasy\.com|compass\.com|corcoran\.com|elliman\.com|bhsusa\.com|propertyshark\.com|craigslist\.org)$/i;
 
 const NYC_BOROUGHS = new Set(['manhattan', 'brooklyn', 'queens', 'bronx', 'staten island']);
 
@@ -186,6 +257,25 @@ const STREET_ABBR: Record<string, string> = {
 	n: 'north',
 	s: 'south'
 };
+
+const AVENUE_WORDS: Record<string, string> = {
+	'1': 'first',
+	'2': 'second',
+	'3': 'third',
+	'4': 'fourth',
+	'5': 'fifth',
+	'6': 'sixth',
+	'7': 'seventh',
+	'8': 'eighth',
+	'9': 'ninth',
+	'10': 'tenth',
+	'11': 'eleventh',
+	'12': 'twelfth'
+};
+
+const WORD_TO_AVENUE_NUM: Record<string, string> = Object.fromEntries(
+	Object.entries(AVENUE_WORDS).map(([num, word]) => [word, num])
+);
 
 export function normalizeListingAddressInput(raw: unknown): string {
 	if (typeof raw !== 'string') return '';
@@ -214,24 +304,50 @@ export function normalizeBoroughInput(raw: unknown): string | null {
 	return null;
 }
 
-const AVENUE_WORDS: Record<string, string> = {
-	'1': 'first',
-	'2': 'second',
-	'3': 'third',
-	'4': 'fourth',
-	'5': 'fifth',
-	'6': 'sixth',
-	'7': 'seventh',
-	'8': 'eighth',
-	'9': 'ninth',
-	'10': 'tenth',
-	'11': 'eleventh',
-	'12': 'twelfth'
-};
+/**
+ * Extracts the shared CoStar numeric listing ID from LoopNet / Showcase / CityFeet URLs
+ * (e.g. `.../41965563/` -> `"41965563"`) so duplicate cross-syndicated portals are merged cleanly.
+ */
+export function extractCostarListingId(url: string): string | null {
+	try {
+		const parsed = new URL(url);
+		const host = parsed.hostname.toLowerCase();
+		if (!/(?:^|\.)(?:loopnet|showcase|cityfeet)\.com$/i.test(host)) return null;
+		const m = parsed.pathname.match(/\/(\d{6,10})\/?$/);
+		return m ? m[1] : null;
+	} catch {
+		return null;
+	}
+}
 
-const WORD_TO_AVENUE_NUM: Record<string, string> = Object.fromEntries(
-	Object.entries(AVENUE_WORDS).map(([num, word]) => [word, num])
-);
+export function extractSearchableOperatorName(
+	managingAgent: string | null | undefined,
+	ownerName: string | null | undefined
+): string | null {
+	const candidates = [managingAgent, ownerName].filter(
+		(v): v is string => typeof v === 'string' && v.trim().length >= 3
+	);
+	for (const raw of candidates) {
+		const clean = raw
+			.replace(/[\r\n\t]+/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim();
+		if (/^(?:unknown|unlisted|n\/a|none|-|city of new york|owner|self[- ]managed)$/i.test(clean)) {
+			continue;
+		}
+		if (/^\d{1,5}(?:-\d{1,5})?\s+[a-z0-9.\s]+(?:llc|lp|corp|inc|realty|associates|partners|holdings)\b/i.test(clean)) {
+			continue;
+		}
+		const stripped = clean
+			.replace(/\b(?:l\.?l\.?c\.?|l\.?p\.?|inc\.?|corp\.?|co\.?|ltd\.?)\b\.?$/i, '')
+			.replace(/[.,]+$/, '')
+			.trim();
+		if (stripped.length >= 4 && stripped.length <= 56 && /[a-z]{3}/i.test(stripped)) {
+			return stripped;
+		}
+	}
+	return null;
+}
 
 export function validateListingLookupInput(raw: Partial<ListingLookupInput> | null | undefined): {
 	ok: true;
@@ -240,7 +356,9 @@ export function validateListingLookupInput(raw: Partial<ListingLookupInput> | nu
 		bbl: string | null;
 		alternateAddresses: string[];
 		managingAgent: string | null;
+		ownerName: string | null;
 		listingUrl: string | null;
+		candidateUrls: string[];
 	};
 } | {
 	ok: false;
@@ -274,11 +392,20 @@ export function validateListingLookupInput(raw: Partial<ListingLookupInput> | nu
 			? raw.managingAgent.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || null
 			: null;
 
+	const ownerName =
+		typeof raw.ownerName === 'string'
+			? raw.ownerName.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || null
+			: null;
+
 	let listingUrl: string | null = null;
 	if (typeof raw.listingUrl === 'string' && raw.listingUrl.trim()) {
 		try {
 			const parsed = new URL(raw.listingUrl.trim());
-			if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !NON_LISTING_URL_RE.test(parsed.toString())) {
+			if (
+				(parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+				!NON_LISTING_URL_RE.test(parsed.toString()) &&
+				!GOV_OR_CIVIC_DOC_RE.test(parsed.toString())
+			) {
 				listingUrl = parsed.toString();
 			}
 		} catch {
@@ -286,10 +413,32 @@ export function validateListingLookupInput(raw: Partial<ListingLookupInput> | nu
 		}
 	}
 
+	const candidateUrls: string[] = [];
+	if (Array.isArray(raw.candidateUrls)) {
+		for (const rawUrl of raw.candidateUrls) {
+			if (typeof rawUrl !== 'string' || !rawUrl.trim()) continue;
+			try {
+				const parsed = new URL(rawUrl.trim());
+				const str = parsed.toString();
+				if (
+					(parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+					!NON_LISTING_URL_RE.test(str) &&
+					!GOV_OR_CIVIC_DOC_RE.test(str) &&
+					!candidateUrls.includes(str)
+				) {
+					candidateUrls.push(str);
+					if (candidateUrls.length >= 3) break;
+				}
+			} catch {
+				// ignore
+			}
+		}
+	}
+
 	const timeoutMs =
 		typeof raw.timeoutMs === 'number' && Number.isFinite(raw.timeoutMs)
 			? Math.min(45000, Math.max(3000, Math.round(raw.timeoutMs)))
-			: 18000;
+			: 20000;
 
 	return {
 		ok: true,
@@ -299,15 +448,17 @@ export function validateListingLookupInput(raw: Partial<ListingLookupInput> | nu
 			bbl,
 			alternateAddresses,
 			managingAgent,
+			ownerName,
 			listingUrl,
+			candidateUrls,
 			deepScrape: raw.deepScrape === true,
 			timeoutMs
 		}
 	};
 }
 
-export function buildListingSearchQuery(address: string, borough: string | null): string {
-	const shortAddr = address
+function abbreviateAddressForQuery(address: string): string {
+	return address
 		.replace(/\bWest\b/gi, 'W')
 		.replace(/\bEast\b/gi, 'E')
 		.replace(/\bNorth\b/gi, 'N')
@@ -317,6 +468,10 @@ export function buildListingSearchQuery(address: string, borough: string | null)
 		.replace(/\bBoulevard\b/gi, 'Blvd')
 		.replace(/\s+/g, ' ')
 		.trim();
+}
+
+export function buildListingSearchQuery(address: string, borough: string | null): string {
+	const shortAddr = abbreviateAddressForQuery(address);
 	const loc = borough ? `${borough} New York` : 'New York NY';
 	const aveMatch = shortAddr.match(/^(\d+[a-z]?)\s+(\d+)(?:st|nd|rd|th)?\s+Ave\b/i);
 	if (aveMatch && AVENUE_WORDS[aveMatch[2]]) {
@@ -324,6 +479,28 @@ export function buildListingSearchQuery(address: string, borough: string | null)
 		return `("${shortAddr}" OR "${aveMatch[1]} ${wordAve} Ave") ${loc} retail OR storefront "for lease" OR "for rent"`;
 	}
 	return `"${shortAddr}" ${loc} retail OR storefront "for lease" OR "for rent"`;
+}
+
+export function buildFallbackListingQuery(opts: {
+	address: string;
+	borough: string | null;
+	alternateAddresses: string[];
+	operatorName: string | null;
+}): string | null {
+	const loc = opts.borough ? `${opts.borough} NYC` : 'NYC';
+	const alt = opts.alternateAddresses[0] ? abbreviateAddressForQuery(opts.alternateAddresses[0]) : null;
+	const shortAddr = abbreviateAddressForQuery(opts.address);
+
+	if (opts.operatorName && alt) {
+		return `("${shortAddr}" OR "${alt}") ("${opts.operatorName}" OR retail OR storefront) lease OR commercial ${loc}`;
+	}
+	if (opts.operatorName) {
+		return `"${shortAddr}" "${opts.operatorName}" retail OR commercial OR lease OR available ${loc}`;
+	}
+	if (alt) {
+		return `"${alt}" ${loc} retail OR storefront "for lease" OR "for rent"`;
+	}
+	return null;
 }
 
 export function detectBrokerFromUrl(url: string): { label: string | null; isKnown: boolean; isPdf: boolean } {
@@ -403,7 +580,6 @@ export function textMatchesAddress(text: string, addresses: string[]): boolean {
 
 export function extractAskingRentFromText(text: string): string | null {
 	if (!text) return null;
-	// Match patterns like "$14,500/mo", "$14,500 per month", "$135/SF", "$135 psf", "$180,000/yr"
 	const patterns: Array<{ re: RegExp; format: (m: RegExpMatchArray) => string }> = [
 		{
 			re: /\$\s?(\d{1,3}(?:,\d{3})+|\d{4,6})\s*(?:\/\s*(?:mo(?:nth)?)|per\s+month|monthly)\b/i,
@@ -446,6 +622,72 @@ export function extractSqftFromText(text: string): number | null {
 	return val;
 }
 
+export function parseRentEconomics(
+	askingRent: string | null | undefined,
+	rentPeriod: ScrapedListingSpecs['rentPeriod'] | null | undefined,
+	listingSqft: number | null | undefined
+): { monthlyRentUsd: number | null; annualPerSqftUsd: number | null } {
+	if (!askingRent || typeof askingRent !== 'string') {
+		return { monthlyRentUsd: null, annualPerSqftUsd: null };
+	}
+	const clean = askingRent.trim();
+	const numMatch = clean.match(/\$\s?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d{1,2})?)/);
+	if (!numMatch) return { monthlyRentUsd: null, annualPerSqftUsd: null };
+	const amount = Number(numMatch[1].replace(/,/g, ''));
+	if (!Number.isFinite(amount) || amount <= 0) {
+		return { monthlyRentUsd: null, annualPerSqftUsd: null };
+	}
+
+	const validSqft =
+		typeof listingSqft === 'number' && Number.isFinite(listingSqft) && listingSqft >= 150 && listingSqft <= 150000
+			? listingSqft
+			: null;
+
+	const isPerSf =
+		rentPeriod === 'per_sf_yr' || /(?:\bpsf\b|\/\s*(?:sf|sq\.?\s*ft)|per\s+sq\.?\s*ft)/i.test(clean);
+	const isMonthly =
+		!isPerSf && (rentPeriod === 'monthly' || /(?:\/\s*mo(?:nth)?|per\s+month|monthly)/i.test(clean));
+	const isAnnual =
+		!isPerSf && !isMonthly && (rentPeriod === 'annual' || /(?:\/\s*yr|\/\s*year|per\s+year|annually)/i.test(clean));
+
+	if (isPerSf) {
+		if (amount < 15 || amount > 2500) return { monthlyRentUsd: null, annualPerSqftUsd: null };
+		const annualPerSqftUsd = Math.round(amount);
+		const monthlyRentUsd = validSqft ? Math.round((amount * validSqft) / 12) : null;
+		return { monthlyRentUsd, annualPerSqftUsd };
+	}
+	if (isMonthly) {
+		if (amount < 1200 || amount > 500000) return { monthlyRentUsd: null, annualPerSqftUsd: null };
+		const monthlyRentUsd = Math.round(amount);
+		const annualPerSqftUsd = validSqft ? Math.round((amount * 12) / validSqft) : null;
+		return {
+			monthlyRentUsd,
+			annualPerSqftUsd: annualPerSqftUsd && annualPerSqftUsd >= 15 && annualPerSqftUsd <= 2500 ? annualPerSqftUsd : null
+		};
+	}
+	if (isAnnual) {
+		if (amount < 15000 || amount > 6000000) return { monthlyRentUsd: null, annualPerSqftUsd: null };
+		const monthlyRentUsd = Math.round(amount / 12);
+		const annualPerSqftUsd = validSqft ? Math.round(amount / validSqft) : null;
+		return {
+			monthlyRentUsd,
+			annualPerSqftUsd: annualPerSqftUsd && annualPerSqftUsd >= 15 && annualPerSqftUsd <= 2500 ? annualPerSqftUsd : null
+		};
+	}
+	return { monthlyRentUsd: null, annualPerSqftUsd: null };
+}
+
+export function computeDaysOnMarket(listingDate: string | null | undefined, nowMs = Date.now()): number | null {
+	if (!listingDate || typeof listingDate !== 'string') return null;
+	const clean = listingDate.trim();
+	if (!clean) return null;
+	const parsedMs = Date.parse(clean);
+	if (!Number.isFinite(parsedMs)) return null;
+	const days = Math.floor((nowMs - parsedMs) / (1000 * 60 * 60 * 24));
+	if (days < 0 || days > 1825) return null;
+	return days;
+}
+
 interface RawSearchResult {
 	url?: string;
 	title?: string;
@@ -454,19 +696,44 @@ interface RawSearchResult {
 	highlights?: string[];
 }
 
+export function dedupeListingCandidates(candidates: ListingCandidate[]): ListingCandidate[] {
+	const sorted = [...candidates].sort((a, b) => b.score - a.score);
+	const out: ListingCandidate[] = [];
+	const seenCostarIds = new Set<string>();
+	const seenCanonical = new Set<string>();
+	const seenHosts = new Set<string>();
+
+	for (const c of sorted) {
+		const canonical = c.url.split('#')[0].replace(/\/+$/, '').toLowerCase();
+		if (seenCanonical.has(canonical)) continue;
+		if (c.costarId && seenCostarIds.has(c.costarId)) continue;
+
+		let host = '';
+		try {
+			host = new URL(c.url).hostname.replace(/^www\./, '').toLowerCase();
+		} catch {
+			host = '';
+		}
+		// Never return two duplicate URLs from the same broker host (e.g., two Showcase paths for the same property)
+		if (host && seenHosts.has(host)) continue;
+
+		seenCanonical.add(canonical);
+		if (c.costarId) seenCostarIds.add(c.costarId);
+		if (host) seenHosts.add(host);
+		out.push(c);
+	}
+	return out.slice(0, 5);
+}
+
 export function scoreAndFilterSearchResults(
 	results: RawSearchResult[],
 	targetAddresses: string[]
 ): ListingCandidate[] {
-	const out: ListingCandidate[] = [];
-	const seenUrls = new Set<string>();
+	const rawOut: ListingCandidate[] = [];
 
 	for (const r of results) {
 		const url = typeof r.url === 'string' ? r.url.trim() : '';
 		if (!url || !/^https?:\/\//i.test(url)) continue;
-		const normUrl = url.split('#')[0];
-		if (seenUrls.has(normUrl)) continue;
-		seenUrls.add(normUrl);
 
 		const title = typeof r.title === 'string' ? r.title.trim() : '';
 		const desc = typeof r.description === 'string' ? r.description.trim() : '';
@@ -477,6 +744,7 @@ export function scoreAndFilterSearchResults(
 
 		const brokerInfo = detectBrokerFromUrl(url);
 		if (NON_LISTING_URL_RE.test(url)) continue;
+		if (GOV_OR_CIVIC_DOC_RE.test(`${url} ${title} ${desc}`)) continue;
 		const matchesAddr = textMatchesAddress(combined, targetAddresses);
 		if (!matchesAddr) continue;
 
@@ -487,25 +755,23 @@ export function scoreAndFilterSearchResults(
 		} catch {
 			host = '';
 		}
-		const isConsumerPortal = /(?:^|\.)(?:streeteasy\.com|compass\.com|corcoran\.com|elliman\.com|bhsusa\.com|propertyshark\.com)$/i.test(host);
-		// Consumer/residential-heavy portals (StreetEasy, Compass, PropertyShark, etc.) MUST show explicit retail/lease signals
+		const isConsumerPortal = CONSUMER_PORTAL_HOST_RE.test(host);
 		if (isConsumerPortal && !hasRetailSignal) continue;
 		if (!hasRetailSignal && !brokerInfo.isKnown && !brokerInfo.isPdf) continue;
 
-		// Reject obvious residential apartment listings, building profile pages with no retail lease, or upper-floor-only office suites
 		if (RESIDENTIAL_NOISE_RE.test(combined) && !GROUND_FLOOR_RE.test(combined)) continue;
 		if (UPPER_FLOOR_ONLY_RE.test(combined) && !GROUND_FLOOR_RE.test(combined)) continue;
 		if (/streeteasy\.com\/(?:building|rental)\/[^?]*\/(?:apt|unit)-/i.test(url)) continue;
 
 		const askingRent = extractAskingRentFromText(combined);
 		const sqft = extractSqftFromText(combined);
-		const isStale = STALE_LEASED_RE.test(combined);
-		// Hard-skip explicitly dead/expired listings so we don't spend scrape credits on them
-		if (isStale) continue;
+		if (STALE_LEASED_RE.test(combined)) continue;
 
 		let score = 0;
 		if (brokerInfo.isKnown) score += 35;
-		if (brokerInfo.isPdf) score += 20;
+		// Prefer live LoopNet / Crexi / Showcase web pages over static PDF flyers so we get latest price updates + interior photos
+		if (/(?:^|\.)loopnet\.com$/i.test(host) || /(?:^|\.)crexi\.com$/i.test(host)) score += 12;
+		if (brokerInfo.isPdf) score += 10;
 		if (GROUND_FLOOR_RE.test(combined)) score += 20;
 		if (hasRetailSignal) score += 10;
 		if (askingRent) score += 20;
@@ -513,23 +779,26 @@ export function scoreAndFilterSearchResults(
 
 		if (score < 15) continue;
 
+		const econ = parseRentEconomics(askingRent, null, sqft);
 		const snippetSource = (highlights || desc || title).replace(/\s+/g, ' ').trim();
-		out.push({
+		rawOut.push({
 			url,
 			title: title || brokerInfo.label || url,
 			broker: brokerInfo.label,
 			askingRent,
 			sqft,
+			monthlyRentUsd: econ.monthlyRentUsd,
+			annualPerSqftUsd: econ.annualPerSqftUsd,
 			snippet: snippetSource.slice(0, 260),
 			isPdf: brokerInfo.isPdf,
 			isKnownBroker: brokerInfo.isKnown,
 			publishedAt: typeof r.published_at === 'string' ? r.published_at : null,
+			costarId: extractCostarListingId(url),
 			score
 		});
 	}
 
-	out.sort((a, b) => b.score - a.score);
-	return out.slice(0, 5);
+	return dedupeListingCandidates(rawOut);
 }
 
 function decodeURIComponentSafe(value: string): string {
@@ -540,76 +809,213 @@ function decodeURIComponentSafe(value: string): string {
 	}
 }
 
-export const LISTING_SCRAPE_JSON_SCHEMA = {
-	type: 'object',
-	properties: {
-		listingStatus: {
-			type: 'string',
-			enum: ['for_lease', 'leased', 'off_market', 'unknown'],
-			description: 'Current availability status stated on the page.'
-		},
-		isGroundFloorRetail: {
-			type: ['boolean', 'null'],
-			description: 'True if the listing is for ground-floor retail/storefront space; false if upstairs office or residential.'
-		},
-		askingRent: {
-			type: ['string', 'null'],
-			description: 'Exact asking rent as stated on the page (e.g. "$18,000/mo" or "$145/SF"), or null if upon request / unstated.'
-		},
-		rentPeriod: {
-			type: ['string', 'null'],
-			enum: ['monthly', 'per_sf_yr', 'annual', 'upon_request', null],
-			description: 'Unit/period of askingRent, or "upon_request" if explicitly upon request.'
-		},
-		groundSqft: {
-			type: ['number', 'null'],
-			description: 'Ground-floor retail square footage if stated.'
-		},
-		basementSqft: {
-			type: ['number', 'null'],
-			description: 'Basement or lower-level square footage if stated.'
-		},
-		frontageFt: {
-			type: ['number', 'null'],
-			description: 'Street frontage width in feet if stated.'
-		},
-		ceilingHeightFt: {
-			type: ['number', 'null'],
-			description: 'Ceiling height in feet if stated.'
-		},
-		ventedForFood: {
-			type: ['boolean', 'null'],
-			description: 'Whether the space is vented or approved for food/restaurant cooking if stated.'
-		},
-		floorLevel: {
-			type: ['string', 'null'],
-			description: 'Floor or unit level stated on the listing (e.g. "Ground Floor", "Ground + Lower Level").'
-		},
-		brokerage: {
-			type: ['string', 'null'],
-			description: 'Commercial brokerage firm name if stated.'
-		},
-		listingDate: {
-			type: ['string', 'null'],
-			description: 'Listing or updated date if stated on the page.'
+/**
+ * Filters raw scraped page images down to real interior, kitchen, storefront, or floorplan photos
+ * while dropping logos, agent headshots, map markers, and UI icons.
+ */
+export function extractListingPhotos(
+	rawImages: Array<{ url?: string; alt?: string | null }> | null | undefined
+): ListingPhotoItem[] {
+	if (!Array.isArray(rawImages) || rawImages.length === 0) return [];
+	const out: ListingPhotoItem[] = [];
+	const seen = new Set<string>();
+	const seenAlts = new Set<string>();
+
+	const BAD_IMAGE_RE =
+		/(?:\.svg(?:$|\?)|\/icons?\/|\/sprites?\/|avatar|headshot|agent|broker|logo|badge|marker|pin|mapavatar|maps\.googleapis|staticmap|recaptcha|pixel|1x1|spacer|placeholder|favicon|banner-ad|doubleclick|facebook|twitter|linkedin|instagram)/i;
+	const COSTAR_THUMB_OR_AGENT_RE = /images\d*\.(?:loopnet|showcase|cityfeet)\.com\/i2\/[^/]+\/(?:105|106|107|108|110)\//i;
+	const COSTAR_FULL_PHOTO_RE = /images\d*\.(?:loopnet|showcase|cityfeet)\.com\/i2\/([^/]+)\/(?:112|114|115|116|117|118)\//i;
+
+	for (const img of rawImages) {
+		const url = typeof img?.url === 'string' ? img.url.trim() : '';
+		if (!url || !/^https?:\/\//i.test(url)) continue;
+		const alt = typeof img?.alt === 'string' ? img.alt.replace(/\s+/g, ' ').trim() : null;
+		const combined = `${url} ${alt || ''}`;
+
+		if (BAD_IMAGE_RE.test(combined)) continue;
+		if (COSTAR_THUMB_OR_AGENT_RE.test(url)) continue;
+		if (!/\.(?:jpe?g|png|webp)(?:$|\?)/i.test(url) && !COSTAR_FULL_PHOTO_RE.test(url) && !/images\.crexi\.com/i.test(url)) {
+			continue;
 		}
-	},
-	required: [
-		'listingStatus',
-		'isGroundFloorRetail',
-		'askingRent',
-		'rentPeriod',
-		'groundSqft',
-		'basementSqft',
-		'frontageFt',
-		'ceilingHeightFt',
-		'ventedForFood',
-		'floorLevel',
-		'brokerage',
-		'listingDate'
-	],
-	additionalProperties: false
-} as const;
+
+		const costarMatch = url.match(COSTAR_FULL_PHOTO_RE);
+		// On CoStar portals (LoopNet/Showcase), require full photo size (/112-/118)
+		if (/images\d*\.(?:loopnet|showcase|cityfeet)\.com/i.test(url) && !costarMatch) {
+			continue;
+		}
+
+		// Dedupe CoStar images by asset hash so different size variants (112 vs 116 vs 118)
+		// or repeated hero slides never show the exact same photo twice.
+		const key = costarMatch ? `costar:${costarMatch[1].toLowerCase()}` : url.split('?')[0].toLowerCase();
+		if (seen.has(key)) continue;
+
+		// Also catch repeated hero images that share an identical non-numbered alt label
+		// (LoopNet often appends the primary exterior shot a second time at the end of the carousel).
+		const normAlt = alt ? alt.toLowerCase().replace(/\s+/g, ' ').trim() : '';
+		if (normAlt && !/photo\s*\d+/i.test(normAlt) && seenAlts.has(normAlt)) continue;
+
+		seen.add(key);
+		if (normAlt && !/photo\s*\d+/i.test(normAlt)) seenAlts.add(normAlt);
+
+		out.push({
+			url,
+			alt: alt ? alt.slice(0, 120) : null
+		});
+		if (out.length >= 6) break;
+	}
+
+	return out;
+}
+
+export function extractFlyerPdfUrlFromMarkdown(markdown: string, sourceUrl: string): string | null {
+	if (/\.pdf(?:$|\?)/i.test(sourceUrl) && !GOV_OR_CIVIC_DOC_RE.test(sourceUrl)) {
+		return sourceUrl;
+	}
+	if (!markdown) return null;
+	const matches = markdown.match(/https?:\/\/[^\s)"'<>]+\.pdf(?:\?[^\s)"'<>]*)?/gi) || [];
+	for (const raw of matches) {
+		const clean = raw.replace(/[.,;]+$/, '');
+		if (GOV_OR_CIVIC_DOC_RE.test(clean)) continue;
+		if (/privacy|terms|policy|fair-housing|sop|standard-operating/i.test(clean)) continue;
+		return clean;
+	}
+	return null;
+}
+
+export function buildListingExtractionPrompt(opts: {
+	address: string;
+	borough: string | null;
+	url: string;
+	markdown: string;
+}): { system: string; user: string } {
+	const system = `You are a neutral NYC commercial real-estate data extractor. Parse ONE commercial listing page or broker PDF flyer (given as Markdown) into strict JSON.
+
+Rules:
+- Report ONLY facts explicitly stated on the page. Never guess or invent numbers, rents, or amenities; return null when unstated.
+- Keep "summary" strictly factual, neutral, and concise (1-2 sentences, max 35 words). Focus on space condition, buildout, and prior use without repeating the street address or broker fluff ("rare opportunity", "irreplaceable", "prime gem", "vibrant", "charming").
+- Keep "basementNotes", "leaseTerm", and "useNotes" ultra-short stat values (2-4 words, never full sentences): e.g. basementNotes="Large basement" or "Walk-in cooler", leaseTerm="Thru Jan 2034" or "10 yrs", useNotes="Vented gas kitchen" or "Dry use only".
+- Distinguish ground-floor retail/storefront spaces from upstairs office or residential units. If the page is ONLY an upstairs office suite, residential apartment, or building directory with no active retail lease, set isGroundFloorRetail=false.
+- If the page says the listing is expired, leased, off-market, or no longer advertised, set listingStatus="off_market" or "leased".
+- If asking rent says "Upon Request", "Request Info", or is unstated, set askingRent=null and rentPeriod="upon_request".
+- For multi-space buildings, list ONLY ground-floor / retail / retail+basement spaces in "spaces" (exclude 2nd+ floor office suites).
+- Return STRICT JSON matching this shape:
+{
+  "listingStatus": "for_lease" | "leased" | "off_market" | "unknown",
+  "listingType": "direct_lease" | "sublease" | "assignment" | "key_money" | "unknown",
+  "isGroundFloorRetail": true | false | null,
+  "summary": string | null,
+  "askingRent": string | null,
+  "rentPeriod": "monthly" | "per_sf_yr" | "annual" | "upon_request" | null,
+  "leaseType": string | null,
+  "leaseTerm": string | null,
+  "keyMoney": string | null,
+  "groundSqft": number | null,
+  "basementSqft": number | null,
+  "basementNotes": string | null,
+  "frontageFt": number | null,
+  "ceilingHeightFt": number | null,
+  "ventedForFood": true | false | null,
+  "useNotes": string | null,
+  "possession": string | null,
+  "floorLevel": string | null,
+  "brokerage": string | null,
+  "brokerContact": string | null,
+  "brokerPhone": string | null,
+  "brokerEmail": string | null,
+  "listingDate": string | null,
+  "highlights": string[],
+  "infrastructureTags": string[], // plain human-readable labels like "Vented gas kitchen", "Walk-in cooler", "Pizza oven" (never snake_case)
+  "spaces": [{ "label": string, "floor": string | null, "sqft": number | null, "askingRent": string | null, "status": string | null }]
+}`;
+
+	const user = `Target NYC property: ${opts.address}${opts.borough ? `, ${opts.borough}, NY` : ', NYC'}
+Source URL: ${opts.url}
+
+Page Markdown:
+${opts.markdown.slice(0, 7500)}`;
+
+	return { system, user };
+}
+
+/**
+ * Deterministic zero-LLM parser for clean listing Markdown — used as a reliable fallback
+ * when no LLM extractor is configured or during offline fixture tests.
+ */
+export function extractSpecsDeterministicFromMarkdown(markdown: string, url: string): Record<string, unknown> {
+	const text = (markdown || '').replace(/\s+/g, ' ').trim();
+	const brokerInfo = detectBrokerFromUrl(url);
+
+	if (STALE_LEASED_RE.test(text)) {
+		return {
+			listingStatus: 'off_market',
+			listingType: 'unknown',
+			isGroundFloorRetail: null,
+			brokerage: brokerInfo.label
+		};
+	}
+
+	const isGroundFloorRetail =
+		GROUND_FLOOR_RE.test(text) || RETAIL_SIGNAL_RE.test(text)
+			? true
+			: RESIDENTIAL_NOISE_RE.test(text) || UPPER_FLOOR_ONLY_RE.test(text)
+				? false
+				: null;
+
+	const askingRent = extractAskingRentFromText(text);
+	const uponRequest = !askingRent && /\b(?:upon\s+request|request\s+info\s+for\s+rent|call\s+for\s+pricing)\b/i.test(text);
+	const groundSqft = extractSqftFromText(text);
+
+	const leaseTypeMatch = text.match(/\b(Modified\s+Gross|Triple\s+Net|NNN|Full\s+Service|Gross\s+Lease|Net\s+Lease)\b/i);
+	const keyMoneyMatch = text.match(/\bkey\s+money\s*(?::|-)?\s*(\$\s?[\d,]+|upon\s+request)\b/i);
+	const phoneMatch = text.match(/(?:\+?1[-.\s]?)?\(?\b([2-9]\d{2})\)?[-.\s]?(\d{3})[-.\s]?(\d{4})\b/);
+	const availMatch = text.match(/\b(?:available|possession)\s*(?::|-)?\s*(now|immediate|immediately|arranged|q[1-4]\s*20\d\d|[a-z]{3,9}\s+20\d\d)\b/i);
+	const vented = /\b(?:vented|black\s+iron|cooking\s+allowed|gas\s+kitchen|exhaust\s+hood)\b/i.test(text)
+		? true
+		: /\b(?:dry\s+use\s+only|no\s+cooking|no\s+venting|unvented)\b/i.test(text)
+			? false
+			: null;
+
+	const listingType = /\bkey\s+money\b/i.test(text)
+		? 'key_money'
+		: /\bsublease\b/i.test(text)
+			? 'sublease'
+			: /\bassignment\b/i.test(text)
+				? 'assignment'
+				: 'direct_lease';
+
+	return {
+		listingStatus: isGroundFloorRetail === false ? 'off_market' : 'for_lease',
+		listingType,
+		isGroundFloorRetail,
+		summary: null,
+		askingRent,
+		rentPeriod: uponRequest ? 'upon_request' : null,
+		leaseType: leaseTypeMatch ? leaseTypeMatch[1] : null,
+		leaseTerm: null,
+		keyMoney: keyMoneyMatch ? keyMoneyMatch[1] : null,
+		groundSqft,
+		basementSqft: null,
+		basementNotes: /\blarge\s+basement\b/i.test(text)
+			? 'Large basement'
+			: /\b(?:full\s+basement|lower\s+level)\b/i.test(text)
+				? 'Lower level / basement included'
+				: null,
+		frontageFt: null,
+		ceilingHeightFt: null,
+		ventedForFood: vented,
+		useNotes: null,
+		possession: availMatch ? availMatch[1] : null,
+		floorLevel: GROUND_FLOOR_RE.test(text) ? 'Ground Floor' : null,
+		brokerage: brokerInfo.label,
+		brokerContact: null,
+		brokerPhone: phoneMatch ? `(${phoneMatch[1]}) ${phoneMatch[2]}-${phoneMatch[3]}` : null,
+		brokerEmail: null,
+		listingDate: null,
+		highlights: [],
+		infrastructureTags: [],
+		spaces: []
+	};
+}
 
 function sanitizePositiveNumber(val: unknown, min: number, max: number): number | null {
 	if (typeof val !== 'number' || !Number.isFinite(val)) return null;
@@ -620,17 +1026,71 @@ function sanitizePositiveNumber(val: unknown, min: number, max: number): number 
 function sanitizeOptionalString(val: unknown, maxLen: number): string | null {
 	if (typeof val !== 'string') return null;
 	const clean = val.replace(/\s+/g, ' ').trim();
-	if (!clean || /^(?:none|n\/a|unknown|null|-)$/i.test(clean)) return null;
+	if (!clean || /^(?:none|n\/a|unknown|null|-|tbd)$/i.test(clean)) return null;
 	return clean.slice(0, maxLen);
 }
 
-export function normalizeScrapedSpecs(raw: unknown): ScrapedListingSpecs | null {
+function sanitizePhone(val: unknown): string | null {
+	if (typeof val !== 'string') return null;
+	const m = val.match(/(?:\+?1[-.\s]?)?\(?([2-9]\d{2})\)?[-.\s]?(\d{3})[-.\s]?(\d{4})/);
+	return m ? `(${m[1]}) ${m[2]}-${m[3]}` : null;
+}
+
+function sanitizeSpaces(raw: unknown): ListingSpaceItem[] {
+	if (!Array.isArray(raw)) return [];
+	const out: ListingSpaceItem[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== 'object') continue;
+		const obj = item as Record<string, unknown>;
+		const label = sanitizeOptionalString(obj.label, 48);
+		const floor = sanitizeOptionalString(obj.floor, 32);
+		const checkText = `${label || ''} ${floor || ''}`;
+		// Drop upper-floor office suites that might have slipped into multi-space tables
+		if (UPPER_FLOOR_ONLY_RE.test(checkText) && !GROUND_FLOOR_RE.test(checkText)) continue;
+		const sqft = sanitizePositiveNumber(obj.sqft, 100, 150000);
+		const rawRent = sanitizeOptionalString(obj.askingRent, 40);
+		const askingRent =
+			rawRent && !/upon\s+request|request\s+info|call\s+for\s+pricing/i.test(rawRent) ? rawRent : null;
+		const econ = parseRentEconomics(askingRent, null, sqft);
+		if (!label && !sqft && !askingRent) continue;
+		out.push({
+			label: label || floor || 'Ground Floor',
+			floor,
+			sqft,
+			askingRent,
+			monthlyRentUsd: econ.monthlyRentUsd,
+			annualPerSqftUsd: econ.annualPerSqftUsd,
+			status: sanitizeOptionalString(obj.status, 32)
+		});
+		if (out.length >= 6) break;
+	}
+	return out;
+}
+
+export function normalizeScrapedSpecs(
+	raw: unknown,
+	listingSqftHint: number | null = null,
+	extras: {
+		photos?: ListingPhotoItem[];
+		flyerPdfUrl?: string | null;
+		nowMs?: number;
+	} = {}
+): ScrapedListingSpecs | null {
 	if (!raw || typeof raw !== 'object') return null;
 	const obj = raw as Record<string, unknown>;
 	const rawStatus = typeof obj.listingStatus === 'string' ? obj.listingStatus : 'unknown';
 	const listingStatus =
 		rawStatus === 'for_lease' || rawStatus === 'leased' || rawStatus === 'off_market'
 			? rawStatus
+			: 'unknown';
+
+	const rawType = typeof obj.listingType === 'string' ? obj.listingType : 'unknown';
+	const listingType: ScrapedListingSpecs['listingType'] =
+		rawType === 'direct_lease' ||
+		rawType === 'sublease' ||
+		rawType === 'assignment' ||
+		rawType === 'key_money'
+			? rawType
 			: 'unknown';
 
 	const rawPeriod = typeof obj.rentPeriod === 'string' ? obj.rentPeriod : null;
@@ -644,22 +1104,67 @@ export function normalizeScrapedSpecs(raw: unknown): ScrapedListingSpecs | null 
 
 	const rawRent = sanitizeOptionalString(obj.askingRent, 40);
 	const askingRent =
-		rawRent && !/upon\s+request|call\s+for\s+pricing|negotiable/i.test(rawRent) ? rawRent : null;
+		rawRent && !/upon\s+request|request\s+info|call\s+for\s+pricing|negotiable/i.test(rawRent)
+			? rawRent
+			: null;
+
+	const groundSqft = sanitizePositiveNumber(obj.groundSqft, 100, 150000);
+	const econ = parseRentEconomics(askingRent, rentPeriod, groundSqft ?? listingSqftHint);
+	const listingDate = sanitizeOptionalString(obj.listingDate, 32);
+	const highlights = Array.isArray(obj.highlights)
+		? obj.highlights
+				.map((h) => sanitizeOptionalString(h, 110))
+				.filter((h): h is string => Boolean(h))
+				.slice(0, 4)
+		: [];
+
+	const infrastructureTags = Array.isArray(obj.infrastructureTags)
+		? obj.infrastructureTags
+				.map((t) => sanitizeOptionalString(t, 44))
+				.filter((t): t is string => Boolean(t))
+				.map((t) => {
+					const spaced = t.includes('_') ? t.replace(/_+/g, ' ') : t;
+					return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+				})
+				.slice(0, 6)
+		: [];
+
+	const emailRaw = sanitizeOptionalString(obj.brokerEmail, 80);
+	const brokerEmail = emailRaw && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw : null;
 
 	return {
 		listingStatus,
+		listingType,
 		isGroundFloorRetail:
 			typeof obj.isGroundFloorRetail === 'boolean' ? obj.isGroundFloorRetail : null,
+		summary: sanitizeOptionalString(obj.summary, 320),
 		askingRent,
 		rentPeriod,
-		groundSqft: sanitizePositiveNumber(obj.groundSqft, 100, 150000),
+		monthlyRentUsd: econ.monthlyRentUsd,
+		annualPerSqftUsd: econ.annualPerSqftUsd,
+		leaseType: sanitizeOptionalString(obj.leaseType, 36),
+		leaseTerm: sanitizeOptionalString(obj.leaseTerm, 36),
+		keyMoney: sanitizeOptionalString(obj.keyMoney, 40),
+		groundSqft,
 		basementSqft: sanitizePositiveNumber(obj.basementSqft, 50, 150000),
+		basementNotes: sanitizeOptionalString(obj.basementNotes, 96),
 		frontageFt: sanitizePositiveNumber(obj.frontageFt, 5, 500),
 		ceilingHeightFt: sanitizePositiveNumber(obj.ceilingHeightFt, 7, 60),
 		ventedForFood: typeof obj.ventedForFood === 'boolean' ? obj.ventedForFood : null,
+		useNotes: sanitizeOptionalString(obj.useNotes, 128),
+		possession: sanitizeOptionalString(obj.possession, 40),
 		floorLevel: sanitizeOptionalString(obj.floorLevel, 48),
 		brokerage: sanitizeOptionalString(obj.brokerage, 60),
-		listingDate: sanitizeOptionalString(obj.listingDate, 32)
+		brokerContact: sanitizeOptionalString(obj.brokerContact, 56),
+		brokerPhone: sanitizePhone(obj.brokerPhone),
+		brokerEmail,
+		listingDate,
+		daysOnMarket: computeDaysOnMarket(listingDate, extras.nowMs ?? Date.now()),
+		highlights,
+		infrastructureTags,
+		spaces: sanitizeSpaces(obj.spaces),
+		photos: extras.photos ?? [],
+		flyerPdfUrl: extras.flyerPdfUrl ?? null
 	};
 }
 
@@ -700,22 +1205,22 @@ async function contextPostJson<T>(opts: {
 			const msg =
 				typeof parsed?.message === 'string'
 					? parsed.message
-					: `Context.dev request failed (${res.status}).`;
+					: `Upstream listing request failed (${res.status}).`;
 			throw new ContextDevApiError(errorCode, msg, res.status);
 		}
 
 		if (!parsed) {
-			throw new ContextDevApiError('INVALID_RESPONSE', 'Context.dev returned an empty response.', 502);
+			throw new ContextDevApiError('INVALID_RESPONSE', 'Upstream listing service returned an empty response.', 502);
 		}
 		return parsed as T;
 	} catch (err) {
 		if (err instanceof ContextDevApiError) throw err;
 		if (err instanceof Error && err.name === 'AbortError') {
-			throw new ContextDevApiError('REQUEST_TIMEOUT', 'Context.dev request timed out.', 504);
+			throw new ContextDevApiError('REQUEST_TIMEOUT', 'Listing lookup timed out.', 504);
 		}
 		throw new ContextDevApiError(
 			'NETWORK_ERROR',
-			err instanceof Error ? err.message : 'Network error calling Context.dev.',
+			err instanceof Error ? err.message : 'Network error checking listings.',
 			502
 		);
 	} finally {
@@ -734,12 +1239,17 @@ interface ContextSearchApiResponse {
 
 interface ContextScrapeApiResponse {
 	url?: string;
-	json?: {
+	markdown?: {
 		requested?: boolean;
 		success?: boolean | null;
-		data?: unknown;
+		data?: string | null;
 		error_code?: string;
 		message?: string;
+	};
+	images?: {
+		requested?: boolean;
+		success?: boolean | null;
+		data?: Array<{ url?: string; alt?: string | null }> | null;
 	};
 	request_id?: string;
 	key_metadata?: {
@@ -753,6 +1263,8 @@ export async function lookupVacantStorefrontListings(
 	opts: {
 		apiKey: string;
 		fetchImpl?: typeof fetch;
+		/** Injectable LLM extractor for turning clean scraped Markdown into structured listing facts. */
+		extractFromMarkdown?: MarkdownSpecsExtractor;
 	}
 ): Promise<StorefrontListingLookupResult> {
 	const apiKey = (opts.apiKey || '').trim();
@@ -769,8 +1281,18 @@ export async function lookupVacantStorefrontListings(
 		throw new ContextDevApiError('INVALID_INPUT', validated.error, 400);
 	}
 
-	const { address, borough, bbl, alternateAddresses, listingUrl, deepScrape, timeoutMs } =
-		validated.value;
+	const {
+		address,
+		borough,
+		bbl,
+		alternateAddresses,
+		managingAgent,
+		ownerName,
+		listingUrl,
+		candidateUrls,
+		deepScrape,
+		timeoutMs
+	} = validated.value;
 	const targetAddresses = [address, ...alternateAddresses];
 	const query = buildListingSearchQuery(address, borough);
 
@@ -780,9 +1302,9 @@ export async function lookupVacantStorefrontListings(
 	let topUrl: string | null = listingUrl;
 	let topBroker: string | null = listingUrl ? detectBrokerFromUrl(listingUrl).label : null;
 	let topAskingRent: string | null = null;
+	let topSqft: number | null = null;
+	let fallbackSearched = false;
 
-	// Hybrid direct-scrape mode: if caller already has a known listing URL (e.g. from AI Field Note)
-	// and requested deepScrape, skip redundant search and scrape that page directly.
 	if (!(deepScrape && listingUrl)) {
 		const searchResp = await contextPostJson<ContextSearchApiResponse>({
 			path: '/search',
@@ -792,12 +1314,11 @@ export async function lookupVacantStorefrontListings(
 				index: {
 					id: 'web',
 					languages: ['en'],
-					excludeDomains: EXCLUDED_DOMAINS,
-					highlights: { maxCharacters: 1200 }
+					excludeDomains: EXCLUDED_DOMAINS
 				},
 				limit: 6,
 				timeoutOpts: {
-					milliseconds: Math.min(timeoutMs, 20000),
+					milliseconds: Math.min(timeoutMs, 15000),
 					behavior: 'fail'
 				}
 			},
@@ -817,6 +1338,50 @@ export async function lookupVacantStorefrontListings(
 		candidates = scoreAndFilterSearchResults(rawResults, targetAddresses);
 
 		if (candidates.length === 0) {
+			const operatorName = extractSearchableOperatorName(managingAgent, ownerName);
+			const fallbackQuery = buildFallbackListingQuery({
+				address,
+				borough,
+				alternateAddresses,
+				operatorName
+			});
+			if (fallbackQuery) {
+				fallbackSearched = true;
+				try {
+					const fbResp = await contextPostJson<ContextSearchApiResponse>({
+						path: '/search',
+						apiKey,
+						body: {
+							query: fallbackQuery,
+							index: {
+								id: 'web',
+								languages: ['en'],
+								excludeDomains: EXCLUDED_DOMAINS
+							},
+							limit: 6,
+							timeoutOpts: {
+								milliseconds: Math.min(timeoutMs, 14000),
+								behavior: 'fail'
+							}
+						},
+						timeoutMs: timeoutMs + 2000,
+						fetchImpl: opts.fetchImpl
+					});
+					if (typeof fbResp.request_id === 'string' && fbResp.request_id) {
+						requestIds.push(fbResp.request_id);
+					}
+					if (typeof fbResp.key_metadata?.credits_consumed === 'number') {
+						creditsConsumed = (creditsConsumed ?? 0) + fbResp.key_metadata.credits_consumed;
+					}
+					const fbResults = Array.isArray(fbResp.results) ? fbResp.results : [];
+					candidates = scoreAndFilterSearchResults(fbResults, targetAddresses);
+				} catch {
+					// Fallback is best-effort
+				}
+			}
+		}
+
+		if (candidates.length === 0) {
 			return {
 				configured: true,
 				status: 'off_market',
@@ -824,100 +1389,204 @@ export async function lookupVacantStorefrontListings(
 				borough,
 				bbl,
 				askingRent: null,
+				monthlyRentUsd: null,
+				annualPerSqftUsd: null,
 				broker: null,
 				url: null,
 				specs: null,
 				candidates: [],
 				deepScraped: false,
+				fallbackSearched,
 				scrapeSkippedReason: null,
 				query,
 				requestIds,
 				creditsConsumed,
 				checkedAt: Date.now(),
-				message: 'No active ground-floor commercial lease listing found on the open web.'
+				message: 'No active ground-floor retail lease listing found on public broker portals.'
 			};
 		}
 
 		topUrl = candidates[0].url;
 		topBroker = candidates[0].broker;
 		topAskingRent = candidates[0].askingRent;
+		topSqft = candidates[0].sqft;
 	}
 
 	let specs: ScrapedListingSpecs | null = null;
 	let deepScraped = false;
 	let scrapeSkippedReason: string | null = null;
+	const deadCandidateUrls = new Set<string>();
+	let rejectedReason: string | null = null;
+
+	const DEAD_URL_ERROR_RE =
+		/^(?:WEBSITE_NOT_FOUND|WEBSITE_ACCESS_ERROR|HTTP_404|HTTP_410|HTTP_403|SCRAPE_FAILED|CONTENT_TOO_LARGE)$/i;
 
 	if (deepScrape && topUrl) {
-		try {
-			const scrapeResp = await contextPostJson<ContextScrapeApiResponse>({
-				path: '/web/scrape',
-				apiKey,
-				body: {
-					url: topUrl,
-					formats: { json: true },
-					jsonParams: {
-						schema: LISTING_SCRAPE_JSON_SCHEMA,
-						instructions: `Extract factual ground-floor retail lease details for ${address}${borough ? `, ${borough}, NY` : ', NYC'} strictly from the page. Use null for any unstated field. Do not guess asking rent if the page says "Upon Request".`
+		const explicitTargets = [topUrl, ...candidateUrls.filter((u) => u !== topUrl)].slice(0, 2);
+		const targetsToTry =
+			listingUrl || candidates.length === 0
+				? explicitTargets.map((u) => ({
+						url: u,
+						broker: detectBrokerFromUrl(u).label,
+						askingRent: u === topUrl ? topAskingRent : null,
+						sqft: u === topUrl ? topSqft : null
+					}))
+				: candidates.slice(0, 2).map((c) => ({
+						url: c.url,
+						broker: c.broker,
+						askingRent: c.askingRent,
+						sqft: c.sqft
+					}));
+
+		let verifiedCandidate: (typeof targetsToTry)[number] | null = null;
+
+		for (const cand of targetsToTry) {
+			try {
+				const scrapeResp = await contextPostJson<ContextScrapeApiResponse>({
+					path: '/web/scrape',
+					apiKey,
+					body: {
+						url: cand.url,
+						formats: { markdown: true, images: true },
+						sharedParams: {
+							mainContentOnly: true,
+							excludeSelectors: ['nav', 'header', 'footer']
+						},
+						maxAgeMs: 1000 * 60 * 60 * 72,
+						timeoutOpts: {
+							milliseconds: Math.min(Math.max(timeoutMs, 14000), 24000),
+							behavior: 'fail'
+						}
 					},
-					timeoutOpts: {
-						milliseconds: Math.min(Math.max(timeoutMs, 15000), 35000),
-						behavior: 'fail'
+					timeoutMs: Math.min(Math.max(timeoutMs, 14000), 24000) + 3000,
+					fetchImpl: opts.fetchImpl
+				});
+
+				if (typeof scrapeResp.request_id === 'string' && scrapeResp.request_id) {
+					requestIds.push(scrapeResp.request_id);
+				}
+				if (typeof scrapeResp.key_metadata?.credits_consumed === 'number') {
+					creditsConsumed = (creditsConsumed ?? 0) + scrapeResp.key_metadata.credits_consumed;
+				}
+
+				const md = scrapeResp.markdown?.success ? (scrapeResp.markdown.data || '').trim() : '';
+				if (!md || md.length < 40) {
+					const errCode = scrapeResp.markdown?.error_code || 'SCRAPE_FAILED';
+					scrapeSkippedReason = errCode;
+					deadCandidateUrls.add(cand.url);
+					rejectedReason = 'Indexed listing page is no longer live (removed or unreachable).';
+					continue;
+				}
+
+				const photos = extractListingPhotos(scrapeResp.images?.success ? scrapeResp.images.data : null);
+				const candidatePdfUrl =
+					candidates.find((c) => c.isPdf)?.url ??
+					candidateUrls.find((u) => /\.pdf(?:$|\?)/i.test(u)) ??
+					null;
+				const flyerPdfUrl = extractFlyerPdfUrlFromMarkdown(md, cand.url) || candidatePdfUrl;
+
+				let rawExtracted: Record<string, unknown> | null = null;
+				if (opts.extractFromMarkdown) {
+					try {
+						rawExtracted = await opts.extractFromMarkdown({
+							address,
+							borough,
+							url: cand.url,
+							markdown: md
+						});
+					} catch {
+						rawExtracted = null;
 					}
-				},
-				timeoutMs: Math.min(Math.max(timeoutMs, 15000), 35000) + 3000,
-				fetchImpl: opts.fetchImpl
-			});
+				}
+				if (!rawExtracted) {
+					rawExtracted = extractSpecsDeterministicFromMarkdown(md, cand.url);
+				}
 
-			if (typeof scrapeResp.request_id === 'string' && scrapeResp.request_id) {
-				requestIds.push(scrapeResp.request_id);
-			}
-			if (typeof scrapeResp.key_metadata?.credits_consumed === 'number') {
-				creditsConsumed = (creditsConsumed ?? 0) + scrapeResp.key_metadata.credits_consumed;
-			}
+				const parsedSpecs = normalizeScrapedSpecs(rawExtracted, cand.sqft, {
+					photos,
+					flyerPdfUrl
+				});
 
-			if (scrapeResp.json?.success && scrapeResp.json.data) {
-				specs = normalizeScrapedSpecs(scrapeResp.json.data);
-				deepScraped = Boolean(specs);
-			} else if (scrapeResp.json?.error_code) {
-				scrapeSkippedReason = scrapeResp.json.error_code;
+				const isUnverifiedEmpty =
+					parsedSpecs !== null &&
+					parsedSpecs.listingStatus === 'unknown' &&
+					parsedSpecs.isGroundFloorRetail !== true &&
+					!parsedSpecs.askingRent &&
+					!parsedSpecs.groundSqft &&
+					!parsedSpecs.summary &&
+					!cand.askingRent &&
+					!cand.sqft;
+
+				const isInvalid =
+					!parsedSpecs ||
+					parsedSpecs.isGroundFloorRetail === false ||
+					parsedSpecs.listingStatus === 'leased' ||
+					parsedSpecs.listingStatus === 'off_market' ||
+					isUnverifiedEmpty;
+
+				if (!isInvalid) {
+					specs = parsedSpecs;
+					deepScraped = true;
+					verifiedCandidate = cand;
+					break;
+				}
+
+				deadCandidateUrls.add(cand.url);
+				rejectedReason =
+					parsedSpecs?.isGroundFloorRetail === false
+						? 'Matched listing was for non-ground-floor or non-retail space.'
+						: isUnverifiedEmpty
+							? 'Matched page did not contain an active ground-floor retail lease listing.'
+							: 'Matched listing is marked leased or off-market.';
+			} catch (err) {
+				const errCode = err instanceof ContextDevApiError ? err.code : 'SCRAPE_FAILED';
+				scrapeSkippedReason = errCode;
+				if (DEAD_URL_ERROR_RE.test(errCode)) {
+					deadCandidateUrls.add(cand.url);
+					rejectedReason = 'Indexed listing page is no longer live (removed or unreachable).';
+				}
 			}
-		} catch (err) {
-			scrapeSkippedReason =
-				err instanceof ContextDevApiError ? err.code : 'SCRAPE_FAILED';
+		}
+
+		if (verifiedCandidate) {
+			topUrl = verifiedCandidate.url;
+			topBroker = verifiedCandidate.broker;
+			topAskingRent = verifiedCandidate.askingRent;
+			topSqft = verifiedCandidate.sqft;
+		} else {
+			const survivingCandidates = candidates.filter((c) => !deadCandidateUrls.has(c.url));
+			return {
+				configured: true,
+				status: 'off_market',
+				address,
+				borough,
+				bbl,
+				askingRent: null,
+				monthlyRentUsd: null,
+				annualPerSqftUsd: null,
+				broker: null,
+				url: null,
+				specs: null,
+				candidates: survivingCandidates,
+				deepScraped: false,
+				fallbackSearched,
+				scrapeSkippedReason,
+				query,
+				requestIds,
+				creditsConsumed,
+				checkedAt: Date.now(),
+				message:
+					rejectedReason || 'No verified active ground-floor retail listing found on public broker portals.'
+			};
 		}
 	}
 
-	// If deep scrape explicitly proved this page is NOT ground-floor retail or is already leased/off-market, honor that
-	const rejectedByScrape =
-		specs !== null &&
-		(specs.isGroundFloorRetail === false ||
-			specs.listingStatus === 'leased' ||
-			specs.listingStatus === 'off_market');
-
-	if (rejectedByScrape) {
-		return {
-			configured: true,
-			status: 'off_market',
-			address,
-			borough,
-			bbl,
-			askingRent: null,
-			broker: specs?.brokerage ?? topBroker,
-			url: topUrl,
-			specs,
-			candidates,
-			deepScraped,
-			scrapeSkippedReason,
-			query,
-			requestIds,
-			creditsConsumed,
-			checkedAt: Date.now(),
-			message:
-				specs?.isGroundFloorRetail === false
-					? 'Matched listing was for non-ground-floor or non-retail space.'
-					: 'Matched listing is marked leased or off-market.'
-		};
-	}
+	const liveCandidates = candidates.filter((c) => !deadCandidateUrls.has(c.url));
+	const finalRent = specs?.askingRent ?? topAskingRent;
+	const listingSqft = specs?.groundSqft ?? topSqft;
+	const fallbackEcon = parseRentEconomics(finalRent, specs?.rentPeriod ?? null, listingSqft);
+	const monthlyRentUsd = specs?.monthlyRentUsd ?? fallbackEcon.monthlyRentUsd;
+	const annualPerSqftUsd = specs?.annualPerSqftUsd ?? fallbackEcon.annualPerSqftUsd;
 
 	return {
 		configured: true,
@@ -925,12 +1594,15 @@ export async function lookupVacantStorefrontListings(
 		address,
 		borough,
 		bbl,
-		askingRent: specs?.askingRent ?? topAskingRent,
+		askingRent: finalRent,
+		monthlyRentUsd,
+		annualPerSqftUsd,
 		broker: specs?.brokerage ?? topBroker,
 		url: topUrl,
 		specs,
-		candidates,
+		candidates: liveCandidates,
 		deepScraped,
+		fallbackSearched,
 		scrapeSkippedReason,
 		query,
 		requestIds,

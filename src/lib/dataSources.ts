@@ -29,7 +29,6 @@ export type SourceId =
 	| 'cannabis_enforcement'
 	| 'google_places'
 	| 'context_listings'
-	| 'community_checkin'
 	| 'mappluto'
 	| 'cscl'
 	| 'lpc_landmarks'
@@ -195,26 +194,14 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 	},
 	context_listings: {
 		id: 'context_listings',
-		name: 'Context.dev Commercial Lease Listings',
-		shortName: 'Context.dev',
-		agency: 'Context.dev Web Search & Scrape',
-		cadence: 'On-demand lookup (cached 72h)',
+		name: 'Commercial Retail Lease Listings',
+		shortName: 'Broker Listings',
+		agency: 'Commercial Brokerages & Flyers',
+		cadence: 'On-demand live lookup (cached 72h)',
 		trustTier: 'live_signal',
-		url: 'https://www.context.dev/',
-		caveat: 'On-demand commercial brokerage listing search and optional page/PDF spec extraction for vacant ground-floor storefronts.',
+		caveat: 'On-demand commercial brokerage listing search and flyer spec extraction.',
 		aboutGroup: 'vacancy',
-		aboutLabel: 'Context.dev Commercial Retail Lease Listings (on-demand)'
-	},
-	community_checkin: {
-		id: 'community_checkin',
-		name: 'Community Photo Check-Ins',
-		shortName: 'Community Check-In',
-		agency: 'Verified sidewalk photos',
-		cadence: 'Real-time submissions',
-		trustTier: 'ai_synthesis',
-		caveat: 'Street-level photos submitted by visitors and verified with Vision AI against the address.',
-		aboutGroup: 'vacancy',
-		aboutLabel: 'Community Photo Check-Ins (Vision AI-verified)'
+		aboutLabel: 'Commercial Retail Lease Listings & Flyers (on-demand)'
 	},
 
 	// ── Blocks, Transit & Safety ─────────────────────────────────────────
@@ -730,7 +717,7 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		agency: 'NYC DOF + DOB / SLA / Marshals / Places',
 		cadence: 'Updated continuously',
 		trustTier: 'derived',
-		caveat: 'Starts from deduplicated NYC DOF filings and reconciles post-DOF openings, evictions, live Places, and verified photo check-ins.'
+		caveat: 'Starts from deduplicated NYC DOF filings and reconciles post-DOF openings, evictions, and live Google Places signals.'
 	},
 	ai_field_note: {
 		id: 'ai_field_note',
@@ -794,7 +781,6 @@ export function sourceForTenantRecord(source: string | null | undefined): Source
 	if (s === 'OPEN_RESTAURANTS') return 'open_restaurants';
 	if (s === 'NYS_FOOD' || s === 'OCM_CANNABIS') return 'nys_retail_food';
 	if (s === 'LIVE_PLACES') return 'google_places';
-	if (s === 'CHECKIN') return 'community_checkin';
 	if (s === 'WEB') return 'ai_field_note';
 	return 'dof_storefronts';
 }
@@ -815,7 +801,7 @@ export function sourcesForLiveSignal(sources: string[] | null | undefined): Sour
 		else if (s.includes('LPC')) add('lpc_permits');
 		else if (s.includes('CANNABIS') || s.includes('SHERIFF') || s.includes('OATH')) add('cannabis_enforcement');
 		else if (s.includes('PLACE') || s.includes('GOOGLE')) add('google_places');
-		else if (s.includes('PHOTO') || s.includes('CHECKIN') || s.includes('USER')) add('community_checkin');
+		else if (s.includes('CONTEXT')) add('context_listings');
 		else if (s.includes('WEB')) add('ai_field_note');
 	}
 	return out.length > 0 ? out : ['live_vacancy_model'];
