@@ -7,6 +7,7 @@ import {
 	rememberBuildingRoute,
 	resolveBuildingRouteClient
 } from '$lib/clientCache';
+import { getSingleClusterCorridorContext } from '$lib/staticDataCache';
 import type { PageLoad } from './$types';
 import type { BlockLot, BlockLotsResponse, BuildingDossier, ClusterShard } from '$lib/types';
 
@@ -125,7 +126,10 @@ export const load: PageLoad = async ({ params, fetch }) => {
 	const cachedDossier = browser ? buildingCache.get(params.bbl) : null;
 
 	if (browser) {
-		const shard = await getClusterShard(cid, fetch);
+		const [shard, corridorContext] = await Promise.all([
+			getClusterShard(cid, fetch),
+			getSingleClusterCorridorContext(cid, fetch)
+		]);
 		if (!shard) throw error(404, `Cluster "${cid}" not found`);
 		const segment = shard.segmentDetails[sid];
 		if (!segment) throw error(404, `Block "${sid}" not found in cluster "${cid}"`);
@@ -151,7 +155,8 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			initialDossier: cachedDossier,
 			initialLot: matchedLot,
 			initialAliases: findBblAliases(cachedLots, params.bbl),
-			initialLeasePeek: null as Record<string, unknown> | null
+			initialLeasePeek: null as Record<string, unknown> | null,
+			corridorContext
 		};
 	}
 
@@ -167,14 +172,15 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
 		]);
 
-	const [res, lotsRes, dossierRes, leasePeekRes] = await Promise.all([
+	const [res, lotsRes, dossierRes, leasePeekRes, corridorContext] = await Promise.all([
 		fetch(`/data/clusters/${encodeURIComponent(cid)}.json`),
 		raceFast(
 			fetch(`/api/block-lots?cluster=${encodeURIComponent(cid)}&segment=${encodeURIComponent(sid)}`),
 			1400
 		),
 		raceFast(fetch(buildingApiUrl), 1400),
-		raceFast(fetch(leasePeekUrl), 350)
+		raceFast(fetch(leasePeekUrl), 350),
+		getSingleClusterCorridorContext(cid, fetch)
 	]);
 
 	if (!res.ok) throw error(404, `Cluster "${cid}" not found`);
@@ -235,6 +241,7 @@ export const load: PageLoad = async ({ params, fetch }) => {
 		initialDossier,
 		initialLot: matchedLot,
 		initialAliases: findBblAliases(lotsData, params.bbl),
-		initialLeasePeek
+		initialLeasePeek,
+		corridorContext
 	};
 };

@@ -384,6 +384,7 @@
 
 	function findClusterForCoord(lng: number, lat: number) {
 		let hitCluster = clustersData.clusters.features.find((f) => {
+			if (!f.geometry?.coordinates?.length) return false;
 			const b = f.properties.bbox;
 			if (lng < b[0] || lng > b[2] || lat < b[1] || lat > b[3]) return false;
 			return pointInGeom(lng, lat, f.geometry);

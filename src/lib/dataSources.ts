@@ -197,9 +197,9 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		name: 'Commercial Retail Lease Listings',
 		shortName: 'Broker Listings',
 		agency: 'Commercial Brokerages & Flyers',
-		cadence: 'Twice-weekly 5-borough pre-scan + live SQLite ledger (cached 72h)',
+		cadence: 'Twice-weekly 5-borough refresh + live lookup',
 		trustTier: 'live_signal',
-		caveat: 'Pre-scanned 5-borough retail listings across all NYC ZIP LoopNet directories, direct brokerage & landlord feeds (RIPCO, Friedland, Commercial Acquisitions, Verada Retail, ESRT Retail, Crexi, Tri State Commercial, KSR, Meridian, etc.), and NYC GeoSearch BBL matching, paired with a persistent SQLite ledger tracking price cuts, past listings, real-time off-market removals, landlord portfolio clues, pre-vacancy evictions/permits, corridor rent comps, and dated Street View window-sign OCR.',
+		caveat: 'Active 5-borough retail listings across LoopNet, RIPCO, Friedland, Commercial Acquisitions, Verada Retail, ESRT Retail, Crexi, Tri State Commercial, KSR, and Meridian, matched to NYC tax lots with price-cut tracking, past listings, real-time off-market removals, landlord portfolio clues, pre-vacancy evictions/permits, corridor rent comps, and dated Street View window-sign OCR.',
 		aboutGroup: 'vacancy',
 		aboutLabel: '5-Borough Retail Lease Listings, Price-Drop History, Flyers & Corridor Comps'
 	},

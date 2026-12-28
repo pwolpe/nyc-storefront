@@ -386,15 +386,15 @@
 				: `For Lease sign spotted in Street View${dt} — check broker portals & flyers`;
 		}
 		if (isReopenedPostDof) {
-			return 'Reopened post-DOF — check for additional retail availability';
+			return 'Recently reopened — check for other available spaces in this building';
 		}
 		if (vacantUnitCount <= 0) {
-			return 'All registered storefronts reported occupied — check for upcoming leases';
+			return 'Reported occupied — check for upcoming or quiet retail listings';
 		}
 		if (vacantAddressLabel && vacantAddressLabel.toLowerCase() !== address.toLowerCase()) {
-			return `Search broker portals for ${vacantAddressLabel} & lot frontages`;
+			return `Check commercial listings for ${vacantAddressLabel}`;
 		}
-		return 'Search public broker portals & flyers for active retail leases';
+		return 'Check commercial listings & broker flyers for this storefront';
 	});
 
 	const externalSearchHref = $derived.by(() => {
@@ -544,7 +544,7 @@
 						class="lx-kicker"
 						use:cite={{
 							source: 'context_listings',
-							detail: 'Pre-scanned NYC retail broker listings plus on-demand flyer search and spec extraction'
+							detail: 'Commercial retail lease listings, broker flyers, and corridor rent comps'
 						}}
 					>
 						LEASES
@@ -552,7 +552,7 @@
 					{#if streetViewForLeaseSign}
 						<span class="lx-signal-pill">For Lease sign in Street View</span>
 					{:else if vacantUnitCount <= 0 && !isReopenedPostDof}
-						<span class="lx-muted-pill">Occupied in DOF</span>
+						<span class="lx-muted-pill">Reported occupied</span>
 					{/if}
 				</div>
 				<span class="lx-idle-sub">{idleSubtitle}</span>
@@ -596,14 +596,11 @@
 				</span>
 				{#if loading || isVerifyingUnconfirmed}
 					<strong class="lx-title">
-						{isVerifyingUnconfirmed ? 'Verifying matched listing…' : 'Searching commercial lease listings…'}
+						{isVerifyingUnconfirmed ? 'Checking latest lease details…' : 'Searching commercial lease listings…'}
 					</strong>
 				{:else if data?.status === 'for_lease'}
 					<div class="lx-title-row">
 						<strong class="lx-title">{listingTypeLabel}</strong>
-						{#if data.source === 'prescan' && !data.deepScraped}
-							<span class="lx-prescan-pill">Pre-scanned match</span>
-						{/if}
 						{#if formattedListingDate}
 							<span class="lx-date">
 								Listed {formattedListingDate}{#if data.specs?.daysOnMarket != null}{' · '}{data.specs.daysOnMarket}d{/if}
@@ -636,8 +633,8 @@
 				<div class="lx-bar"><div class="lx-bar-fill"></div></div>
 				<p class="lx-note">
 					{isVerifyingUnconfirmed
-						? `Verifying matched page for ${vacantAddressLabel || address}…`
-						: `Searching public broker portals for ${vacantAddressLabel || address}…`}
+						? `Checking latest lease details for ${vacantAddressLabel || address}…`
+						: `Searching commercial listings for ${vacantAddressLabel || address}…`}
 				</p>
 			</div>
 			{#if vacantUnitCount > 0 && !isReopenedPostDof}
@@ -719,7 +716,7 @@
 						<div class="lx-actions">
 							{#if showPreScanEnrichBtn}
 								<button type="button" class="lx-secondary-btn lx-btn-action" onclick={onEnrich}>
-									{visiblePhotos.length > 0 ? 'Load full summary & terms →' : 'Load specs & photos →'}
+									{visiblePhotos.length > 0 ? 'Full terms & details →' : 'Load details & photos →'}
 								</button>
 							{/if}
 							{#if sp?.flyerPdfUrl && sp.flyerPdfUrl !== data.url}
@@ -1557,7 +1554,6 @@
 	}
 
 	.lx-signal-pill,
-	.lx-prescan-pill,
 	.lx-muted-pill {
 		font-family: var(--font-mono);
 		font-size: 9.5px;
@@ -1571,12 +1567,6 @@
 		background: #fef3c7;
 		color: #92400e;
 		border: 1px solid rgba(180, 83, 9, 0.32);
-	}
-
-	.lx-prescan-pill {
-		background: rgba(22, 121, 75, 0.1);
-		color: #166534;
-		border: 1px solid rgba(22, 121, 75, 0.28);
 	}
 
 	.lx-muted-pill {

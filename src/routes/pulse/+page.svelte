@@ -555,7 +555,7 @@
 						{#if viewMode === 'dining'}
 							NYC Dining Radar · Public Municipal Permits &amp; Honors
 						{:else if viewMode === 'leases'}
-							NYC Retail Leases · Pre-Scanned Commercial Broker Portals
+							NYC Retail Leases · Commercial Broker Portals
 						{:else}
 							NYC Live Pulse · Since DOF {dofYear}{updatedLabel ? ` · Updated ${updatedLabel}` : ''}
 						{/if}
@@ -575,9 +575,8 @@
 							paired with what used to be in each room, plus official Michelin Guide NYC &amp; James Beard
 							winners.
 						{:else if viewMode === 'leases'}
-							Pre-scanned ground-floor retail lease listings matched directly to NYC tax lots —
-							click any storefront to inspect asking rent, interior photos, broker contacts, and
-							full DOF vacancy history.
+							Active ground-floor retail spaces for lease across NYC — click any storefront to inspect
+							asking rent, interior photos, broker contacts, and vacancy history.
 						{:else}
 							Post-{dofYear} storefront turnover across NYC’s commercial corridors — verified reopenings,
 							City Marshal commercial evictions, restaurant &amp; bar closures, opening filings, and
@@ -618,10 +617,10 @@
 
 			{#if viewMode === 'leases'}
 				<div class="dining-kpi-strip">
-					<div class="dk-card active" data-cite="context_listings" data-cite-field="Pre-scanned NYC retail broker listings">
-						<span class="ib-kicker">Matched Retail Leases</span>
+					<div class="dk-card active" data-cite="context_listings" data-cite-field="Active NYC retail broker listings">
+						<span class="ib-kicker">Active Retail Leases</span>
 						<strong>{numFmt(allPreScannedLeases.length)}</strong>
-						<small>Mapped to NYC commercial BBLs</small>
+						<small>Matched to NYC storefronts</small>
 					</div>
 					<div class="dk-card">
 						<span class="ib-kicker">With Asking Rent</span>
@@ -912,7 +911,7 @@
 					</div>
 
 					{#if !liveSignals.loadedListings}
-						<p class="empty">Loading pre-scanned NYC retail leases…</p>
+						<p class="empty">Loading NYC retail leases…</p>
 					{:else if leaseFilter === 'window_signs'}
 						{#if filteredWindowSigns.length === 0}
 							<p class="empty">No unlisted Street View window signs match these filters.</p>
@@ -939,7 +938,7 @@
 												{ws.address || `BBL ${ws.bbl}`}
 											</a>
 											<span class="sr-meta">
-												{ws.borough || 'NYC'}{#if cl} · {cl.name}{/if} · Spotted on Street View glass (unlisted on portals)
+												{ws.borough || 'NYC'}{#if cl} · {cl.name}{/if} · For Lease sign spotted in Street View
 											</span>
 											<span class="sr-detail">{ws.signageText}</span>
 										</div>
@@ -991,7 +990,7 @@
 												{cs.address}
 											</a>
 											<span class="sr-meta">
-												{cs.borough} · {cs.clusterName}{#if cs.date} · {formatShortDate(cs.date)}{/if} · No public broker listing yet
+												{cs.borough} · {cs.clusterName}{#if cs.date} · {formatShortDate(cs.date)}{/if} · Not yet listed publicly
 											</span>
 											<span class="sr-detail">{cs.label}{cs.detail ? ` — ${cs.detail}` : ''}</span>
 										</div>
@@ -1099,7 +1098,7 @@
 				<aside class="side-card surface">
 					<span class="kicker">Most Active Leasing Corridors</span>
 					<p class="side-sub">
-						Commercial clusters with the most pre-scanned ground-floor retail listings and
+						Neighborhood corridors with the most active ground-floor retail listings and
 						median asking $/SF/yr.
 					</p>
 					<div class="corr-list">

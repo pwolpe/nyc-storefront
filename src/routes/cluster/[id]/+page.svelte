@@ -1163,7 +1163,7 @@
 						type="button"
 						class="live-math-row is-lease"
 						onclick={() => (sidebarTab = 'context')}
-						title="Pre-scanned active retail lease listings in this corridor"
+						title="Active retail lease listings in this corridor"
 					>
 						<i class="lm-dot lease" aria-hidden="true"></i>
 						<span class="lm-text">
@@ -1447,7 +1447,7 @@
 						{#if clusterListings.length > 0}
 							<div class="ctx-card lease-ctx">
 								<div class="cc-head">
-									<span class="cc-kicker is-lease">Active Retail Leases · Pre-Scanned</span>
+									<span class="cc-kicker is-lease">Active Retail Leases</span>
 									{#if clusterListingStat?.medianPsf}
 										<span class="cc-badge lease">Median ${numFmt(clusterListingStat.medianPsf)}/SF/yr</span>
 									{/if}
