@@ -24,6 +24,7 @@
 		warmResidential
 	} from '$lib/clientCache';
 	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
+	import { cachedListingPhotoSrc } from '$lib/listingPhotoUrl';
 	import TopBar from '$lib/components/TopBar.svelte';
 
 	let { data }: { data: PageData } = $props();
@@ -760,10 +761,9 @@
 												aria-hidden="true"
 											>
 												<img
-													src={ls.photoUrl}
+													src={cachedListingPhotoSrc(ls.photoUrl)}
 													alt=""
 													loading="lazy"
-													referrerpolicy="no-referrer"
 													onerror={(e) => {
 														const el = e.currentTarget as HTMLImageElement;
 														if (el.parentElement) el.parentElement.style.display = 'none';

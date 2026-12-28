@@ -6,6 +6,7 @@
 		BuildingLivePlace,
 		HeroPhotoSelectionResponse,
 		HistoricPhotoResponse,
+		ListingPhotoItem,
 		LiveReconciliation,
 		StreetViewAlternate,
 		StreetViewAlternatesResponse,
@@ -25,6 +26,7 @@
 	} from '$lib/tenantStatus';
 	import { formatStreetViewAddress } from '$lib/streetView';
 	import { streetViewUrl } from '$lib/format';
+	import { cachedListingPhotoSrc } from '$lib/listingPhotoUrl';
 	import { BASEMAP_STYLE } from '$lib/mapStyle';
 	import { cite } from '$lib/cite';
 
@@ -38,6 +40,9 @@
 		focusedTenant?: string | null;
 		focusAddress?: string | null;
 		focusHistoricNonce?: number;
+		listingPhotos?: ListingPhotoItem[];
+		listingUrl?: string | null;
+		listingBroker?: string | null;
 		onHistoricAvailability?: (info: { available: boolean; yearLabel: string }) => void;
 	}
 
@@ -51,10 +56,42 @@
 		focusedTenant = null,
 		focusAddress = null,
 		focusHistoricNonce = 0,
+		listingPhotos = [],
+		listingUrl = null,
+		listingBroker = null,
 		onHistoricAvailability
 	}: Props = $props();
 
-	type ViewMode = 'street' | 'live' | 'compare' | 'parcel' | 'aerial';
+	type ViewMode = 'street' | 'live' | 'listing' | 'compare' | 'parcel' | 'aerial';
+
+	let listingPhotoIdx = $state(0);
+	let brokenListingPhotoUrls = $state<Record<string, boolean>>({});
+	const visibleListingPhotos = $derived.by(() =>
+		(listingPhotos ?? []).filter((p) => p?.url && !brokenListingPhotoUrls[p.url])
+	);
+	const activeListingPhoto = $derived(
+		visibleListingPhotos[listingPhotoIdx] ?? visibleListingPhotos[0] ?? null
+	);
+
+	$effect(() => {
+		const _bbl = dossier.bbl;
+		void _bbl;
+		listingPhotoIdx = 0;
+		brokenListingPhotoUrls = {};
+	});
+
+	$effect(() => {
+		if (mode === 'listing' && visibleListingPhotos.length === 0) {
+			mode = hasStreetTab ? 'street' : 'parcel';
+		} else if (listingPhotoIdx >= visibleListingPhotos.length && visibleListingPhotos.length > 0) {
+			listingPhotoIdx = 0;
+		}
+	});
+
+	function stepListingPhoto(delta: number) {
+		if (visibleListingPhotos.length <= 1) return;
+		listingPhotoIdx = (listingPhotoIdx + delta + visibleListingPhotos.length) % visibleListingPhotos.length;
+	}
 
 	let mode = $state<ViewMode>('street');
 	let userPickedMode = $state(false);
@@ -992,7 +1029,7 @@
 		void bbl;
 		if ((m === 'parcel' || m === 'aerial') && mapContainer) {
 			renderMap(m);
-		} else if ((m === 'street' || m === 'live' || m === 'compare') && mapInstance) {
+		} else if ((m === 'street' || m === 'live' || m === 'listing' || m === 'compare') && mapInstance) {
 			mapInstance.remove();
 			mapInstance = null;
 			loadedMapMode = null;
@@ -1054,6 +1091,24 @@
 					>
 						<span class="live-tab-dot" aria-hidden="true"></span>
 						Live Photo
+					</button>
+				{/if}
+				{#if visibleListingPhotos.length > 0}
+					<button
+						type="button"
+						role="tab"
+						aria-selected={mode === 'listing'}
+						class="hv-tab listing-tab"
+						class:active={mode === 'listing'}
+						onclick={() => selectMode('listing')}
+						use:cite={{
+							source: 'context_listings',
+							detail: `${visibleListingPhotos.length} cached interior & storefront listing ${visibleListingPhotos.length === 1 ? 'photo' : 'photos'}${listingBroker ? ` via ${listingBroker}` : ''}`,
+							href: listingUrl ?? undefined,
+							hrefLabel: listingBroker ? `Open on ${listingBroker} ↗` : 'Open listing ↗'
+						}}
+					>
+						Listing ({visibleListingPhotos.length})
 					</button>
 				{/if}
 				{#if hasCompareTab}
@@ -1241,6 +1296,32 @@
 		{:else if showHeroShimmer}
 			<div class="hv-shimmer" aria-busy="true" aria-label="Loading storefront photo">
 				<div class="hv-caption hv-shimmer-caption">LOADING STOREFRONT VIEW…</div>
+			</div>
+		{:else if mode === 'listing' && activeListingPhoto}
+			{#key activeListingPhoto.url}
+				<img
+					src={cachedListingPhotoSrc(activeListingPhoto.url)}
+					alt={activeListingPhoto.alt || `Listing photo of ${dossier.address}`}
+					class="sv-img"
+					onerror={() => {
+						brokenListingPhotoUrls = { ...brokenListingPhotoUrls, [activeListingPhoto.url]: true };
+					}}
+				/>
+			{/key}
+			<div class="hv-footer">
+				<div class="hv-caption">
+					Listing photo {listingPhotoIdx + 1} / {visibleListingPhotos.length}{#if listingBroker} · {listingBroker}{/if}
+				</div>
+				{#if visibleListingPhotos.length > 1}
+					<div class="hv-listing-nav">
+						<button type="button" class="hv-alt-btn" onclick={() => stepListingPhoto(-1)} aria-label="Previous listing photo">
+							← Prev
+						</button>
+						<button type="button" class="hv-alt-btn" onclick={() => stepListingPhoto(1)} aria-label="Next listing photo">
+							Next →
+						</button>
+					</div>
+				{/if}
 			</div>
 		{:else if mode === 'live' && placePhotoSrc}
 			{#if crossfadeUnderlaySrc}
@@ -1438,6 +1519,21 @@
 
 	.hv-tab.live-tab.active .live-tab-dot {
 		background: #4ade80;
+	}
+
+	.hv-tab.listing-tab {
+		color: #92400e;
+		font-weight: 600;
+	}
+
+	.hv-tab.listing-tab.active {
+		background: #b45309;
+		color: #ffffff;
+	}
+
+	.hv-listing-nav {
+		display: inline-flex;
+		gap: 5px;
 	}
 
 	.va-delta {

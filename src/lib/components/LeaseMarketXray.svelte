@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { cite } from '$lib/cite';
 	import { numFmt } from '$lib/format';
+	import { cachedListingPhotoSrc } from '$lib/listingPhotoUrl';
 	import { buildingHref } from '$lib/urls';
 	import type { LeaseXrayCandidate, LeaseXrayData, NearbyListingComp } from '$lib/types';
 
@@ -93,6 +94,11 @@
 		if (/^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+20\d{2}$/i.test(clean)) {
 			return `Thru ${clean}`;
 		}
+		if (clean.length > 26) {
+			const m = clean.match(/^(\d+\+\d+\s*(?:yr|year)?s?|\d+[-–]\d+\s*(?:yr|year)s?|\d+\s*(?:yr|year)s?)/i);
+			if (m) return m[1];
+			return clean.slice(0, 24).replace(/\s+\S*$/, '') + '…';
+		}
 		return clean;
 	}
 
@@ -179,6 +185,9 @@
 		} else {
 			const shortB = shortenBasementNote(sp.basementNotes);
 			if (shortB) out.push({ label: 'Basement', value: shortB });
+		}
+		if (sp.totalSqft && sp.groundSqft && sp.totalSqft > sp.groundSqft) {
+			out.push({ label: 'Total', value: `${numFmt(Math.round(sp.totalSqft))} SF` });
 		}
 		if (sp.leaseType) out.push({ label: 'Lease', value: sp.leaseType });
 		const shortTerm = formatLeaseTermShort(sp.leaseTerm);
@@ -481,7 +490,14 @@
 							{#if data.monthlyRentUsd}
 								<strong class="lx-price-big">{fmtDollars(data.monthlyRentUsd)}<span>/mo</span></strong>
 								{#if data.annualPerSqftUsd}
-									<span class="lx-price-sub">{fmtDollars(data.annualPerSqftUsd)}/SF/yr</span>
+									<span
+										class="lx-price-sub"
+										title={sp?.psfIsBlended && sp?.totalSqft
+											? `Blended annual rate across ${numFmt(Math.round(sp.totalSqft))} total SF (ground + basement)`
+											: 'Annualized asking rate per square foot'}
+									>
+										{sp?.psfIsBlended ? '~' : ''}{fmtDollars(data.annualPerSqftUsd)}/SF/yr{sp?.psfIsBlended ? ' blended' : ''}
+									</span>
 								{/if}
 								{#if priceSpreadVsCorridor}
 									<span class="lx-spread-pill tone-{priceSpreadVsCorridor.tone}">
@@ -576,10 +592,9 @@
 										title={photo.alt || `Listing photo ${idx + 1}`}
 									>
 										<img
-											src={photo.url}
+											src={cachedListingPhotoSrc(photo.url)}
 											alt={photo.alt || `${address} space photo ${idx + 1}`}
 											loading="lazy"
-											referrerpolicy="no-referrer"
 											onerror={() => {
 												brokenPhotoUrls = { ...brokenPhotoUrls, [photo.url]: true };
 											}}
@@ -738,7 +753,7 @@
 		}}
 	>
 		<div class="lx-lb-inner">
-			<img src={cur.url} alt={cur.alt || `${address} listing photo`} referrerpolicy="no-referrer" />
+			<img src={cachedListingPhotoSrc(cur.url)} alt={cur.alt || `${address} listing photo`} />
 			<div class="lx-lb-bar">
 				<span>
 					{lightboxIdx + 1} / {visiblePhotos.length}{#if cur.alt} · {cur.alt}{/if}

@@ -11,6 +11,7 @@ import {
 	extractCostarListingId,
 	extractFlyerPdfUrlFromMarkdown,
 	extractListingPhotos,
+	extractListingPhotosFromHtml,
 	extractNycAddressesFromText,
 	extractSearchableOperatorName,
 	extractSpecsDeterministicFromMarkdown,
@@ -23,6 +24,7 @@ import {
 	validateListingLookupInput
 } from '../src/lib/server/contextListings.ts';
 import { computeNearbyListingComps } from '../src/lib/server/listingsIndex.ts';
+import { cachedListingPhotoSrc, isAllowedListingPhotoUrl } from '../src/lib/listingPhotoUrl.ts';
 
 function mockJsonResponse(body, status = 200) {
 	return new Response(JSON.stringify(body), {
@@ -307,8 +309,8 @@ test('lookupVacantStorefrontListings deepScrape uses 1-credit mainContentOnly ma
 	assert.equal(calls[0].body.highlights, undefined);
 	assert.equal(calls[1].url, `${CONTEXT_DEV_API_BASE}/web/scrape`);
 	assert.equal(calls[1].body.formats.markdown, true);
-	assert.equal(calls[1].body.formats.images, true);
-	assert.equal(calls[1].body.sharedParams.mainContentOnly, true);
+	assert.equal(calls[1].body.formats.html, true);
+	assert.equal(calls[1].body.sharedParams.mainContentOnly, false);
 	assert.equal(calls[1].body.maxAgeMs, 1000 * 60 * 60 * 72);
 	assert.equal(result.status, 'for_lease');
 	assert.equal(result.broker, 'The Agency');
@@ -673,4 +675,48 @@ test('filters OCR junk, residential consumer apartments, and dedupes LoopNet .co
 	]);
 	assert.equal(dedupedPhotos.length, 2);
 	assert.equal(dedupedPhotos[0].url, 'https://images.loopnet.co.uk/i2/bbb222/112/image.jpg');
+});
+
+test('extractListingPhotosFromHtml recovers deduped CoStar galleries, blended PSF math reconciles, and photo proxy allowlist blocks SSRF', () => {
+	const sampleHtml = `
+		<html><body>
+			<img src="https://images.loopnet.co.uk/i2/HhC7kUu1/106/image.jpg" />
+			<img src="https://images.loopnet.co.uk/i2/HhC7kUu1/112/image.jpg" />
+			<img src="https://images.loopnet.co.uk/i2/HhC7kUu1/117/image.jpg" />
+			<img src="https://images.loopnet.co.uk/i2/TeOzP8PY/112/image.jpg" />
+			<img src="https://images.loopnet.co.uk/i2/TeOzP8PY/117/image.jpg" />
+		</body></html>
+	`;
+	const photos = extractListingPhotosFromHtml(sampleHtml, 'https://www.loopnet.com/Listing/818-820-6th-Ave/41551735/');
+	assert.equal(photos.length, 2);
+	assert.equal(photos[0].url, 'https://images.loopnet.co.uk/i2/HhC7kUu1/117/image.jpg');
+	assert.equal(photos[1].url, 'https://images.loopnet.co.uk/i2/TeOzP8PY/117/image.jpg');
+
+	// Blended ground (800 SF) + basement (600 SF) = 1,400 SF total reconciles $15,805/mo -> $135/SF blended
+	const blended = normalizeScrapedSpecs({
+		listingStatus: 'for_lease',
+		listingType: 'key_money',
+		isGroundFloorRetail: true,
+		askingRent: '$15,805/mo',
+		rentPeriod: 'monthly',
+		groundSqft: 800,
+		basementSqft: 600,
+		totalSqft: 1400,
+		summary: 'Turnkey Chinese takeout restaurant for sale with commercial kitchen and freight elevator.'
+	});
+	assert.equal(blended?.monthlyRentUsd, 15805);
+	assert.equal(blended?.annualPerSqftUsd, 135);
+	assert.equal(blended?.totalSqft, 1400);
+	assert.equal(blended?.psfIsBlended, true);
+
+	// Photo proxy SSRF allowlist
+	assert.equal(isAllowedListingPhotoUrl('https://images.loopnet.co.uk/i2/HhC7kUu1/117/image.jpg'), true);
+	assert.equal(isAllowedListingPhotoUrl('https://images.crexi.com/assets/1234/photo.jpg'), true);
+	assert.equal(isAllowedListingPhotoUrl('http://169.254.169.254/latest/meta-data/'), false);
+	assert.equal(isAllowedListingPhotoUrl('http://localhost:3000/secret.png'), false);
+	assert.equal(isAllowedListingPhotoUrl('https://evil.example.com/pic.jpg'), false);
+	assert.match(
+		cachedListingPhotoSrc('https://images.loopnet.co.uk/i2/HhC7kUu1/117/image.jpg'),
+		/^\/api\/listing-photo\?url=/
+	);
 });

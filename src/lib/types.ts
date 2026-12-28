@@ -1035,6 +1035,8 @@ export interface BuildingListingSpecs {
 	keyMoney?: string | null;
 	groundSqft: number | null;
 	basementSqft: number | null;
+	totalSqft?: number | null;
+	psfIsBlended?: boolean;
 	basementNotes?: string | null;
 	frontageFt: number | null;
 	ceilingHeightFt: number | null;

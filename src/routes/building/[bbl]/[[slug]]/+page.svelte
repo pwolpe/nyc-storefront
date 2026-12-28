@@ -5446,6 +5446,9 @@
 						focusedTenant={heroFeaturedTenantName || focusedTenant || null}
 						focusAddress={focusedFrontage?.fullDisplay ?? null}
 						{focusHistoricNonce}
+						listingPhotos={activeListing?.status === 'for_lease' ? (activeListing.specs?.photos ?? []) : []}
+						listingUrl={activeListing?.status === 'for_lease' ? (activeListing.url ?? null) : null}
+						listingBroker={activeListing?.status === 'for_lease' ? (activeListing.broker ?? null) : null}
 						onHistoricAvailability={(info) => {
 							heroHistoricAvailable = info.available;
 							heroHistoricYearLabel = info.yearLabel || '1980s';

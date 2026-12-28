@@ -48,6 +48,7 @@ const API_KEY = (process.env.CONTEXT_DEV_API_KEY || '').trim();
 const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || '').trim();
 const OPENROUTER_MODEL = (process.env.OPENROUTER_FAST_MODEL || 'openai/gpt-6-luna').trim();
 const FRESH = process.argv.includes('--fresh');
+const RE_ENRICH = process.argv.includes('--re-enrich');
 const MAX_QUERIES_ARG = process.argv.find((a) => a.startsWith('--max-queries='));
 const MAX_QUERIES = MAX_QUERIES_ARG ? Math.max(0, parseInt(MAX_QUERIES_ARG.split('=')[1], 10) || 0) : 95;
 const VACANT_LIMIT_ARG = process.argv.find((a) => a.startsWith('--vacant-limit='));
@@ -456,9 +457,56 @@ function extractListingPhotos(rawImages) {
 		seen.add(key);
 		if (normAlt && !/(?:photo|image)\s*\d+/i.test(normAlt)) seenAlts.add(normAlt);
 		out.push({ url, alt: alt ? alt.slice(0, 100) : null });
-		if (out.length >= 4) break;
+		if (out.length >= 6) break;
 	}
 	return out;
+}
+
+function extractListingPhotosFromHtml(html) {
+	if (!html || html.length < 100) return [];
+	const rawImages = [];
+	const costarByHash = new Map();
+	const costarRe =
+		/https?:\/\/images\d*\.(?:loopnet\.co(?:m|\.uk)|(?:showcase|cityfeet)\.com)\/i2\/([^/"'\s<>]+)\/(117|116|118|115|114|112)\/image\.(?:jpe?g|png|webp)/gi;
+	const SIZE_PRIORITY = { '117': 6, '116': 5, '118': 4, '115': 3, '114': 2, '112': 1 };
+	let cm;
+	while ((cm = costarRe.exec(html)) !== null) {
+		const hash = cm[1].toLowerCase();
+		const prio = SIZE_PRIORITY[cm[2]] ?? 1;
+		const prev = costarByHash.get(hash);
+		if (!prev || prio > prev.priority) {
+			costarByHash.set(hash, { url: cm[0], priority: prio });
+		}
+	}
+	if (costarByHash.size > 0) {
+		let idx = 1;
+		for (const { url } of costarByHash.values()) {
+			rawImages.push({ url, alt: `Listing photo ${idx++}` });
+			if (rawImages.length >= 12) break;
+		}
+	}
+	if (rawImages.length === 0) {
+		const ogRe = /<meta[^>]+property=["']og:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/gi;
+		let om;
+		while ((om = ogRe.exec(html)) !== null) rawImages.push({ url: om[1], alt: 'Listing photo' });
+		const crexiRe = /https?:\/\/images\.crexi\.com\/assets\/[^\s"'<>]+?\.(?:jpe?g|png|webp)(?:\?[^\s"'<>]*)?/gi;
+		let xm;
+		while ((xm = crexiRe.exec(html)) !== null) {
+			rawImages.push({ url: xm[0], alt: null });
+			if (rawImages.length >= 16) break;
+		}
+		const imgTagRe = /<img\b[^>]*>/gi;
+		let im;
+		while ((im = imgTagRe.exec(html)) !== null) {
+			const tag = im[0];
+			const srcMatch = tag.match(/\b(?:data-src|data-lazy-src|src)=["'](https?:\/\/[^"']+)["']/i);
+			if (!srcMatch) continue;
+			const altMatch = tag.match(/\balt=["']([^"']*)["']/i);
+			rawImages.push({ url: srcMatch[1], alt: altMatch ? altMatch[1] : null });
+			if (rawImages.length >= 30) break;
+		}
+	}
+	return extractListingPhotos(rawImages);
 }
 
 function buildBblLookupIndex() {
@@ -712,7 +760,7 @@ async function runContextSearch(query, limit = 20) {
 
 async function runContextScrape(url) {
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), 13000);
+	const timer = setTimeout(() => controller.abort(), 16000);
 	try {
 		const res = await fetch(`${CONTEXT_DEV_API_BASE}/web/scrape`, {
 			method: 'POST',
@@ -723,28 +771,28 @@ async function runContextScrape(url) {
 			},
 			body: JSON.stringify({
 				url,
-				formats: { markdown: true, images: true },
+				formats: { markdown: true, html: true },
 				sharedParams: {
-					mainContentOnly: true,
-					excludeSelectors: ['nav', 'header', 'footer']
+					mainContentOnly: false,
+					excludeSelectors: ['nav', 'footer']
 				},
 				maxAgeMs: 1000 * 60 * 60 * 72,
-				timeoutOpts: { milliseconds: 10000, behavior: 'fail' }
+				timeoutOpts: { milliseconds: 13000, behavior: 'fail' }
 			}),
 			signal: controller.signal
 		});
-		if (!res.ok) return { ok: false, status: res.status, markdown: '', images: [], credits: 0 };
+		if (!res.ok) return { ok: false, status: res.status, markdown: '', html: '', credits: 0 };
 		const data = await res.json();
 		return {
 			ok: true,
 			status: 200,
 			markdown: data.markdown?.success ? (data.markdown.data || '').trim() : '',
-			images: data.images?.success && Array.isArray(data.images.data) ? data.images.data : [],
+			html: data.html?.success ? (data.html.data || '') : '',
 			credits: typeof data.key_metadata?.credits_consumed === 'number' ? data.key_metadata.credits_consumed : 0,
 			creditsRemaining: data.key_metadata?.credits_remaining ?? null
 		};
 	} catch {
-		return { ok: false, status: 0, markdown: '', images: [], credits: 0 };
+		return { ok: false, status: 0, markdown: '', html: '', credits: 0 };
 	} finally {
 		clearTimeout(timer);
 	}
@@ -769,12 +817,13 @@ function parseJsonLoose(raw) {
 
 async function extractSpecsWithOpenRouter({ address, borough, url, markdown }) {
 	if (!OPENROUTER_API_KEY) return null;
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), 12000);
 	const system = `You are a neutral NYC commercial real-estate data extractor. Parse ONE commercial listing page (given as Markdown) into strict JSON.
 Rules:
 - Report ONLY facts explicitly stated on the page. Never guess or invent numbers; return null when unstated.
-- Keep "summary" strictly factual, neutral, concise (1-2 sentences, max 30 words). Focus ONLY on stated space facts (layout, buildout, frontage, prior use) without repeating the address, broker fluff, or meta-commentary ("The listing does not specify..."). Never contradict yourself.
+- Keep "summary" strictly factual, neutral, and informative (2-3 sentences, max 55 words). Capture EVERY concrete business/space fact stated on the page: turnkey business-for-sale or prior use (e.g., "Turnkey Chinese takeout restaurant for sale"), ground vs. basement SF split, key equipment/buildout (commercial kitchen, walk-in cooler/freezer, freight elevator, hood, kiosks), lease structure (e.g., "5+5 lease with ~4 years remaining"), and whether key money applies — without repeating the address, broker fluff, or meta-commentary ("The listing does not specify..."). Never contradict yourself.
+- Capture "groundSqft" (ground floor only when split is stated, e.g. 800), "basementSqft" (basement SF when stated, e.g. 600), and "totalSqft" (combined leased SF when stated, e.g. 1400).
+- If BOTH an explicit monthly rent (e.g. "$15,805/mo") and a $/SF/yr figure are stated, prefer the explicit monthly rent in "askingRent" with rentPeriod="monthly".
+- Capture up to 4 concise factual "highlights" and up to 6 plain-English "infrastructureTags" (e.g. "Commercial kitchen", "Walk-in cooler", "Freight elevator").
 - Set isGroundFloorRetail=false if this page is ONLY an upstairs office suite, residential apartment, or building-for-sale without an active retail lease.
 - Set listingStatus="off_market" or "leased" if expired, leased, or no longer advertised.
 - Return STRICT JSON:
@@ -790,6 +839,7 @@ Rules:
   "keyMoney": string | null,
   "groundSqft": number | null,
   "basementSqft": number | null,
+  "totalSqft": number | null,
   "basementNotes": string | null,
   "frontageFt": number | null,
   "ceilingHeightFt": number | null,
@@ -802,39 +852,51 @@ Rules:
   "brokerPhone": string | null,
   "brokerEmail": string | null,
   "listingDate": string | null,
+  "highlights": string[],
   "infrastructureTags": string[]
 }`;
-	try {
-		const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-			method: 'POST',
-			headers: {
-				Authorization: `Bearer ${OPENROUTER_API_KEY}`,
-				'Content-Type': 'application/json'
-			},
-			body: JSON.stringify({
-				model: OPENROUTER_MODEL,
-				temperature: 0.05,
-				max_tokens: 650,
-				response_format: { type: 'json_object' },
-				messages: [
-					{ role: 'system', content: system },
-					{
-						role: 'user',
-						content: `Target NYC property: ${address}, ${borough || 'New York'}, NY\nSource URL: ${url}\n\nPage Markdown:\n${markdown.slice(0, 6500)}`
-					}
-				]
-			}),
-			signal: controller.signal
-		});
-		if (!res.ok) return null;
-		const data = await res.json();
-		const text = data?.choices?.[0]?.message?.content || '';
-		return parseJsonLoose(text);
-	} catch {
-		return null;
-	} finally {
-		clearTimeout(timer);
+	const modelsToTry = [...new Set([OPENROUTER_MODEL, 'google/gemini-3.5-flash-lite', 'anthropic/claude-haiku-5.5'])];
+	for (const model of modelsToTry) {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 18000);
+		try {
+			const reasoning = /^google\/gemini-3/i.test(model)
+				? { effort: 'minimal' }
+				: { enabled: false };
+			const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+					'Content-Type': 'application/json'
+				},
+				body: JSON.stringify({
+					model,
+					temperature: 0.05,
+					max_tokens: 950,
+					reasoning,
+					response_format: { type: 'json_object' },
+					messages: [
+						{ role: 'system', content: system },
+						{
+							role: 'user',
+							content: `Target NYC property: ${address}, ${borough || 'New York'}, NY\nSource URL: ${url}\n\nPage Markdown:\n${markdown.slice(0, 7500)}`
+						}
+					]
+				}),
+				signal: controller.signal
+			});
+			if (!res.ok) continue;
+			const data = await res.json();
+			const text = data?.choices?.[0]?.message?.content || '';
+			const parsed = parseJsonLoose(text);
+			if (parsed) return parsed;
+		} catch {
+			// try next fallback model
+		} finally {
+			clearTimeout(timer);
+		}
 	}
+	return null;
 }
 
 function sanitizeStr(val, maxLen) {
@@ -950,10 +1012,22 @@ function normalizeSpecs(raw, fallbackSqft, photos, flyerPdfUrl) {
 	const askingRent =
 		rawRent && !/upon\s+request|request\s+info|call\s+for\s+pricing|contact\s+for\s+pric|negotiable|unpriced|inquire/i.test(rawRent) ? rawRent : null;
 	const groundSqft = sanitizeNum(raw.groundSqft, 100, 150000);
-	const econ = parseRentEconomics(askingRent, rentPeriod, groundSqft ?? fallbackSqft);
+	const basementSqft = sanitizeNum(raw.basementSqft, 50, 150000);
+	const explicitTotalSqft = sanitizeNum(raw.totalSqft, 100, 150000);
+	const summedSqft = groundSqft && basementSqft ? Math.round(groundSqft + basementSqft) : null;
+	const totalSqft = explicitTotalSqft ?? summedSqft ?? groundSqft ?? fallbackSqft ?? null;
+	const psfBasisSqft =
+		basementSqft && totalSqft && totalSqft > (groundSqft ?? 0)
+			? totalSqft
+			: (groundSqft ?? totalSqft ?? fallbackSqft);
+	const psfIsBlended = Boolean(basementSqft && psfBasisSqft === totalSqft && groundSqft && totalSqft > groundSqft);
+	const econ = parseRentEconomics(askingRent, rentPeriod, psfBasisSqft);
 	const listingDate = sanitizeStr(raw.listingDate, 32);
 	const emailRaw = sanitizeStr(raw.brokerEmail, 80);
 	const brokerEmail = emailRaw && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw) ? emailRaw : null;
+	const highlights = Array.isArray(raw.highlights)
+		? raw.highlights.map((h) => sanitizeStr(h, 130)).filter(Boolean).slice(0, 4)
+		: [];
 	const infrastructureTags = Array.isArray(raw.infrastructureTags)
 		? raw.infrastructureTags
 				.map((t) => sanitizeStr(t, 44))
@@ -962,23 +1036,25 @@ function normalizeSpecs(raw, fallbackSqft, photos, flyerPdfUrl) {
 					const s = t.includes('_') ? t.replace(/_+/g, ' ') : t;
 					return s.charAt(0).toUpperCase() + s.slice(1);
 				})
-				.slice(0, 5)
+				.slice(0, 6)
 		: [];
 
 	return {
 		listingStatus,
 		listingType,
 		isGroundFloorRetail: typeof raw.isGroundFloorRetail === 'boolean' ? raw.isGroundFloorRetail : null,
-		summary: sanitizeStr(raw.summary, 280),
+		summary: sanitizeStr(raw.summary, 420),
 		askingRent,
 		rentPeriod,
 		monthlyRentUsd: econ.monthlyRentUsd,
 		annualPerSqftUsd: econ.annualPerSqftUsd,
 		leaseType: sanitizeStr(raw.leaseType, 36),
-		leaseTerm: sanitizeStr(raw.leaseTerm, 36),
+		leaseTerm: sanitizeStr(raw.leaseTerm, 44),
 		keyMoney: sanitizeStr(raw.keyMoney, 40),
 		groundSqft,
-		basementSqft: sanitizeNum(raw.basementSqft, 50, 150000),
+		basementSqft,
+		totalSqft,
+		psfIsBlended,
 		basementNotes: sanitizeStr(raw.basementNotes, 72),
 		frontageFt: sanitizeNum(raw.frontageFt, 5, 500),
 		ceilingHeightFt: sanitizeNum(raw.ceilingHeightFt, 7, 60),
@@ -992,7 +1068,7 @@ function normalizeSpecs(raw, fallbackSqft, photos, flyerPdfUrl) {
 		brokerEmail,
 		listingDate,
 		daysOnMarket: computeDaysOnMarket(listingDate),
-		highlights: [],
+		highlights,
 		infrastructureTags,
 		spaces: [],
 		photos,
@@ -1244,7 +1320,11 @@ async function main() {
 	// Phase 3: Pre-scrape verification & spec/rent/photo enrichment
 	if (SCRAPE_LIMIT > 0) {
 		const toScrape = [...byBblBuckets.entries()]
-			.filter(([, bucket]) => !bucket.best.specs && bucket.best.url)
+			.filter(([, bucket]) => {
+				if (!bucket.best.url) return false;
+				if (RE_ENRICH) return true;
+				return !bucket.best.specs || !bucket.best.specs.summary || !bucket.best.photoUrl;
+			})
 			.map(([bbl, bucket]) => {
 				const bRec = lookupIndex.buildingsByBbl.get(bbl);
 				const isLoopNetOrCrexi = /(?:loopnet|crexi|showcase)/i.test(bucket.best.broker || '');
@@ -1254,13 +1334,14 @@ async function main() {
 					priority:
 						(bRec?.vacantCount > 0 ? 40 : 0) +
 						(isLoopNetOrCrexi ? 25 : 10) +
-						(bucket.best.askingRent ? 10 : 0)
+						(bucket.best.askingRent ? 15 : 0) +
+						(!bucket.best.specs ? 20 : 0)
 				};
 			})
 			.sort((a, b) => b.priority - a.priority)
 			.slice(0, SCRAPE_LIMIT);
 
-		console.log(`Phase 3: Pre-scraping & verifying ${toScrape.length} broker listings (specs, rents & photos)...`);
+		console.log(`Phase 3: Pre-scraping & verifying ${toScrape.length} broker listings (HTML photos + LLM summaries)...`);
 		let verifiedCount = 0;
 		let purgedCount = 0;
 		let newlyPricedCount = 0;
@@ -1272,13 +1353,12 @@ async function main() {
 			if (scrape.creditsRemaining != null) lastCreditsRemaining = scrape.creditsRemaining;
 
 			if (!scrape.ok || !scrape.markdown || scrape.markdown.length < 50) {
-				// Dead 404 or unreachable listing page — purge so users never hit a dead link!
 				byBblBuckets.delete(bbl);
 				purgedCount++;
 				return;
 			}
 
-			const photos = extractListingPhotos(scrape.images);
+			const photos = extractListingPhotosFromHtml(scrape.html);
 			const flyerPdfUrl = extractFlyerPdfUrl(scrape.markdown, entry.url);
 			let rawSpecs = await extractSpecsWithOpenRouter({
 				address: entry.address,
@@ -1310,7 +1390,7 @@ async function main() {
 
 			const hadRent = Boolean(entry.askingRent || entry.monthlyRentUsd || entry.annualPerSqftUsd);
 			const finalRent = specs.askingRent ?? entry.askingRent;
-			const finalSqft = specs.groundSqft ?? entry.sqft;
+			const finalSqft = specs.totalSqft ?? specs.groundSqft ?? entry.sqft;
 			const fallbackEcon = parseRentEconomics(finalRent, specs.rentPeriod, finalSqft);
 			const finalMonthly = specs.monthlyRentUsd ?? fallbackEcon.monthlyRentUsd ?? entry.monthlyRentUsd;
 			const finalPsf = specs.annualPerSqftUsd ?? fallbackEcon.annualPerSqftUsd ?? entry.annualPerSqftUsd;
@@ -1326,8 +1406,8 @@ async function main() {
 				annualPerSqftUsd: finalPsf,
 				broker: specs.brokerage ?? entry.broker,
 				snippet: specs.summary || entry.snippet,
-				photoUrl: photos[0]?.url ?? null,
-				ventedForFood: specs.ventedForFood,
+				photoUrl: photos[0]?.url ?? entry.photoUrl ?? null,
+				ventedForFood: specs.ventedForFood ?? entry.ventedForFood ?? null,
 				specs
 			};
 		});

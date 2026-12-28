@@ -79,6 +79,8 @@ export interface ScrapedListingSpecs {
 	keyMoney: string | null;
 	groundSqft: number | null;
 	basementSqft: number | null;
+	totalSqft: number | null;
+	psfIsBlended: boolean;
 	basementNotes: string | null;
 	frontageFt: number | null;
 	ceilingHeightFt: number | null;
@@ -1139,6 +1141,78 @@ export function extractListingPhotos(
 	return out;
 }
 
+/**
+ * Extracts high-resolution interior & storefront listing photos directly from scraped page HTML.
+ * Using `formats: { markdown: true, html: true }` avoids Context.dev's slow `images` timeout on
+ * JS-heavy broker galleries (LoopNet, Crexi, Showcase) and recovers the full photo carousel in <1s.
+ */
+export function extractListingPhotosFromHtml(html: string, sourceUrl: string): ListingPhotoItem[] {
+	if (!html || html.length < 100) return [];
+	const rawImages: Array<{ url: string; alt: string | null }> = [];
+
+	// 1. CoStar portals (LoopNet / Showcase / CityFeet): extract all /i2/<hash>/<size>/image.jpg URLs
+	// and prefer high-res sizes (/117, /116, /112) in document order!
+	const costarByHash = new Map<string, { url: string; priority: number }>();
+	const costarRe =
+		/https?:\/\/images\d*\.(?:loopnet\.co(?:m|\.uk)|(?:showcase|cityfeet)\.com)\/i2\/([^/"'\s<>]+)\/(117|116|118|115|114|112)\/image\.(?:jpe?g|png|webp)/gi;
+	const SIZE_PRIORITY: Record<string, number> = {
+		'117': 6,
+		'116': 5,
+		'118': 4,
+		'115': 3,
+		'114': 2,
+		'112': 1
+	};
+	let cm: RegExpExecArray | null;
+	while ((cm = costarRe.exec(html)) !== null) {
+		const fullUrl = cm[0];
+		const hash = cm[1].toLowerCase();
+		const prio = SIZE_PRIORITY[cm[2]] ?? 1;
+		const existing = costarByHash.get(hash);
+		if (!existing || prio > existing.priority) {
+			costarByHash.set(hash, { url: fullUrl, priority: prio });
+		}
+	}
+	if (costarByHash.size > 0) {
+		let idx = 1;
+		for (const { url } of costarByHash.values()) {
+			rawImages.push({ url, alt: `Listing photo ${idx++}` });
+			if (rawImages.length >= 12) break;
+		}
+	}
+
+	// 2. Crexi & direct broker portals: scan <meta property="og:image"> and <img src/data-src>
+	if (rawImages.length === 0) {
+		const ogRe = /<meta[^>]+property=["']og:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/gi;
+		let om: RegExpExecArray | null;
+		while ((om = ogRe.exec(html)) !== null) {
+			rawImages.push({ url: om[1], alt: 'Listing photo' });
+		}
+
+		const crexiRe = /https?:\/\/images\.crexi\.com\/assets\/[^\s"'<>]+?\.(?:jpe?g|png|webp)(?:\?[^\s"'<>]*)?/gi;
+		let xm: RegExpExecArray | null;
+		while ((xm = crexiRe.exec(html)) !== null) {
+			rawImages.push({ url: xm[0], alt: null });
+			if (rawImages.length >= 16) break;
+		}
+
+		const imgTagRe = /<img\b[^>]*>/gi;
+		let im: RegExpExecArray | null;
+		while ((im = imgTagRe.exec(html)) !== null) {
+			const tag = im[0];
+			const srcMatch = tag.match(/\b(?:data-src|data-lazy-src|src)=["'](https?:\/\/[^"']+)["']/i);
+			if (!srcMatch) continue;
+			const altMatch = tag.match(/\balt=["']([^"']*)["']/i);
+			rawImages.push({ url: srcMatch[1], alt: altMatch ? altMatch[1] : null });
+			if (rawImages.length >= 30) break;
+		}
+	}
+
+	// Also allow relative sourceUrl fallback ignored — only absolute HTTPS/HTTP URLs
+	void sourceUrl;
+	return extractListingPhotos(rawImages);
+}
+
 export function extractFlyerPdfUrlFromMarkdown(markdown: string, sourceUrl: string): string | null {
 	if (/\.pdf(?:$|\?)/i.test(sourceUrl) && !GOV_OR_CIVIC_DOC_RE.test(sourceUrl)) {
 		return sourceUrl;
@@ -1164,11 +1238,13 @@ export function buildListingExtractionPrompt(opts: {
 
 Rules:
 - Report ONLY facts explicitly stated on the page. Never guess or invent numbers, rents, or amenities; return null when unstated.
-- Keep "summary" strictly factual, neutral, and concise (1-2 sentences, max 32 words). Focus ONLY on stated facts (space layout, condition, frontage, or prior use) without repeating the street address, broker fluff ("rare opportunity", "irreplaceable", "prime gem", "vibrant", "charming"), or filler meta-commentary like "The listing does not specify...". Never contradict yourself within the summary.
-- Keep "basementNotes", "leaseTerm", and "useNotes" ultra-short stat values (2-4 words, never full sentences): e.g. basementNotes="Large basement" or "Walk-in cooler", leaseTerm="Thru Jan 2034" or "10 yrs", useNotes="Vented gas kitchen" or "Dry use only".
+- Keep "summary" strictly factual, neutral, and informative (2-3 sentences, max 55 words). Capture EVERY concrete business/space fact on the page: turnkey business-for-sale or prior use (e.g., "Turnkey Chinese takeout restaurant for sale"), ground vs. basement SF split, key equipment/buildout (commercial kitchen, walk-in cooler/freezer, freight elevator, hood, kiosks), lease structure (e.g., "5+5 lease with ~4 years remaining"), and whether key money applies — without repeating the street address, broker fluff ("prime gem", "rare opportunity", "vibrant", "charming"), or filler meta-commentary ("The listing does not specify..."). Never contradict yourself.
+- Keep "basementNotes", "leaseTerm", and "useNotes" ultra-short stat values (2-5 words, never full sentences): e.g. basementNotes="600 SF + freight elevator", leaseTerm="5+5 (~4 yrs left)" or "Thru Jan 2034", useNotes="Turnkey Chinese takeout" or "Dry use only".
+- Capture "groundSqft" (ground floor only when split is stated, e.g. 800), "basementSqft" (basement/lower level SF when stated, e.g. 600), and "totalSqft" (total combined leased SF when stated, e.g. 1400).
+- Capture up to 4 concise, factual "highlights" (concrete buildout/equipment/lease details not already shown in the stat chips) and up to 6 "infrastructureTags" (e.g. "Commercial kitchen", "Walk-in cooler", "Walk-in freezer", "Freight elevator", "Self-ordering kiosks", "Vented exhaust hood").
 - Distinguish ground-floor retail/storefront spaces from upstairs office or residential units. If the page is ONLY an upstairs office suite, residential apartment, or building directory with no active retail lease, set isGroundFloorRetail=false.
 - If the page says the listing is expired, leased, off-market, or no longer advertised, set listingStatus="off_market" or "leased".
-- If asking rent says "Upon Request", "Request Info", or is unstated, set askingRent=null and rentPeriod="upon_request".
+- If asking rent says "Upon Request", "Request Info", or is unstated, set askingRent=null and rentPeriod="upon_request". If BOTH a monthly rent (e.g. "$15,805/mo") and a $/SF/yr figure are stated, prefer the explicit monthly rent in "askingRent" with rentPeriod="monthly".
 - For multi-space buildings, list ONLY ground-floor / retail / retail+basement spaces in "spaces" (exclude 2nd+ floor office suites).
 - Return STRICT JSON matching this shape:
 {
@@ -1183,6 +1259,7 @@ Rules:
   "keyMoney": string | null,
   "groundSqft": number | null,
   "basementSqft": number | null,
+  "totalSqft": number | null,
   "basementNotes": string | null,
   "frontageFt": number | null,
   "ceilingHeightFt": number | null,
@@ -1196,7 +1273,7 @@ Rules:
   "brokerEmail": string | null,
   "listingDate": string | null,
   "highlights": string[],
-  "infrastructureTags": string[], // plain human-readable labels like "Vented gas kitchen", "Walk-in cooler", "Pizza oven" (never snake_case)
+  "infrastructureTags": string[], // plain human-readable labels like "Commercial kitchen", "Walk-in cooler", "Freight elevator" (never snake_case)
   "spaces": [{ "label": string, "floor": string | null, "sqft": number | null, "askingRent": string | null, "status": string | null }]
 }`;
 
@@ -1381,11 +1458,24 @@ export function normalizeScrapedSpecs(
 			: null;
 
 	const groundSqft = sanitizePositiveNumber(obj.groundSqft, 100, 150000);
-	const econ = parseRentEconomics(askingRent, rentPeriod, groundSqft ?? listingSqftHint);
+	const basementSqft = sanitizePositiveNumber(obj.basementSqft, 50, 150000);
+	const explicitTotalSqft = sanitizePositiveNumber(obj.totalSqft, 100, 150000);
+	const summedSqft = groundSqft && basementSqft ? Math.round(groundSqft + basementSqft) : null;
+	const totalSqft = explicitTotalSqft ?? summedSqft ?? groundSqft ?? listingSqftHint ?? null;
+	// When monthly rent covers ground + basement (e.g. 800 SF ground + 600 SF basement = 1,400 SF),
+	// use the combined leased SF for $/SF/yr so the math reconciles accurately with the listing!
+	const psfBasisSqft =
+		basementSqft && totalSqft && totalSqft > (groundSqft ?? 0)
+			? totalSqft
+			: (groundSqft ?? totalSqft ?? listingSqftHint);
+	const psfIsBlended = Boolean(
+		basementSqft && totalSqft !== null && psfBasisSqft === totalSqft && groundSqft !== null && totalSqft > groundSqft
+	);
+	const econ = parseRentEconomics(askingRent, rentPeriod, psfBasisSqft);
 	const listingDate = sanitizeOptionalString(obj.listingDate, 32);
 	const highlights = Array.isArray(obj.highlights)
 		? obj.highlights
-				.map((h) => sanitizeOptionalString(h, 110))
+				.map((h) => sanitizeOptionalString(h, 130))
 				.filter((h): h is string => Boolean(h))
 				.slice(0, 4)
 		: [];
@@ -1409,16 +1499,18 @@ export function normalizeScrapedSpecs(
 		listingType,
 		isGroundFloorRetail:
 			typeof obj.isGroundFloorRetail === 'boolean' ? obj.isGroundFloorRetail : null,
-		summary: sanitizeOptionalString(obj.summary, 320),
+		summary: sanitizeOptionalString(obj.summary, 420),
 		askingRent,
 		rentPeriod,
 		monthlyRentUsd: econ.monthlyRentUsd,
 		annualPerSqftUsd: econ.annualPerSqftUsd,
 		leaseType: sanitizeOptionalString(obj.leaseType, 36),
-		leaseTerm: sanitizeOptionalString(obj.leaseTerm, 36),
+		leaseTerm: sanitizeOptionalString(obj.leaseTerm, 44),
 		keyMoney: sanitizeOptionalString(obj.keyMoney, 40),
 		groundSqft,
-		basementSqft: sanitizePositiveNumber(obj.basementSqft, 50, 150000),
+		basementSqft,
+		totalSqft,
+		psfIsBlended,
 		basementNotes: sanitizeOptionalString(obj.basementNotes, 96),
 		frontageFt: sanitizePositiveNumber(obj.frontageFt, 5, 500),
 		ceilingHeightFt: sanitizePositiveNumber(obj.ceilingHeightFt, 7, 60),
@@ -1517,6 +1609,11 @@ interface ContextScrapeApiResponse {
 		data?: string | null;
 		error_code?: string;
 		message?: string;
+	};
+	html?: {
+		requested?: boolean;
+		success?: boolean | null;
+		data?: string | null;
 	};
 	images?: {
 		requested?: boolean;
@@ -1735,10 +1832,10 @@ export async function lookupVacantStorefrontListings(
 					apiKey,
 					body: {
 						url: cand.url,
-						formats: { markdown: true, images: true },
+						formats: { markdown: true, html: true },
 						sharedParams: {
-							mainContentOnly: true,
-							excludeSelectors: ['nav', 'header', 'footer']
+							mainContentOnly: false,
+							excludeSelectors: ['nav', 'footer']
 						},
 						maxAgeMs: 1000 * 60 * 60 * 72,
 						timeoutOpts: {
@@ -1769,7 +1866,10 @@ export async function lookupVacantStorefrontListings(
 					};
 				}
 
-				const photos = extractListingPhotos(scrapeResp.images?.success ? scrapeResp.images.data : null);
+				const htmlData = scrapeResp.html?.success ? (scrapeResp.html.data || '') : '';
+				const htmlPhotos = htmlData ? extractListingPhotosFromHtml(htmlData, cand.url) : [];
+				const apiPhotos = extractListingPhotos(scrapeResp.images?.success ? scrapeResp.images.data : null);
+				const photos = htmlPhotos.length > 0 ? htmlPhotos : apiPhotos;
 				const candidatePdfUrl =
 					candidates.find((c) => c.isPdf)?.url ??
 					candidateUrls.find((u) => /\.pdf(?:$|\?)/i.test(u)) ??

@@ -25,7 +25,7 @@ import { callOpenRouter, getFastModel, getOpenRouterKey } from '$lib/server/open
 import type { PrebakedListingSignal } from '$lib/types';
 
 const listingCache = new PersistentCache<StorefrontListingLookupResult>(
-	'context-storefront-listing-v8',
+	'context-storefront-listing-v9',
 	1000 * 60 * 60 * 72, // 72h fresh per storefront
 	2000
 );
