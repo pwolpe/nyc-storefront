@@ -351,6 +351,88 @@ export function parseFriedlandListingHtml(html, url) {
 	};
 }
 
+/**
+ * Strict deterministic parser for direct NYC retail broker/landlord property pages
+ * (Commercial Acquisitions, Verada Retail, Thor Equities, Empire State Realty Trust, etc.)
+ * fetched directly from sitemaps for 0 Context.dev credits.
+ */
+export function parseDirectBrokerListingHtml(html, url, brokerLabel) {
+	if (!html || typeof html !== 'string' || html.length < 120) return null;
+	const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+	const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+	const ogImgMatch =
+		html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/i) ||
+		html.match(/<meta[^>]+content=["'](https?:\/\/[^"']+)["'][^>]+property=["']og:image["']/i);
+	const descMatch =
+		html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
+		html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i);
+
+	const title = stripTags(titleMatch ? titleMatch[1] : '');
+	const h1 = stripTags(h1Match ? h1Match[1] : '');
+	const metaDesc = decodeHtmlEntities(descMatch ? descMatch[1] : '').trim();
+	const bodyText = stripTags(html).slice(0, 10000);
+	const headText = `${url} ${title} ${h1} ${metaDesc}`;
+	const sampleText = `${headText} ${bodyText.slice(0, 3500)}`;
+
+	// Reject leased, sold, off-market, industrial-only, multifamily-only, or pure upper-floor office pages
+	if (
+		/\b(?:100%\s+leased|fully\s+leased|recently\s+leased|no\s+longer\s+available|off[- ]market|for\s+sale\s+only|sold\b)\b/i.test(headText) ||
+		/(?:[-—–|]\s*leased\b|\bstatus\s*:\s*leased\b|\bleased\s+to\b)/i.test(sampleText)
+	) {
+		return null;
+	}
+	if (/(?:-industrial-space|-multifamily|-office-space|\/residential\/|\/office\/)/i.test(url)) {
+		if (!/\b(?:retail|storefront|ground\s*floor)\b/i.test(sampleText)) return null;
+	}
+	const hasGroundRetail = /\b(?:retail|storefront|ground\s*floor|street\s*level|restaurant|cafe|food\s+use|commercial\s+space)\b/i.test(
+		sampleText
+	);
+	if (!hasGroundRetail) return null;
+	if (
+		/\b(?:(?:2nd|3rd|4th|5th|6th|\d{2}th)\s+floor\s+office|office\s+for\s+lease\s+on\s+the\s+(?:2nd|3rd|4th|5th))\b/i.test(
+			sampleText
+		) &&
+		!/\b(?:ground\s*floor\s+retail|street[- ]level\s+retail|retail\s+for\s+lease|storefront\s+for\s+lease)\b/i.test(
+			sampleText
+		)
+	) {
+		return null;
+	}
+
+	// Verify NYC location (prevent NJ/FL/London/suburban properties from institutional portfolios like Thor)
+	const hasNycZip = /\b(10[0-4]\d\d|11[1-46]\d\d)\b/.test(sampleText);
+	const hasNycBoro = /\b(?:new\s+york,\s*ny|manhattan|brooklyn|queens|bronx|staten\s+island|soho|tribeca|chelsea|midtown|williamsburg|greenpoint|dumbo|bushwick|bed-?stuy|flatbush|crown\s+heights|bay\s+ridge|astoria|flushing|long\s+island\s+city|jamaica|harlem|west\s+village|east\s+village|lower\s+east\s+side)\b/i.test(
+		sampleText
+	);
+	if (!hasNycZip && !hasNycBoro) return null;
+	if (
+		!hasNycZip &&
+		/\b(?:miami|chicago|london|paris|madrid|los\s+angeles|san\s+francisco|new\s+jersey|,\s*nj\b|connecticut|,\s*ct\b|florida|,\s*fl\b|texas|,\s*tx\b|california|,\s*ca\b)\b/i.test(
+			headText
+		)
+	) {
+		return null;
+	}
+
+	const askingRent = extractRentFromCardText(bodyText);
+	const sqft = extractSqftFromCardText(bodyText);
+	const photos = [];
+	if (ogImgMatch && ogImgMatch[1] && !/logo|icon|placeholder|favicon/i.test(ogImgMatch[1])) {
+		photos.push({ url: ogImgMatch[1], alt: h1 || title || `${brokerLabel} listing photo` });
+	}
+
+	return {
+		url,
+		title: (h1 || title || `${brokerLabel} Retail`).slice(0, 140),
+		addressText: `${h1} ${title} ${metaDesc}`.trim(),
+		askingRent,
+		sqft,
+		broker: brokerLabel,
+		photos,
+		snippet: (metaDesc || `${h1 || title}${sqft ? ` · ${sqft.toLocaleString('en-US')} SF` : ''}`).slice(0, 200)
+	};
+}
+
 export function computeHistoryPriceDropPct(priceHistory) {
 	if (!Array.isArray(priceHistory) || priceHistory.length < 2) return null;
 	const first = priceHistory[0];

@@ -150,7 +150,8 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			sidewalkLabel,
 			initialDossier: cachedDossier,
 			initialLot: matchedLot,
-			initialAliases: findBblAliases(cachedLots, params.bbl)
+			initialAliases: findBblAliases(cachedLots, params.bbl),
+			initialLeasePeek: null as Record<string, unknown> | null
 		};
 	}
 
@@ -158,6 +159,7 @@ export const load: PageLoad = async ({ params, fetch }) => {
 	const buildingApiUrl =
 		`/api/building?bbl=${encodeURIComponent(params.bbl)}` +
 		(initialAliases.length > 0 ? `&alias=${encodeURIComponent(initialAliases.join(','))}` : '');
+	const leasePeekUrl = `/api/storefront-listing?bbl=${encodeURIComponent(params.bbl)}&clusterId=${encodeURIComponent(cid)}`;
 
 	const raceFast = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
 		Promise.race([
@@ -165,13 +167,14 @@ export const load: PageLoad = async ({ params, fetch }) => {
 			new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
 		]);
 
-	const [res, lotsRes, dossierRes] = await Promise.all([
+	const [res, lotsRes, dossierRes, leasePeekRes] = await Promise.all([
 		fetch(`/data/clusters/${encodeURIComponent(cid)}.json`),
 		raceFast(
 			fetch(`/api/block-lots?cluster=${encodeURIComponent(cid)}&segment=${encodeURIComponent(sid)}`),
 			1400
 		),
-		raceFast(fetch(buildingApiUrl), 1400)
+		raceFast(fetch(buildingApiUrl), 1400),
+		raceFast(fetch(leasePeekUrl), 350)
 	]);
 
 	if (!res.ok) throw error(404, `Cluster "${cid}" not found`);
@@ -210,6 +213,18 @@ export const load: PageLoad = async ({ params, fetch }) => {
 
 	const { prevBuilding, nextBuilding, sidewalkLabel } = _extractDoorNeighbors(lotsData, params.bbl);
 
+	let initialLeasePeek: Record<string, unknown> | null = null;
+	if (leasePeekRes && leasePeekRes.ok) {
+		try {
+			const parsedPeek = (await leasePeekRes.json()) as Record<string, unknown>;
+			if (parsedPeek && typeof parsedPeek === 'object') {
+				initialLeasePeek = { ...parsedPeek, _bbl: params.bbl };
+			}
+		} catch {
+			// Fall back to client peek
+		}
+	}
+
 	return {
 		shard,
 		segment,
@@ -219,6 +234,7 @@ export const load: PageLoad = async ({ params, fetch }) => {
 		sidewalkLabel,
 		initialDossier,
 		initialLot: matchedLot,
-		initialAliases: findBblAliases(lotsData, params.bbl)
+		initialAliases: findBblAliases(lotsData, params.bbl),
+		initialLeasePeek
 	};
 };

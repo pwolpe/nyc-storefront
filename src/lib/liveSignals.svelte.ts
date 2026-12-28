@@ -165,61 +165,27 @@ class LiveSignalsStore {
 		if (this.loadedListings) return Promise.resolve();
 		if (this.listingsPromise) return this.listingsPromise;
 
-		this.listingsPromise = Promise.all([
-			fetchFn('/data/nyc-listings-lite.json', {
-				priority: 'low' as RequestPriority
-			})
-				.then((r) =>
-					r.ok
-						? (r.json() as Promise<ListingsIndexFile>)
-						: fetchFn('/data/nyc-listings-index.json', {
-								priority: 'low' as RequestPriority
-							}).then((r2) => (r2.ok ? (r2.json() as Promise<ListingsIndexFile>) : null))
-				)
-				.catch(() => null),
-			fetchFn('/api/storefront-listing?live=1', {
-				priority: 'low' as RequestPriority
-			})
-				.then((r) =>
-					r.ok
-						? (r.json() as Promise<{
-								byBbl?: ListingsIndexFile['byBbl'];
+		this.listingsPromise = fetchFn('/api/storefront-listing?lite=1', {
+			priority: 'low' as RequestPriority
+		})
+			.then((r) =>
+				r.ok
+					? (r.json() as Promise<
+							ListingsIndexFile & {
 								windowSigns?: Record<string, LiveWindowSign>;
-								removedBbls?: string[];
-							}>)
-						: null
-				)
-				.catch(() => null)
-		])
-			.then(([staticData, liveOverlay]) => {
-				if (liveOverlay?.windowSigns) {
-					this.windowSigns = liveOverlay.windowSigns;
-				}
-				if (staticData || liveOverlay?.byBbl) {
-					const mergedByBbl = {
-						...(staticData?.byBbl ?? {}),
-						...(liveOverlay?.byBbl ?? {})
+							}
+						>)
+					: fetchFn('/data/nyc-listings-lite.json', {
+							priority: 'low' as RequestPriority
+						}).then((r2) => (r2.ok ? (r2.json() as Promise<ListingsIndexFile>) : null))
+			)
+			.then((payload) => {
+				if (payload) {
+					const { windowSigns, ...listingsFile } = payload as ListingsIndexFile & {
+						windowSigns?: Record<string, LiveWindowSign>;
 					};
-					// Strip any BBL live-verified as leased / off-market in SQLite
-					if (Array.isArray(liveOverlay?.removedBbls)) {
-						const liveActive = liveOverlay?.byBbl ?? {};
-						for (const rb of liveOverlay.removedBbls) {
-							if (!liveActive[rb]) delete mergedByBbl[rb];
-						}
-					}
-					let withRentCount = 0;
-					for (const item of Object.values(mergedByBbl)) {
-						if (item.askingRent || item.monthlyRentUsd || item.annualPerSqftUsd) {
-							withRentCount++;
-						}
-					}
-					this.listings = {
-						generatedAt: staticData?.generatedAt ?? new Date().toISOString(),
-						count: Object.keys(mergedByBbl).length,
-						withRentCount,
-						byBbl: mergedByBbl,
-						clusterStats: staticData?.clusterStats ?? {}
-					};
+					if (windowSigns) this.windowSigns = windowSigns;
+					this.listings = listingsFile;
 				}
 				this.loadedListings = true;
 			})

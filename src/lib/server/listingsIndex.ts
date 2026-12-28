@@ -24,6 +24,8 @@ import {
 
 let cache: ListingsIndexFile | null = null;
 let loadAttempted = false;
+let liteCache: ListingsIndexFile | null = null;
+let liteLoadAttempted = false;
 let historyCache: ListingsHistoryFile | null = null;
 let historyLoadAttempted = false;
 let staticWindowSignsCache: Record<string, PersistedWindowSign> | null = null;
@@ -178,6 +180,59 @@ export function getAllWindowSignsMap(): Record<string, PersistedWindowSign> {
 		out[s.bbl] = s;
 	}
 	return out;
+}
+
+function ensureLiteLoaded(): ListingsIndexFile {
+	if (liteCache) return liteCache;
+	if (liteLoadAttempted) return ensureLoaded();
+	liteLoadAttempted = true;
+	const candidates = [
+		join(process.cwd(), 'static/data/nyc-listings-lite.json'),
+		join(process.cwd(), 'build/client/data/nyc-listings-lite.json')
+	];
+	for (const p of candidates) {
+		try {
+			const raw = readFileSync(p, 'utf8');
+			const parsed = JSON.parse(raw) as ListingsIndexFile;
+			if (parsed && parsed.byBbl) {
+				liteCache = parsed;
+				return liteCache;
+			}
+		} catch {
+			// try next path
+		}
+	}
+	return ensureLoaded();
+}
+
+export function getMergedListingsLitePayload(): ListingsIndexFile & {
+	windowSigns: Record<string, PersistedWindowSign>;
+	removedBbls: string[];
+} {
+	const base = ensureLiteLoaded();
+	const liveActive = getLivePersistedListingsMap();
+	const removedBbls = getRecentlyRemovedBbls();
+	const mergedByBbl: Record<string, PrebakedListingSignal> = { ...base.byBbl };
+	for (const rb of removedBbls) {
+		if (!liveActive[rb]) delete mergedByBbl[rb];
+	}
+	for (const [k, v] of Object.entries(liveActive)) {
+		const { specs: _s, photos: _p, altUrls: _a, priceHistory: _ph, ...lite } = v;
+		mergedByBbl[k] = lite;
+	}
+	let withRentCount = 0;
+	for (const item of Object.values(mergedByBbl)) {
+		if (item.askingRent || item.monthlyRentUsd || item.annualPerSqftUsd) withRentCount++;
+	}
+	return {
+		generatedAt: base.generatedAt || new Date().toISOString(),
+		count: Object.keys(mergedByBbl).length,
+		withRentCount,
+		byBbl: mergedByBbl,
+		clusterStats: base.clusterStats ?? {},
+		windowSigns: getAllWindowSignsMap(),
+		removedBbls
+	};
 }
 
 export function getListingsIndex(): ListingsIndexFile {

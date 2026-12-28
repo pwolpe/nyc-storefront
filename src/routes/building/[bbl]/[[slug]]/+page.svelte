@@ -207,42 +207,150 @@
 	let vacancyDiagnosis = $state<VacancyDiagnosisResult | null>(null);
 	let vacancyDiagnosisLoading = $state(false);
 
-	// 🏷️ Commercial Lease & Asking-Rent Card (passive pre-scan/cache peek + 2-stage progressive live lookup)
-	let contextListing = $state<LeaseXrayData | null>(null);
+	// 🏷️ Commercial Lease & Asking-Rent Card (SSR-hydrated pre-scan/cache peek + 2-stage progressive live lookup)
+	const ssrLeasePeek = $derived(
+		data.initialLeasePeek && (data.initialLeasePeek as { _bbl?: string })._bbl === bbl
+			? (data.initialLeasePeek as Record<string, unknown>)
+			: null
+	);
+	let contextListing = $state<LeaseXrayData | null>(
+		untrack(() => {
+			const pk = data.initialLeasePeek as Record<string, unknown> | null;
+			if (pk && pk._bbl === data.bbl && pk.found && pk.listing && typeof pk.listing === 'object') {
+				return parseLeasePayload(
+					pk.listing as Record<string, unknown>,
+					data.bbl,
+					data.initialDossier?.address ?? '',
+					data.initialDossier?.borough ?? null
+				);
+			}
+			return null;
+		})
+	);
 	let contextListingLoading = $state(false);
 	let contextListingEnriching = $state(false);
 	let contextListingError = $state<string | null>(null);
-	let nearbyListingComps = $state<import('$lib/types').NearbyListingComp[]>([]);
-	let corridorMedianPsf = $state<number | null>(null);
-	let corridorListingCount = $state(0);
-	let listingPriceHistory = $state<import('$lib/types').ListingPricePoint[]>([]);
-	let listingPriceDropPct = $state<number | null>(null);
-	let listingPastHistory = $state<import('$lib/types').PastListingRecord[]>([]);
+	let nearbyListingComps = $state<import('$lib/types').NearbyListingComp[]>(
+		untrack(() =>
+			Array.isArray(data.initialLeasePeek?.nearbyComps)
+				? (data.initialLeasePeek.nearbyComps as import('$lib/types').NearbyListingComp[])
+				: []
+		)
+	);
+	let corridorMedianPsf = $state<number | null>(
+		untrack(() =>
+			typeof data.initialLeasePeek?.corridorMedianPsf === 'number'
+				? data.initialLeasePeek.corridorMedianPsf
+				: null
+		)
+	);
+	let corridorListingCount = $state(
+		untrack(() =>
+			typeof data.initialLeasePeek?.corridorListingCount === 'number'
+				? data.initialLeasePeek.corridorListingCount
+				: 0
+		)
+	);
+	let listingPriceHistory = $state<import('$lib/types').ListingPricePoint[]>(
+		untrack(() =>
+			Array.isArray(data.initialLeasePeek?.priceHistory)
+				? (data.initialLeasePeek.priceHistory as import('$lib/types').ListingPricePoint[])
+				: []
+		)
+	);
+	let listingPriceDropPct = $state<number | null>(
+		untrack(() =>
+			typeof data.initialLeasePeek?.priceDropPct === 'number' ? data.initialLeasePeek.priceDropPct : null
+		)
+	);
+	let listingPastHistory = $state<import('$lib/types').PastListingRecord[]>(
+		untrack(() =>
+			Array.isArray(data.initialLeasePeek?.pastListings)
+				? (data.initialLeasePeek.pastListings as import('$lib/types').PastListingRecord[])
+				: []
+		)
+	);
 	let persistedWindowSign = $state<{
 		signageText: string;
 		captureDate: string | null;
 		observedAt: string;
-	} | null>(null);
+	} | null>(
+		untrack(() =>
+			data.initialLeasePeek?.persistedWindowSign &&
+			typeof (data.initialLeasePeek.persistedWindowSign as { signageText?: unknown }).signageText === 'string'
+				? (data.initialLeasePeek.persistedWindowSign as {
+						signageText: string;
+						captureDate: string | null;
+						observedAt: string;
+					})
+				: null
+		)
+	);
 
 	$effect(() => {
 		const targetBbl = dossierBbl;
 		const d = dossier;
 		const cid = cluster.id;
+		const peekFromSsr = ssrLeasePeek;
 		if (untrack(() => contextListing?.bbl !== targetBbl)) {
 			const cached = targetBbl ? leaseXrayClientCache.get(targetBbl) : null;
-			contextListing = cached ?? null;
+			if (cached) {
+				contextListing = cached;
+				nearbyListingComps = cached.nearbyComps ?? [];
+				corridorMedianPsf = cached.corridorMedianPsf ?? null;
+				corridorListingCount = cached.corridorListingCount ?? 0;
+				listingPriceHistory = cached.priceHistory ?? [];
+				listingPriceDropPct = cached.priceDropPct ?? null;
+				listingPastHistory = cached.pastListings ?? [];
+				persistedWindowSign = cached.persistedWindowSign ?? null;
+			} else if (peekFromSsr && d) {
+				contextListing =
+					peekFromSsr.found && peekFromSsr.listing && typeof peekFromSsr.listing === 'object'
+						? parseLeasePayload(peekFromSsr.listing as Record<string, unknown>, targetBbl!, d.address, d.borough)
+						: null;
+				nearbyListingComps = Array.isArray(peekFromSsr.nearbyComps)
+					? (peekFromSsr.nearbyComps as import('$lib/types').NearbyListingComp[])
+					: [];
+				corridorMedianPsf =
+					typeof peekFromSsr.corridorMedianPsf === 'number' ? peekFromSsr.corridorMedianPsf : null;
+				corridorListingCount =
+					typeof peekFromSsr.corridorListingCount === 'number' ? peekFromSsr.corridorListingCount : 0;
+				listingPriceHistory = Array.isArray(peekFromSsr.priceHistory)
+					? (peekFromSsr.priceHistory as import('$lib/types').ListingPricePoint[])
+					: [];
+				listingPriceDropPct =
+					typeof peekFromSsr.priceDropPct === 'number' ? peekFromSsr.priceDropPct : null;
+				listingPastHistory = Array.isArray(peekFromSsr.pastListings)
+					? (peekFromSsr.pastListings as import('$lib/types').PastListingRecord[])
+					: [];
+				persistedWindowSign =
+					peekFromSsr.persistedWindowSign &&
+					typeof (peekFromSsr.persistedWindowSign as { signageText?: unknown }).signageText === 'string'
+						? (peekFromSsr.persistedWindowSign as {
+								signageText: string;
+								captureDate: string | null;
+								observedAt: string;
+							})
+						: null;
+			} else {
+				contextListing = null;
+				nearbyListingComps = [];
+				corridorMedianPsf = null;
+				corridorListingCount = 0;
+				listingPriceHistory = [];
+				listingPriceDropPct = null;
+				listingPastHistory = [];
+				persistedWindowSign = null;
+			}
 			contextListingError = null;
 			contextListingLoading = false;
 			contextListingEnriching = false;
-			nearbyListingComps = cached?.nearbyComps ?? [];
-			corridorMedianPsf = cached?.corridorMedianPsf ?? null;
-			corridorListingCount = cached?.corridorListingCount ?? 0;
-			listingPriceHistory = cached?.priceHistory ?? [];
-			listingPriceDropPct = cached?.priceDropPct ?? null;
-			listingPastHistory = cached?.pastListings ?? [];
-			persistedWindowSign = cached?.persistedWindowSign ?? null;
 		}
 		if (!targetBbl || !d || isResidentialOnly || isCivicBuilding) return;
+		// Skip redundant client peek when SSR already hydrated the listing & comps for this exact BBL
+		if (peekFromSsr && (peekFromSsr.found || (Array.isArray(peekFromSsr.nearbyComps) && peekFromSsr.nearbyComps.length > 0))) {
+			return;
+		}
 
 		// Zero-credit passive peek: auto-surfaces pre-scanned NYC retail listings, server-cached hits,
 		// longitudinal price/past history, persisted Street View window signs, and nearby corridor comps.

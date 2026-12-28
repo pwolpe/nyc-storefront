@@ -46,6 +46,17 @@ const memListings = new Map<string, PrebakedListingSignal>();
 const memRemovedBbls = new Set<string>();
 const memSigns = new Map<string, PersistedWindowSign>();
 
+// Process-level read caches for SQLite reads (invalidated strictly on writes, bypassed when dbOverride is set)
+let cachedActiveListings: PrebakedListingSignal[] | null = null;
+let cachedRemovedBbls: string[] | null = null;
+let cachedWindowSigns: PersistedWindowSign[] | null = null;
+
+function invalidateReadCaches(): void {
+	cachedActiveListings = null;
+	cachedRemovedBbls = null;
+	cachedWindowSigns = null;
+}
+
 function getDb(overridePath?: string): SqliteDatabase | null {
 	if (overridePath) {
 		return openSqliteAt(overridePath);
@@ -158,6 +169,7 @@ export function upsertListingSighting(
 
 	memListings.set(cleanBbl, { ...entry, bbl: cleanBbl });
 	memRemovedBbls.delete(cleanBbl);
+	if (dbOverride === undefined) invalidateReadCaches();
 
 	const db = dbOverride !== undefined ? dbOverride : getDb();
 	if (!db) return;
@@ -255,6 +267,7 @@ export function markListingRemoved(
 	const nowIso = new Date().toISOString();
 	memListings.delete(cleanBbl);
 	memRemovedBbls.add(cleanBbl);
+	if (dbOverride === undefined) invalidateReadCaches();
 	const db = dbOverride !== undefined ? dbOverride : getDb();
 	if (!db) return;
 	try {
@@ -280,6 +293,7 @@ export function markBblListingsRemoved(
 	const nowIso = new Date().toISOString();
 	memListings.delete(cleanBbl);
 	memRemovedBbls.add(cleanBbl);
+	if (dbOverride === undefined) invalidateReadCaches();
 	const db = dbOverride !== undefined ? dbOverride : getDb();
 	if (!db) return;
 	try {
@@ -327,6 +341,9 @@ export function markBblListingsRemoved(
  * with no active listing newer than the removal, so static JSON overlays immediately hide them.
  */
 export function getRecentlyRemovedBbls(dbOverride?: SqliteDatabase | null): string[] {
+	if (dbOverride === undefined && cachedRemovedBbls !== null) {
+		return cachedRemovedBbls;
+	}
 	const removed = new Set<string>(memRemovedBbls);
 	const db = dbOverride !== undefined ? dbOverride : getDb();
 	if (db) {
@@ -354,7 +371,9 @@ export function getRecentlyRemovedBbls(dbOverride?: SqliteDatabase | null): stri
 			// fallback to memory set
 		}
 	}
-	return [...removed];
+	const out = [...removed];
+	if (dbOverride === undefined) cachedRemovedBbls = out;
+	return out;
 }
 
 export function recordWindowSignSighting(
@@ -382,6 +401,7 @@ export function recordWindowSignSighting(
 		observedAt: nowIso
 	};
 	memSigns.set(cleanBbl, rec);
+	if (dbOverride === undefined) invalidateReadCaches();
 
 	const db = dbOverride !== undefined ? dbOverride : getDb();
 	if (!db) return;
@@ -460,6 +480,9 @@ export function getPersistedLiveListing(
 export function getAllPersistedLiveListings(
 	dbOverride?: SqliteDatabase | null
 ): PrebakedListingSignal[] {
+	if (dbOverride === undefined && cachedActiveListings !== null) {
+		return cachedActiveListings;
+	}
 	const db = dbOverride !== undefined ? dbOverride : getDb();
 	if (db) {
 		try {
@@ -482,12 +505,15 @@ export function getAllPersistedLiveListings(
 					// skip corrupt row
 				}
 			}
+			if (dbOverride === undefined) cachedActiveListings = out;
 			return out;
 		} catch {
 			// fallback
 		}
 	}
-	return [...memListings.values()];
+	const memOut = [...memListings.values()];
+	if (dbOverride === undefined) cachedActiveListings = memOut;
+	return memOut;
 }
 
 export function getBuildingSqliteHistory(
@@ -619,6 +645,9 @@ export function getBuildingSqliteHistory(
 export function getAllPersistedWindowSigns(
 	dbOverride?: SqliteDatabase | null
 ): PersistedWindowSign[] {
+	if (dbOverride === undefined && cachedWindowSigns !== null) {
+		return cachedWindowSigns;
+	}
 	const byBbl = new Map<string, PersistedWindowSign>();
 	for (const [k, v] of memSigns.entries()) byBbl.set(k, v);
 	const db = dbOverride !== undefined ? dbOverride : getDb();
@@ -652,5 +681,7 @@ export function getAllPersistedWindowSigns(
 			// fallback to memory map
 		}
 	}
-	return [...byBbl.values()];
+	const out = [...byBbl.values()];
+	if (dbOverride === undefined) cachedWindowSigns = out;
+	return out;
 }

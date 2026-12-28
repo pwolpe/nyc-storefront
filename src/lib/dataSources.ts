@@ -199,7 +199,7 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		agency: 'Commercial Brokerages & Flyers',
 		cadence: 'Twice-weekly 5-borough pre-scan + live SQLite ledger (cached 72h)',
 		trustTier: 'live_signal',
-		caveat: 'Pre-scanned 5-borough retail listings across all NYC ZIP LoopNet directories, direct broker feeds (RIPCO, Friedland, Crexi, Meridian, etc.), and NYC GeoSearch BBL matching, paired with a persistent SQLite ledger tracking price cuts, past listings, landlord portfolio clues, pre-vacancy evictions/permits, corridor rent comps, and dated Street View window-sign OCR.',
+		caveat: 'Pre-scanned 5-borough retail listings across all NYC ZIP LoopNet directories, direct brokerage & landlord feeds (RIPCO, Friedland, Commercial Acquisitions, Verada Retail, ESRT Retail, Crexi, Tri State Commercial, KSR, Meridian, etc.), and NYC GeoSearch BBL matching, paired with a persistent SQLite ledger tracking price cuts, past listings, real-time off-market removals, landlord portfolio clues, pre-vacancy evictions/permits, corridor rent comps, and dated Street View window-sign OCR.',
 		aboutGroup: 'vacancy',
 		aboutLabel: '5-Borough Retail Lease Listings, Price-Drop History, Flyers & Corridor Comps'
 	},

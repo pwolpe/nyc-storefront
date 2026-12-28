@@ -20,6 +20,7 @@ import {
 	findNearbyListingComps,
 	getAllWindowSignsMap,
 	getLivePersistedListingsMap,
+	getMergedListingsLitePayload,
 	getRemovedListingBbls,
 	lookupBuildingListingHistory,
 	lookupPrebakedListing,
@@ -144,6 +145,15 @@ function prescanToLookupResult(hit: PrebakedListingSignal): StorefrontListingLoo
  * for a BBL, plus returns nearest active retail rent comps in the same corridor.
  */
 export const GET: RequestHandler = async ({ url }) => {
+	// Single cached lite bundle for Pulse, Cluster & Block views (merges static lite + live SQLite + windowSigns + removedBbls)
+	if (url.searchParams.get('lite') === '1') {
+		return json(getMergedListingsLitePayload(), {
+			headers: {
+				'Cache-Control': 'public, max-age=120, s-maxage=300, stale-while-revalidate=3600'
+			}
+		});
+	}
+
 	// Lightweight overlay endpoint for /pulse?view=leases to merge live SQLite user discoveries, window signs & removals
 	if (url.searchParams.get('live') === '1') {
 		return json(
@@ -152,7 +162,7 @@ export const GET: RequestHandler = async ({ url }) => {
 				windowSigns: getAllWindowSignsMap(),
 				removedBbls: getRemovedListingBbls()
 			},
-			{ headers: { 'Cache-Control': 'public, max-age=60, s-maxage=120' } }
+			{ headers: { 'Cache-Control': 'public, max-age=60, s-maxage=120, stale-while-revalidate=300' } }
 		);
 	}
 
@@ -184,11 +194,12 @@ export const GET: RequestHandler = async ({ url }) => {
 	const fullCacheKey = `${baseKey}:full`;
 	const searchCacheKey = `${baseKey}:search`;
 
+	const prescanForCoords = bbl ? lookupPrebakedListing(bbl) : null;
 	const compsInfo = findNearbyListingComps({
 		bbl: bbl || address,
-		clusterId,
-		lat,
-		lng,
+		clusterId: clusterId ?? prescanForCoords?.clusterId ?? null,
+		lat: lat ?? prescanForCoords?.lat ?? null,
+		lng: lng ?? prescanForCoords?.lng ?? null,
 		limit: 3
 	});
 	const history = bbl
@@ -398,11 +409,12 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 	const clusterId = typeof rawBody?.clusterId === 'string' ? rawBody.clusterId.trim() || null : null;
 	const lat = typeof rawBody?.lat === 'number' && Number.isFinite(rawBody.lat) ? rawBody.lat : null;
 	const lng = typeof rawBody?.lng === 'number' && Number.isFinite(rawBody.lng) ? rawBody.lng : null;
+	const prescanForCoords = bbl ? lookupPrebakedListing(bbl) : null;
 	const compsInfo = findNearbyListingComps({
 		bbl: bbl || address,
-		clusterId,
-		lat,
-		lng,
+		clusterId: clusterId ?? prescanForCoords?.clusterId ?? null,
+		lat: lat ?? prescanForCoords?.lat ?? null,
+		lng: lng ?? prescanForCoords?.lng ?? null,
 		limit: 3
 	});
 	const baseKey = `${bbl || address.toLowerCase()}:${borough || ''}`;

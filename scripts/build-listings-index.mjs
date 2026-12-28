@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
 	buildListingsHistoryUpdate,
+	parseDirectBrokerListingHtml,
 	parseFriedlandListingHtml,
 	parseLoopNetDirectoryHtml,
 	parseRipcoListingHtml
@@ -146,7 +147,7 @@ const KNOWN_BROKERS = [
 	{ hostRe: /(?:^|\.)meridiancapital\.com$/i, label: 'Meridian Retail' },
 	{ hostRe: /(?:^|\.)meridianretail\.com$/i, label: 'Meridian Retail' },
 	{ hostRe: /(?:^|\.)winick\.com$/i, label: 'Winick' },
-	{ hostRe: /(?:^|\.)kassinsabbagh\.com$/i, label: 'Kassin Sabbagh' },
+	{ hostRe: /(?:^|\.)(?:kassinsabbagh|ksrny)\.com$/i, label: 'Kassin Sabbagh' },
 	{ hostRe: /(?:^|\.)cbre\.com$/i, label: 'CBRE' },
 	{ hostRe: /(?:^|\.)cushmanwakefield\.com$/i, label: 'Cushman & Wakefield' },
 	{ hostRe: /(?:^|\.)jll\.com$/i, label: 'JLL' },
@@ -157,8 +158,16 @@ const KNOWN_BROKERS = [
 	{ hostRe: /(?:^|\.)absre\.com$/i, label: 'ABS Partners' },
 	{ hostRe: /(?:^|\.)lee-associates\.com$/i, label: 'Lee & Associates' },
 	{ hostRe: /(?:^|\.)kaufmanorganization\.com$/i, label: 'Kaufman' },
-	{ hostRe: /(?:^|\.)tri-statecr\.com$/i, label: 'Tri State Commercial' },
-	{ hostRe: /(?:^|\.)verada\.com$/i, label: 'Verada' },
+	{ hostRe: /(?:^|\.)tri-?statecr\.com$/i, label: 'Tri State Commercial' },
+	{ hostRe: /(?:^|\.)verada(?:retail)?\.com$/i, label: 'Verada Retail' },
+	{ hostRe: /(?:^|\.)commercialacq\.com$/i, label: 'Commercial Acquisitions' },
+	{ hostRe: /(?:^|\.)wonica\.com$/i, label: 'Wonica' },
+	{ hostRe: /(?:^|\.)iprg\.com$/i, label: 'IPRG' },
+	{ hostRe: /(?:^|\.)thorequities\.com$/i, label: 'Thor Equities' },
+	{ hostRe: /(?:^|\.)esrtreit\.com$/i, label: 'Empire State Realty Trust' },
+	{ hostRe: /(?:^|\.)tfc\.com$/i, label: 'TF Cornerstone' },
+	{ hostRe: /(?:^|\.)twotreesny\.com$/i, label: 'Two Trees' },
+	{ hostRe: /(?:^|\.)brodsky\.com$/i, label: 'Brodsky' },
 	{ hostRe: /(?:^|\.)okadaco\.com$/i, label: 'Okada & Co' },
 	{ hostRe: /(?:^|\.)corbettdullea\.com$/i, label: 'Corbett & Dullea' },
 	{ hostRe: /(?:^|\.)highcapgroup\.com$/i, label: 'Highcap Group' },
@@ -755,17 +764,15 @@ function buildSupplyQueries() {
 	add('site:cityfeet.com "new-york-ny" retail "for lease"', '1', 'cityfeet:MN');
 	add('site:cityfeet.com "brooklyn-ny" retail "for lease"', '3', 'cityfeet:BK');
 
-	// Direct NYC retail brokerages (RIPCO & Friedland are harvested free via sitemaps in Phase 1B)
+	// Direct NYC retail brokerages (RIPCO, Friedland, CommercialAcq, Verada, Thor, ESRT are harvested free via sitemaps in Phase 1B)
 	const brokerSites = [
 		{ site: 'meridiancapital.com', q: 'retail lease "New York" OR "Manhattan"', boro: '1' },
 		{ site: 'meridiancapital.com', q: 'retail lease "Brooklyn" OR "Queens" OR "Bronx"', boro: null },
-		{ site: 'kassinsabbagh.com', q: 'retail "for lease" OR "ground floor" "New York"', boro: '1' },
-		{ site: 'kassinsabbagh.com', q: 'retail "Brooklyn" OR "Queens" OR "Bronx"', boro: null },
+		{ site: 'ksrny.com', q: 'retail "for lease" OR "ground floor" "New York" OR "Manhattan"', boro: '1' },
+		{ site: 'ksrny.com', q: 'retail "Brooklyn" OR "Queens" OR "Bronx"', boro: null },
 		{ site: 'winick.com', q: 'retail "ground floor" OR "storefront" "New York"', boro: '1' },
-		{ site: 'verada.com', q: 'retail "New York" OR "Manhattan" lease', boro: '1' },
-		{ site: 'verada.com', q: 'retail "Brooklyn" OR "Queens" lease', boro: null },
-		{ site: 'tri-statecr.com', q: 'retail "Brooklyn" lease', boro: '3' },
-		{ site: 'tri-statecr.com', q: 'retail "Queens" OR "Bronx" OR "Manhattan" lease', boro: null },
+		{ site: 'tristatecr.com', q: 'retail "Brooklyn" "for lease"', boro: '3' },
+		{ site: 'tristatecr.com', q: 'retail "Queens" OR "Bronx" OR "Manhattan" "for lease"', boro: null },
 		{ site: 'okadaco.com', q: 'retail "New York" "for lease"', boro: '1' },
 		{ site: 'corbettdullea.com', q: 'retail "New York" OR "Brooklyn" lease', boro: null },
 		{ site: 'highcapgroup.com', q: 'retail "New York" lease', boro: '1' },
@@ -919,6 +926,16 @@ function createGeoSearchResolver(lookupIndex) {
 						if (boroHint && bbl[0] !== boroHint) continue;
 						if (typeof props.confidence === 'number' && props.confidence < 0.75) continue;
 						if (!housesMatch(parsed.house, props.housenumber)) continue;
+						const geoStreet = canonicalStreetKey(
+							props.street || String(props.name || '').replace(/^\s*\d+(?:-\d+)?[a-z]?\s+/i, '')
+						);
+						const reqStreet = canonicalStreetKey(parsed.street);
+						if (geoStreet && reqStreet && geoStreet !== reqStreet) {
+							// Allow minor suffix differences (e.g. "broadway" vs "w broadway" only when directional matches, or "avenue" vs "place")
+							const reqCore = reqStreet.replace(/\b(?:street|avenue|boulevard|road|place|drive|lane|way|court|terrace|plaza|parkway|square)\b/g, '').trim();
+							const geoCore = geoStreet.replace(/\b(?:street|avenue|boulevard|road|place|drive|lane|way|court|terrace|plaza|parkway|square)\b/g, '').trim();
+							if (!reqCore || !geoCore || reqCore !== geoCore) continue;
+						}
 						const coords = Array.isArray(f?.geometry?.coordinates) ? f.geometry.coordinates : null;
 						best = {
 							bbl,
@@ -1815,14 +1832,79 @@ async function main() {
 				`Phase 1B (Friedland, 0 credits): checked ${friedUrls.length} NYC pages -> ${friedMatched} matches (${byBblBuckets.size} unique BBLs)`
 			);
 		}
+
+		// Harvest additional FREE direct NYC retail broker/landlord sitemaps (0 Context.dev credits!)
+		const freeBrokerFeeds = [
+			{
+				name: 'Commercial Acquisitions',
+				sitemapUrl:
+					'https://www.commercialacq.com/dynamic-properties_p_98cebb6a_5de4_4f8b_9520_27037bb1637a_0_5000-sitemap.xml',
+				urlFilter: (u) => /commercialacq\.com\/properties\//i.test(u),
+				defaultBoro: '3',
+				limit: 180
+			},
+			{
+				name: 'Verada Retail',
+				sitemapUrl:
+					'https://www.veradaretail.com/dynamic-listings_p_5eb7e704_3e09_4057_920e_305f0b26ef6b_0_5000-sitemap.xml',
+				urlFilter: (u) => /veradaretail\.com\/listings\//i.test(u) && !/(?:industrial|multifamily)/i.test(u),
+				defaultBoro: '3',
+				limit: 80
+			},
+			{
+				name: 'Empire State Realty Trust',
+				sitemapUrl: 'https://www.esrtreit.com/properties-sitemap.xml',
+				urlFilter: (u) => /esrtreit\.com\/properties\/retail\//i.test(u),
+				defaultBoro: '1',
+				limit: 50
+			}
+		];
+
+		for (const feed of freeBrokerFeeds) {
+			const feedXml = await fetchDirectText(feed.sitemapUrl, 10000);
+			if (!feedXml) continue;
+			const feedUrls = [...feedXml.matchAll(/<loc>(https?:\/\/[^<]+)<\/loc>/gi)]
+				.map((m) => m[1].trim())
+				.filter(feed.urlFilter)
+				.slice(0, feed.limit);
+			let feedMatched = 0;
+			await runPool(feedUrls, 8, async (u) => {
+				const html = await fetchDirectText(u, 8000);
+				if (!html) return;
+				const parsed = parseDirectBrokerListingHtml(html, u, feed.name);
+				if (!parsed) return;
+				const boroHint = inferBoroughFromText(`${parsed.addressText} ${u}`, feed.defaultBoro);
+				const candAddrs = extractCandidateAddresses(`${parsed.addressText} ${u}`);
+				let matchedRec = null;
+				for (const addr of candAddrs) {
+					const hit = matchAddressToBbl(addr, boroHint, lookupIndex);
+					if (hit) {
+						matchedRec = hit;
+						break;
+					}
+				}
+				if (!matchedRec && candAddrs.length > 0) {
+					matchedRec = await geoSearch.resolve(candAddrs[0], boroHint);
+				}
+				if (!matchedRec) return;
+				feedMatched++;
+				const entry = buildDirectoryEntry(parsed, matchedRec, 68);
+				byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
+			});
+			geoSearch.flush();
+			console.log(
+				`Phase 1B (${feed.name}, 0 credits): checked ${feedUrls.length} pages -> ${feedMatched} NYC retail matches (${byBblBuckets.size} unique BBLs)`
+			);
+		}
 	}
 
-	// Phase 1C: Targeted non-LoopNet commercial portals & NYC brokerage search queries
+	// Phase 1C: Targeted non-LoopNet commercial portals & NYC brokerage search queries (with free GeoSearch fallback!)
 	const supplyQueries = buildSupplyQueries().slice(0, MAX_QUERIES);
 	if (supplyQueries.length > 0) {
 		console.log(`Phase 1C: Running ${supplyQueries.length} non-LoopNet portal & brokerage search queries...`);
 		let rawCount = 0;
 		let matchedCount = 0;
+		const geoPending1C = [];
 		await runPool(supplyQueries, CONCURRENCY, async (qObj) => {
 			const resp = await runContextSearch(qObj.query, 20);
 			totalCredits += resp.credits || 0;
@@ -1832,13 +1914,79 @@ async function main() {
 			rawCount += resp.results.length;
 			for (const r of resp.results) {
 				const scored = scoreResult(r, qObj.boro, lookupIndex);
-				if (!scored) continue;
-				matchedCount++;
-				byBblBuckets.set(scored.bbl, mergeCandidateForBbl(byBblBuckets.get(scored.bbl), scored));
+				if (scored) {
+					matchedCount++;
+					byBblBuckets.set(scored.bbl, mergeCandidateForBbl(byBblBuckets.get(scored.bbl), scored));
+					continue;
+				}
+				// Free GeoSearch fallback for clean known-broker title/URL addresses outside exact local string match
+				const url = typeof r.url === 'string' ? r.url.trim() : '';
+				if (!url || NON_LISTING_URL_RE.test(url)) continue;
+				const brokerInfo = detectBrokerFromUrl(url);
+				if (!brokerInfo.isKnown) continue;
+				const title = typeof r.title === 'string' ? r.title.trim() : '';
+				const desc = typeof r.description === 'string' ? r.description.trim() : '';
+				let decodedUrl = url;
+				try {
+					decodedUrl = decodeURIComponent(url);
+				} catch {}
+				const combined = `${title} ${desc} ${decodedUrl}`;
+				if (
+					GOV_OR_CIVIC_DOC_RE.test(combined) ||
+					OCR_JUNK_RE.test(combined) ||
+					(RESIDENTIAL_NOISE_RE.test(combined) && !GROUND_FLOOR_RE.test(combined)) ||
+					(FOR_SALE_ONLY_RE.test(combined) && !ACTIVE_LEASE_EXPLICIT_RE.test(combined)) ||
+					(OFFICE_TITLE_NOISE_RE.test(`${title} ${decodedUrl}`) && !/\b(?:retail|storefront|ground\s*floor)\b/i.test(`${title} ${decodedUrl}`)) ||
+					(UPPER_FLOOR_ONLY_RE.test(combined) && !GROUND_FLOOR_RE.test(combined)) ||
+					HARD_STALE_RE.test(combined) ||
+					!RETAIL_SIGNAL_RE.test(combined)
+				) {
+					continue;
+				}
+				const boroHint = inferBoroughFromText(`${title} ${decodedUrl} ${desc}`, qObj.boro);
+				const candAddrs = extractCandidateAddresses(`${title} ${decodedUrl}`);
+				if (candAddrs.length > 0 && boroHint) {
+					geoPending1C.push({ r, url, title, desc, brokerInfo, candAddr: candAddrs[0], boroHint });
+				}
 			}
 		});
+		let geoMatched1C = 0;
+		if (geoPending1C.length > 0) {
+			await runPool(geoPending1C, 10, async (item) => {
+				const rec = await geoSearch.resolve(item.candAddr, item.boroHint);
+				if (!rec) return;
+				geoMatched1C++;
+				const combined = `${item.title} ${item.desc} ${item.url}`;
+				const askingRent = extractAskingRentFromText(combined);
+				const sqft = extractSqftFromText(combined);
+				const econ = parseRentEconomics(askingRent, null, sqft);
+				const entry = {
+					bbl: rec.bbl,
+					address: rec.address,
+					borough: rec.borough,
+					clusterId: rec.clusterId,
+					lat: rec.lat,
+					lng: rec.lng,
+					url: item.url,
+					title: (item.title || item.brokerInfo.label || item.url).slice(0, 140),
+					broker: item.brokerInfo.label,
+					askingRent,
+					sqft,
+					monthlyRentUsd: econ.monthlyRentUsd,
+					annualPerSqftUsd: econ.annualPerSqftUsd,
+					snippet: (item.desc || item.title).replace(/\s+/g, ' ').trim().slice(0, 220),
+					isPdf: item.brokerInfo.isPdf,
+					publishedAt: typeof item.r.published_at === 'string' ? item.r.published_at : null,
+					costarId: extractCostarListingId(item.url),
+					discoveredAt: new Date().toISOString(),
+					score: 52 + (askingRent ? 16 : 0) + (rec.vacantCount > 0 ? 12 : 0)
+				};
+				byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
+			});
+			geoSearch.flush();
+		}
 		console.log(
-			`Phase 1C complete (${creditsByPhase.search} credits): ${rawCount} raw results -> ${matchedCount} strict matches (${byBblBuckets.size} unique BBLs)`
+			`Phase 1C complete (${creditsByPhase.search} credits): ${rawCount} raw results -> ${matchedCount} local + ${geoMatched1C} GeoSearch matches (${byBblBuckets.size} unique BBLs)`
 		);
 	}
 
@@ -2127,7 +2275,21 @@ async function main() {
 
 	const liteByBbl = {};
 	for (const [bbl, entry] of Object.entries(byBbl)) {
-		const { specs: _s, photos: _p, altUrls: _a, priceHistory: _ph, ...lite } = entry;
+		const {
+			specs: _s,
+			photos: _p,
+			altUrls: _a,
+			priceHistory: _ph,
+			costarId: _cid,
+			publishedAt: _pub,
+			isPdf: _pdf,
+			firstSeenAt: _fs,
+			title: _t,
+			...lite
+		} = entry;
+		if (lite.snippet && lite.snippet.length > 135) {
+			lite.snippet = lite.snippet.slice(0, 134).replace(/\s+\S*$/, '') + '…';
+		}
 		liteByBbl[bbl] = lite;
 	}
 	const liteOutput = {

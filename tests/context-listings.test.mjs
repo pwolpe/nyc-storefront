@@ -41,6 +41,7 @@ import {
 import { cachedListingPhotoSrc, isAllowedListingPhotoUrl } from '../src/lib/listingPhotoUrl.ts';
 import {
 	buildListingsHistoryUpdate,
+	parseDirectBrokerListingHtml,
 	parseFriedlandListingHtml,
 	parseLoopNetDirectoryHtml,
 	parseRipcoListingHtml
@@ -978,4 +979,36 @@ test('extractWindowSignSearchTerm and buildFallbackListingQuery turn window-sign
 	assert.ok(q);
 	assert.match(q, /"917-210-1101"/);
 	assert.match(q, /"1709 Amsterdam Ave"/);
+});
+
+test('parseDirectBrokerListingHtml accepts NYC ground-floor retail and rejects non-NYC, office-only, and leased pages', () => {
+	const brooklynRetail = `<html><head><title>445 Bergen St Retail For Lease | Commercial Acquisitions</title><meta property="og:image" content="https://www.commercialacq.com/uploads/445-bergen.jpg" /></head><body><h1>445 Bergen St, Brooklyn, NY 11217</h1><p>1,400 SF prime ground floor retail storefront for lease in Park Slope. Asking $9,500/mo.</p></body></html>`;
+	const ok = parseDirectBrokerListingHtml(
+		brooklynRetail,
+		'https://www.commercialacq.com/listings/445-bergen-st-brooklyn-ny/',
+		'Commercial Acquisitions'
+	);
+	assert.ok(ok);
+	assert.equal(ok.broker, 'Commercial Acquisitions');
+	assert.equal(ok.sqft, 1400);
+	assert.equal(ok.askingRent, '$9,500/mo');
+	assert.equal(ok.photos.length, 1);
+
+	const officeOnly = `<html><head><title>100 Park Ave 14th Floor Office | ESRT</title></head><body><h1>100 Park Ave, New York, NY 10017</h1><p>14th floor Class A office suite for lease, 8,500 SF.</p></body></html>`;
+	assert.equal(
+		parseDirectBrokerListingHtml(officeOnly, 'https://www.esrtreit.com/properties/100-park-ave-office/', 'Empire State Realty Trust'),
+		null
+	);
+
+	const miamiRetail = `<html><head><title>1200 Lincoln Rd Retail | Thor Equities</title></head><body><h1>1200 Lincoln Rd, Miami Beach, FL 33139</h1><p>2,000 SF ground floor retail storefront for lease in Miami, Florida.</p></body></html>`;
+	assert.equal(
+		parseDirectBrokerListingHtml(miamiRetail, 'https://www.thorequities.com/property/1200-lincoln-rd/', 'Thor Equities'),
+		null
+	);
+
+	const alreadyLeased = `<html><head><title>55 Mercer St — Leased | Verada</title></head><body><h1>55 Mercer St, New York, NY</h1><p>Ground floor retail storefront. Status: Leased.</p></body></html>`;
+	assert.equal(
+		parseDirectBrokerListingHtml(alreadyLeased, 'https://veradaretail.com/listings/55-mercer-st/', 'Verada Retail'),
+		null
+	);
 });
