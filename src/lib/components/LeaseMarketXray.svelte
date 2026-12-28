@@ -326,10 +326,50 @@
 	}
 </script>
 
+{#snippet compsBox()}
+	{#if effectiveComps.length > 0 || effectiveCorridorPsf}
+		<div class="lx-comps-box">
+			<div class="lx-comps-head">
+				<span class="lx-sub-k">
+					NEARBY CORRIDOR COMPS{compsCountLabel ? ` (${compsCountLabel})` : ''}
+				</span>
+				{#if effectiveCorridorPsf}
+					<span class="lx-comp-median">
+						Median {fmtDollars(effectiveCorridorPsf)}/SF/yr{#if estimatedCorridorMonthly && retailAreaSqft}{' · '}Est. ~{fmtDollars(estimatedCorridorMonthly)}/mo ({numFmt(Math.round(retailAreaSqft))} SF){/if}
+					</span>
+				{/if}
+			</div>
+			{#if effectiveComps.length > 0}
+				<div class="lx-comps-list">
+					{#each effectiveComps as comp (comp.bbl)}
+						<a
+							href={buildingHref(comp.bbl, { address: comp.address })}
+							class="lx-comp-chip"
+							title="{comp.address}{comp.broker ? ` via ${comp.broker}` : ''}"
+						>
+							<strong>{comp.address}</strong>
+							{#if comp.monthlyRentUsd}
+								<span class="lx-comp-rent">{fmtDollars(comp.monthlyRentUsd)}/mo</span>
+							{:else if comp.annualPerSqftUsd}
+								<span class="lx-comp-rent">{fmtDollars(comp.annualPerSqftUsd)}/SF</span>
+							{:else if comp.askingRent}
+								<span class="lx-comp-rent">{comp.askingRent}</span>
+							{:else if comp.sqft}
+								<span class="lx-comp-rent">{numFmt(Math.round(comp.sqft))} SF</span>
+							{/if}
+							<span class="lx-comp-dist">{formatDistShort(comp)}</span>
+						</a>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	{/if}
+{/snippet}
+
 <section
 	class="lx-card"
 	class:is-idle={!data && !loading && !error}
-	class:is-active={data?.status === 'for_lease'}
+	class:is-active={data?.status === 'for_lease' && !isVerifyingUnconfirmed}
 	aria-label="Commercial leases"
 >
 	{#if !data && !loading && !error}
@@ -363,40 +403,8 @@
 			</button>
 		</div>
 
-		{#if vacantUnitCount > 0 && !isReopenedPostDof && (effectiveComps.length > 0 || effectiveCorridorPsf)}
-			<div class="lx-comps-box">
-				<div class="lx-comps-head">
-					<span class="lx-sub-k">NEARBY ACTIVE RETAIL LEASES</span>
-					{#if effectiveCorridorPsf}
-						<span class="lx-comp-median">
-							Corridor median: {fmtDollars(effectiveCorridorPsf)}/SF/yr{#if estimatedCorridorMonthly && retailAreaSqft}{' · '}~{fmtDollars(estimatedCorridorMonthly)}/mo for {numFmt(Math.round(retailAreaSqft))} SF{/if}
-						</span>
-					{/if}
-				</div>
-				{#if effectiveComps.length > 0}
-					<div class="lx-comps-list">
-						{#each effectiveComps as comp (comp.bbl)}
-							<a
-								href={buildingHref(comp.bbl, { address: comp.address })}
-								class="lx-comp-chip"
-								title="{comp.address}{comp.broker ? ` via ${comp.broker}` : ''}"
-							>
-								<strong>{comp.address}</strong>
-								{#if comp.monthlyRentUsd}
-									<span class="lx-comp-rent">{fmtDollars(comp.monthlyRentUsd)}/mo</span>
-								{:else if comp.annualPerSqftUsd}
-									<span class="lx-comp-rent">{fmtDollars(comp.annualPerSqftUsd)}/SF</span>
-								{:else if comp.askingRent}
-									<span class="lx-comp-rent">{comp.askingRent}</span>
-								{:else if comp.sqft}
-									<span class="lx-comp-rent">{numFmt(Math.round(comp.sqft))} SF</span>
-								{/if}
-								<span class="lx-comp-dist">{formatDistShort(comp)}</span>
-							</a>
-						{/each}
-					</div>
-				{/if}
-			</div>
+		{#if vacantUnitCount > 0 && !isReopenedPostDof}
+			{@render compsBox()}
 		{/if}
 	{:else}
 		<div class="lx-head">
@@ -456,6 +464,9 @@
 						: `Searching public broker portals for ${vacantAddressLabel || address}…`}
 				</p>
 			</div>
+			{#if vacantUnitCount > 0 && !isReopenedPostDof}
+				{@render compsBox()}
+			{/if}
 		{:else if !collapsed}
 			{#if error}
 				<div class="lx-err-row">
@@ -684,43 +695,7 @@
 						</div>
 					{/if}
 
-					{#if effectiveComps.length > 0 || effectiveCorridorPsf}
-						<div class="lx-comps-box">
-							<div class="lx-comps-head">
-								<span class="lx-sub-k">
-									NEARBY CORRIDOR COMPS{compsCountLabel ? ` (${compsCountLabel})` : ''}
-								</span>
-								{#if effectiveCorridorPsf}
-									<span class="lx-comp-median">
-										Median {fmtDollars(effectiveCorridorPsf)}/SF/yr{#if estimatedCorridorMonthly && retailAreaSqft}{' · '}Est. ~{fmtDollars(estimatedCorridorMonthly)}/mo ({numFmt(Math.round(retailAreaSqft))} SF){/if}
-									</span>
-								{/if}
-							</div>
-							{#if effectiveComps.length > 0}
-								<div class="lx-comps-list">
-									{#each effectiveComps as comp (comp.bbl)}
-										<a
-											href={buildingHref(comp.bbl, { address: comp.address })}
-											class="lx-comp-chip"
-											title="{comp.address}{comp.broker ? ` via ${comp.broker}` : ''}"
-										>
-											<strong>{comp.address}</strong>
-											{#if comp.monthlyRentUsd}
-												<span class="lx-comp-rent">{fmtDollars(comp.monthlyRentUsd)}/mo</span>
-											{:else if comp.annualPerSqftUsd}
-												<span class="lx-comp-rent">{fmtDollars(comp.annualPerSqftUsd)}/SF</span>
-											{:else if comp.askingRent}
-												<span class="lx-comp-rent">{comp.askingRent}</span>
-											{:else if comp.sqft}
-												<span class="lx-comp-rent">{numFmt(Math.round(comp.sqft))} SF</span>
-											{/if}
-											<span class="lx-comp-dist">{formatDistShort(comp)}</span>
-										</a>
-									{/each}
-								</div>
-							{/if}
-						</div>
-					{/if}
+					{@render compsBox()}
 
 					<div class="lx-outreach">
 						{#if managingAgentName && managingAgentHref}
