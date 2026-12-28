@@ -154,12 +154,42 @@ class LiveSignalsStore {
 		if (this.loadedListings) return Promise.resolve();
 		if (this.listingsPromise) return this.listingsPromise;
 
-		this.listingsPromise = fetchFn('/data/nyc-listings-index.json', {
-			priority: 'low' as RequestPriority
-		})
-			.then((r) => (r.ok ? (r.json() as Promise<ListingsIndexFile>) : null))
-			.then((data) => {
-				if (data) this.listings = data;
+		this.listingsPromise = Promise.all([
+			fetchFn('/data/nyc-listings-index.json', {
+				priority: 'low' as RequestPriority
+			})
+				.then((r) => (r.ok ? (r.json() as Promise<ListingsIndexFile>) : null))
+				.catch(() => null),
+			fetchFn('/api/storefront-listing?live=1', {
+				priority: 'low' as RequestPriority
+			})
+				.then((r) =>
+					r.ok
+						? (r.json() as Promise<{ byBbl?: ListingsIndexFile['byBbl'] }>)
+						: null
+				)
+				.catch(() => null)
+		])
+			.then(([staticData, liveOverlay]) => {
+				if (staticData || liveOverlay?.byBbl) {
+					const mergedByBbl = {
+						...(staticData?.byBbl ?? {}),
+						...(liveOverlay?.byBbl ?? {})
+					};
+					let withRentCount = 0;
+					for (const item of Object.values(mergedByBbl)) {
+						if (item.askingRent || item.monthlyRentUsd || item.annualPerSqftUsd) {
+							withRentCount++;
+						}
+					}
+					this.listings = {
+						generatedAt: staticData?.generatedAt ?? new Date().toISOString(),
+						count: Object.keys(mergedByBbl).length,
+						withRentCount,
+						byBbl: mergedByBbl,
+						clusterStats: staticData?.clusterStats ?? {}
+					};
+				}
 				this.loadedListings = true;
 			})
 			.catch(() => {

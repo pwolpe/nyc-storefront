@@ -215,6 +215,14 @@
 	let nearbyListingComps = $state<import('$lib/types').NearbyListingComp[]>([]);
 	let corridorMedianPsf = $state<number | null>(null);
 	let corridorListingCount = $state(0);
+	let listingPriceHistory = $state<import('$lib/types').ListingPricePoint[]>([]);
+	let listingPriceDropPct = $state<number | null>(null);
+	let listingPastHistory = $state<import('$lib/types').PastListingRecord[]>([]);
+	let persistedWindowSign = $state<{
+		signageText: string;
+		captureDate: string | null;
+		observedAt: string;
+	} | null>(null);
 
 	$effect(() => {
 		const targetBbl = dossierBbl;
@@ -229,11 +237,15 @@
 			nearbyListingComps = cached?.nearbyComps ?? [];
 			corridorMedianPsf = cached?.corridorMedianPsf ?? null;
 			corridorListingCount = cached?.corridorListingCount ?? 0;
+			listingPriceHistory = cached?.priceHistory ?? [];
+			listingPriceDropPct = cached?.priceDropPct ?? null;
+			listingPastHistory = cached?.pastListings ?? [];
+			persistedWindowSign = cached?.persistedWindowSign ?? null;
 		}
 		if (!targetBbl || !d || isResidentialOnly || isCivicBuilding) return;
 
 		// Zero-credit passive peek: auto-surfaces pre-scanned NYC retail listings, server-cached hits,
-		// and nearby corridor asking-rent comps without spending any external API credits.
+		// longitudinal price/past history, persisted Street View window signs, and nearby corridor comps.
 		const controller = new AbortController();
 		const params = new URLSearchParams({
 			bbl: targetBbl,
@@ -255,6 +267,12 @@
 				if (Array.isArray(peek.nearbyComps)) nearbyListingComps = peek.nearbyComps;
 				if (typeof peek.corridorMedianPsf === 'number') corridorMedianPsf = peek.corridorMedianPsf;
 				if (typeof peek.corridorListingCount === 'number') corridorListingCount = peek.corridorListingCount;
+				if (Array.isArray(peek.priceHistory)) listingPriceHistory = peek.priceHistory;
+				if (typeof peek.priceDropPct === 'number') listingPriceDropPct = peek.priceDropPct;
+				if (Array.isArray(peek.pastListings)) listingPastHistory = peek.pastListings;
+				if (peek.persistedWindowSign && typeof peek.persistedWindowSign.signageText === 'string') {
+					persistedWindowSign = peek.persistedWindowSign;
+				}
 				if (peek.found && peek.listing && !contextListingLoading && !contextListingEnriching) {
 					const existing = contextListing?.bbl === targetBbl ? contextListing : null;
 					// Never overwrite an already deep-scraped result with an unscraped pre-scan preview
@@ -340,6 +358,17 @@
 				: undefined,
 			corridorMedianPsf: typeof payload.corridorMedianPsf === 'number' ? payload.corridorMedianPsf : null,
 			corridorListingCount: typeof payload.corridorListingCount === 'number' ? payload.corridorListingCount : undefined,
+			priceHistory: Array.isArray(payload.priceHistory)
+				? (payload.priceHistory as import('$lib/types').ListingPricePoint[])
+				: undefined,
+			priceDropPct: typeof payload.priceDropPct === 'number' ? payload.priceDropPct : null,
+			pastListings: Array.isArray(payload.pastListings)
+				? (payload.pastListings as import('$lib/types').PastListingRecord[])
+				: undefined,
+			persistedWindowSign:
+				payload.persistedWindowSign && typeof payload.persistedWindowSign === 'object'
+					? (payload.persistedWindowSign as LeaseXrayData['persistedWindowSign'])
+					: null,
 			message: typeof payload.message === 'string' ? payload.message : undefined
 		};
 	}
@@ -5255,9 +5284,14 @@
 						{@const leaseVacantUnits = dossier.dofHistory[0]?.units?.filter((u) => u.vacant) ?? []}
 						{@const leaseVacantLabel = leaseVacantUnits[0]?.address || null}
 						{@const svForLease = Boolean(
-							visionAudit?.bbl === dossier.bbl &&
-								(visionAudit.signals.some((s) => /for\s+lease/i.test(s)) || Boolean(visionAudit.signageText))
+							(visionAudit?.bbl === dossier.bbl &&
+								(visionAudit.signals.some((s) => /for\s+lease/i.test(s)) || Boolean(visionAudit.signageText))) ||
+								persistedWindowSign?.signageText
 						)}
+						{@const resolvedWindowSignText =
+							(visionAudit?.bbl === dossier.bbl ? visionAudit.signageText : null) ??
+							persistedWindowSign?.signageText ??
+							null}
 						{@const acrisLease = acrisData?.bbl === dossier.bbl
 							? acrisData.items.find((it) => it.kind === 'lease')
 							: null}
@@ -5280,8 +5314,11 @@
 							nearbyComps={nearbyListingComps}
 							{corridorMedianPsf}
 							{corridorListingCount}
+							priceHistory={listingPriceHistory}
+							priceDropPct={listingPriceDropPct}
+							pastListings={listingPastHistory}
 							streetViewForLeaseSign={svForLease}
-							streetViewSignText={visionAudit?.bbl === dossier.bbl ? (visionAudit.signageText ?? null) : null}
+							streetViewSignText={resolvedWindowSignText}
 							{recordedLeaseHint}
 							managingAgentName={residentialProfile?.managingAgent?.name ?? null}
 							managingAgentHref={residentialProfile?.managingAgent?.name

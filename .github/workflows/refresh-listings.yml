@@ -12,14 +12,19 @@ on:
         default: false
         type: boolean
       max_queries:
-        description: 'Maximum supply-side search queries to run'
+        description: 'Maximum non-LoopNet portal/broker search queries to run'
         required: false
-        default: '95'
+        default: '35'
         type: string
       vacant_limit:
-        description: 'Number of high-signal vacant buildings to sweep'
+        description: 'Number of borough-balanced vacant buildings to sweep'
         required: false
-        default: '30'
+        default: '60'
+        type: string
+      dir_pages:
+        description: 'Maximum LoopNet 5-borough directory pages to crawl'
+        required: false
+        default: '60'
         type: string
 
 permissions:
@@ -58,20 +63,20 @@ jobs:
           if [ "${{ inputs.fresh }}" = "true" ]; then
             FRESH_FLAG="--fresh"
           fi
-          node scripts/build-listings-index.mjs $FRESH_FLAG --max-queries=${{ inputs.max_queries || '95' }} --vacant-limit=${{ inputs.vacant_limit || '50' }} --scrape-limit=90
+          node scripts/build-listings-index.mjs $FRESH_FLAG --dir-pages=${{ inputs.dir_pages || '60' }} --max-queries=${{ inputs.max_queries || '35' }} --vacant-limit=${{ inputs.vacant_limit || '60' }} --scrape-limit=80
 
       - name: Run guardrail tests
         run: npm test
 
-      - name: Commit and push updated listings index
+      - name: Commit and push updated listings index and history
         run: |
-          if git diff --quiet -- static/data/nyc-listings-index.json; then
-            echo "No changes to nyc-listings-index.json. Skipping commit."
+          if git diff --quiet -- static/data/nyc-listings-index.json static/data/nyc-listings-history.json scripts/data/listings-sweep-state.json; then
+            echo "No changes to listings files. Skipping commit."
             exit 0
           fi
           COUNT=$(node -e "const j=JSON.parse(require('fs').readFileSync('static/data/nyc-listings-index.json','utf8')); console.log(j.count||0);")
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add static/data/nyc-listings-index.json
+          git add static/data/nyc-listings-index.json static/data/nyc-listings-history.json scripts/data/listings-sweep-state.json
           git commit -m "Pre-scan retail leases: ${COUNT} active NYC storefront listings"
           git push origin main

@@ -52,7 +52,7 @@
 	type DateFilter = 'all' | '30d' | '90d';
 	type CorridorMode = 'active' | 'up' | 'down';
 
-	type LeaseFilter = 'all' | 'priced' | 'vented' | 'under10k';
+	type LeaseFilter = 'all' | 'priced' | 'vented' | 'under10k' | 'price_drop';
 
 	let viewMode = $state<ViewMode>('all');
 	let diningLane = $state<DiningLane>('just_opened');
@@ -195,7 +195,13 @@
 		} else if (qView === 'leases') {
 			viewMode = 'leases';
 			const qFilter = $page.url.searchParams.get('filter');
-			if (qFilter === 'priced' || qFilter === 'vented' || qFilter === 'under10k' || qFilter === 'all') {
+			if (
+				qFilter === 'priced' ||
+				qFilter === 'vented' ||
+				qFilter === 'under10k' ||
+				qFilter === 'price_drop' ||
+				qFilter === 'all'
+			) {
 				leaseFilter = qFilter;
 			}
 			const qBoro = $page.url.searchParams.get('borough');
@@ -251,12 +257,14 @@
 		let priced = 0;
 		let vented = 0;
 		let under10k = 0;
+		let priceDrop = 0;
 		for (const ls of baseFilteredLeases) {
 			if (ls.askingRent || ls.monthlyRentUsd || ls.annualPerSqftUsd) priced++;
 			if (ls.ventedForFood === true) vented++;
 			if (ls.monthlyRentUsd && ls.monthlyRentUsd <= 10000) under10k++;
+			if (ls.priceDropPct != null && ls.priceDropPct <= -3) priceDrop++;
 		}
-		return { all: baseFilteredLeases.length, priced, vented, under10k };
+		return { all: baseFilteredLeases.length, priced, vented, under10k, priceDrop };
 	});
 
 	const filteredLeases = $derived.by(() => {
@@ -269,6 +277,9 @@
 			}
 			if (leaseFilter === 'under10k') {
 				return Boolean(ls.monthlyRentUsd && ls.monthlyRentUsd <= 10000);
+			}
+			if (leaseFilter === 'price_drop') {
+				return Boolean(ls.priceDropPct != null && ls.priceDropPct <= -3);
 			}
 			return true;
 		});
@@ -717,6 +728,22 @@
 									Vented kitchen ({numFmt(leaseFilterCounts.vented)})
 								</button>
 							{/if}
+							{#if leaseFilterCounts.priceDrop > 0}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={leaseFilter === 'price_drop'}
+									class="fpill"
+									class:active={leaseFilter === 'price_drop'}
+									onclick={() => {
+										leaseFilter = 'price_drop';
+										showCount = 40;
+										syncLeaseUrlParams();
+									}}
+								>
+									Price cuts ({numFmt(leaseFilterCounts.priceDrop)})
+								</button>
+							{/if}
 						</div>
 						<div class="filter-right">
 							<select
@@ -795,7 +822,7 @@
 											{ls.address}
 										</a>
 										<span class="sr-meta">
-											{ls.borough || 'NYC'}{#if cl} · {cl.name}{/if}{#if ls.sqft} · {numFmt(Math.round(ls.sqft))} SF{/if}{#if ls.annualPerSqftUsd && ls.monthlyRentUsd} · ${numFmt(Math.round(ls.annualPerSqftUsd))}/SF/yr{/if}{#if ls.ventedForFood === true} · <strong class="vented-tag">Vented</strong>{/if}
+											{ls.borough || 'NYC'}{#if cl} · {cl.name}{/if}{#if ls.sqft} · {numFmt(Math.round(ls.sqft))} SF{/if}{#if ls.annualPerSqftUsd && ls.monthlyRentUsd} · ${numFmt(Math.round(ls.annualPerSqftUsd))}/SF/yr{/if}{#if ls.priceDropPct != null && ls.priceDropPct <= -3} · <strong class="vented-tag">Cut {ls.priceDropPct}%</strong>{/if}{#if ls.ventedForFood === true} · <strong class="vented-tag">Vented</strong>{/if}
 										</span>
 										{#if ls.snippet}
 											<span class="sr-detail">{ls.snippet}</span>

@@ -1,16 +1,56 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
+	ListingPricePoint,
 	ListingsClusterStat,
+	ListingsHistoryEntry,
+	ListingsHistoryFile,
 	ListingsIndexFile,
 	NearbyListingComp,
+	PastListingRecord,
 	PrebakedListingSignal
 } from '$lib/types';
+import {
+	computePriceDropPct,
+	getAllPersistedLiveListings,
+	getBuildingSqliteHistory,
+	getPersistedLiveListing,
+	upsertListingSighting,
+	type PersistedWindowSign
+} from './listingsDb.ts';
 
 let cache: ListingsIndexFile | null = null;
 let loadAttempted = false;
+let historyCache: ListingsHistoryFile | null = null;
+let historyLoadAttempted = false;
 const runtimeByBbl = new Map<string, PrebakedListingSignal>();
 const MAX_RUNTIME_ENTRIES = 600;
+
+function ensureHistoryLoaded(): ListingsHistoryFile {
+	if (historyCache) return historyCache;
+	if (historyLoadAttempted) {
+		return { generatedAt: '', trackedBbls: 0, priceDropCount: 0, pastListingCount: 0, byBbl: {} };
+	}
+	historyLoadAttempted = true;
+	const candidates = [
+		join(process.cwd(), 'static/data/nyc-listings-history.json'),
+		join(process.cwd(), 'build/client/data/nyc-listings-history.json')
+	];
+	for (const p of candidates) {
+		try {
+			const raw = readFileSync(p, 'utf8');
+			const parsed = JSON.parse(raw) as ListingsHistoryFile;
+			if (parsed && parsed.byBbl) {
+				historyCache = parsed;
+				return historyCache;
+			}
+		} catch {
+			// try next path
+		}
+	}
+	historyCache = { generatedAt: '', trackedBbls: 0, priceDropCount: 0, pastListingCount: 0, byBbl: {} };
+	return historyCache;
+}
 
 function ensureLoaded(): ListingsIndexFile {
 	if (cache) return cache;
@@ -43,11 +83,59 @@ function ensureLoaded(): ListingsIndexFile {
 export function lookupPrebakedListing(bbl: string): PrebakedListingSignal | null {
 	const clean = (bbl || '').split('.')[0].trim();
 	if (!clean) return null;
-	return runtimeByBbl.get(clean) ?? ensureLoaded().byBbl[clean] ?? null;
+	return runtimeByBbl.get(clean) ?? getPersistedLiveListing(clean) ?? ensureLoaded().byBbl[clean] ?? null;
+}
+
+export function lookupBuildingListingHistory(bbl: string): {
+	priceHistory: ListingPricePoint[];
+	priceDropPct: number | null;
+	pastListings: PastListingRecord[];
+	windowSign: PersistedWindowSign | null;
+} {
+	const clean = (bbl || '').split('.')[0].trim();
+	if (!clean) return { priceHistory: [], priceDropPct: null, pastListings: [], windowSign: null };
+	const staticEntry: ListingsHistoryEntry | undefined = ensureHistoryLoaded().byBbl[clean];
+	const sqlEntry = getBuildingSqliteHistory(clean);
+
+	// Merge static + SQLite price history chronologically without duplicates
+	const priceMap = new Map<string, ListingPricePoint>();
+	for (const p of [...(staticEntry?.priceHistory ?? []), ...sqlEntry.priceHistory]) {
+		const key = `${p.date}|${p.monthlyRentUsd ?? ''}|${p.annualPerSqftUsd ?? ''}`;
+		if (!priceMap.has(key)) priceMap.set(key, p);
+	}
+	const priceHistory = [...priceMap.values()].sort((a, b) => a.date.localeCompare(b.date));
+
+	// Merge static + SQLite past/removed listings deduplicated by URL
+	const pastMap = new Map<string, PastListingRecord>();
+	for (const p of [...(staticEntry?.pastListings ?? []), ...sqlEntry.pastListings]) {
+		const key = (p.url || '').toLowerCase();
+		if (key && !pastMap.has(key)) pastMap.set(key, p);
+	}
+	const pastListings = [...pastMap.values()]
+		.sort((a, b) => (b.lastSeenAt || '').localeCompare(a.lastSeenAt || ''))
+		.slice(0, 4);
+
+	return {
+		priceHistory,
+		priceDropPct: computePriceDropPct(priceHistory) ?? staticEntry?.priceDropPct ?? null,
+		pastListings,
+		windowSign: sqlEntry.windowSign
+	};
 }
 
 export function getListingsIndex(): ListingsIndexFile {
 	return ensureLoaded();
+}
+
+export function getLivePersistedListingsMap(): Record<string, PrebakedListingSignal> {
+	const out: Record<string, PrebakedListingSignal> = {};
+	for (const item of getAllPersistedLiveListings()) {
+		out[item.bbl] = item;
+	}
+	for (const [k, v] of runtimeByBbl.entries()) {
+		out[k] = v;
+	}
+	return out;
 }
 
 export function getClusterListingStats(clusterId: string | null | undefined): ListingsClusterStat | null {
@@ -56,8 +144,8 @@ export function getClusterListingStats(clusterId: string | null | undefined): Li
 }
 
 /**
- * Records a freshly verified live listing into the in-memory runtime overlay so
- * subsequent visitors and nearby off-market storefronts benefit immediately.
+ * Records a freshly verified live listing into both the in-memory runtime overlay
+ * and the persistent SQLite ledger on Railway's /data volume so it survives deploys.
  */
 export function recordLiveListingHit(entry: PrebakedListingSignal): void {
 	const clean = (entry.bbl || '').split('.')[0].trim();
@@ -69,6 +157,7 @@ export function recordLiveListingHit(entry: PrebakedListingSignal): void {
 		if (!oldest) break;
 		runtimeByBbl.delete(oldest);
 	}
+	upsertListingSighting({ ...entry, bbl: clean }, 'live');
 }
 
 function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -210,6 +299,9 @@ export function findNearbyListingComps(opts: {
 	const idx = ensureLoaded();
 	for (const [k, v] of Object.entries(idx.byBbl)) {
 		merged.set(k, v);
+	}
+	for (const item of getAllPersistedLiveListings()) {
+		merged.set(item.bbl, item);
 	}
 	for (const [k, v] of runtimeByBbl.entries()) {
 		merged.set(k, v);

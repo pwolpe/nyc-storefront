@@ -18,6 +18,8 @@ import {
 } from '$lib/server/contextListings';
 import {
 	findNearbyListingComps,
+	getLivePersistedListingsMap,
+	lookupBuildingListingHistory,
 	lookupPrebakedListing,
 	recordLiveListingHit
 } from '$lib/server/listingsIndex';
@@ -36,6 +38,51 @@ const PEEK_CACHE_HEADERS = {
 
 function prescanToLookupResult(hit: PrebakedListingSignal): StorefrontListingLookupResult {
 	const hasPreScrapedSpecs = Boolean(hit.specs);
+	const fallbackPhotos =
+		hit.photos && hit.photos.length > 0
+			? hit.photos
+			: hit.photoUrl
+				? [{ url: hit.photoUrl, alt: hit.title || 'Listing photo' }]
+				: [];
+	const specs: StorefrontListingLookupResult['specs'] = hit.specs
+		? (hit.specs as StorefrontListingLookupResult['specs'])
+		: fallbackPhotos.length > 0
+			? {
+					listingStatus: 'for_lease',
+					listingType: 'direct_lease',
+					isGroundFloorRetail: true,
+					summary: null,
+					askingRent: hit.askingRent,
+					rentPeriod: null,
+					monthlyRentUsd: hit.monthlyRentUsd,
+					annualPerSqftUsd: hit.annualPerSqftUsd,
+					leaseType: null,
+					leaseTerm: null,
+					keyMoney: null,
+					groundSqft: hit.sqft,
+					basementSqft: null,
+					totalSqft: hit.sqft,
+					psfIsBlended: false,
+					basementNotes: null,
+					frontageFt: null,
+					ceilingHeightFt: null,
+					ventedForFood: hit.ventedForFood ?? null,
+					useNotes: null,
+					possession: null,
+					floorLevel: 'Ground Floor',
+					brokerage: hit.broker,
+					brokerContact: null,
+					brokerPhone: null,
+					brokerEmail: null,
+					listingDate: hit.publishedAt,
+					daysOnMarket: null,
+					highlights: [],
+					infrastructureTags: [],
+					spaces: [],
+					photos: fallbackPhotos,
+					flyerPdfUrl: null
+				}
+			: null;
 	const primaryCandidate = {
 		url: hit.url,
 		title: hit.title,
@@ -77,7 +124,7 @@ function prescanToLookupResult(hit: PrebakedListingSignal): StorefrontListingLoo
 		annualPerSqftUsd: hit.specs?.annualPerSqftUsd ?? hit.annualPerSqftUsd,
 		broker: hit.specs?.brokerage ?? hit.broker,
 		url: hit.url,
-		specs: (hit.specs as StorefrontListingLookupResult['specs']) ?? null,
+		specs,
 		candidates: [primaryCandidate, ...altCandidates],
 		deepScraped: hasPreScrapedSpecs,
 		fallbackSearched: false,
@@ -94,6 +141,14 @@ function prescanToLookupResult(hit: PrebakedListingSignal): StorefrontListingLoo
  * for a BBL, plus returns nearest active retail rent comps in the same corridor.
  */
 export const GET: RequestHandler = async ({ url }) => {
+	// Lightweight overlay endpoint for /pulse?view=leases to merge live SQLite user discoveries
+	if (url.searchParams.get('live') === '1') {
+		return json(
+			{ byBbl: getLivePersistedListingsMap() },
+			{ headers: { 'Cache-Control': 'public, max-age=60, s-maxage=120' } }
+		);
+	}
+
 	const rawBbl = (url.searchParams.get('bbl') || '').replace(/\D/g, '').slice(0, 10);
 	const bbl = /^[1-5]\d{9}$/.test(rawBbl) ? rawBbl : '';
 	const borough = (url.searchParams.get('borough') || '').trim();
@@ -105,7 +160,17 @@ export const GET: RequestHandler = async ({ url }) => {
 	const lng = Number.isFinite(lngRaw) && lngRaw !== 0 ? lngRaw : null;
 
 	if (!bbl && !address) {
-		return json({ found: false, listing: null, nearbyComps: [], corridorMedianPsf: null, corridorListingCount: 0 });
+		return json({
+			found: false,
+			listing: null,
+			nearbyComps: [],
+			corridorMedianPsf: null,
+			corridorListingCount: 0,
+			priceHistory: [],
+			priceDropPct: null,
+			pastListings: [],
+			persistedWindowSign: null
+		});
 	}
 
 	const baseKey = `${bbl || address.toLowerCase()}:${borough || ''}`;
@@ -119,6 +184,21 @@ export const GET: RequestHandler = async ({ url }) => {
 		lng,
 		limit: 3
 	});
+	const history = bbl
+		? lookupBuildingListingHistory(bbl)
+		: { priceHistory: [], priceDropPct: null, pastListings: [], windowSign: null };
+	const historyFields = {
+		priceHistory: history.priceHistory,
+		priceDropPct: history.priceDropPct,
+		pastListings: history.pastListings,
+		persistedWindowSign: history.windowSign
+			? {
+					signageText: history.windowSign.signageText,
+					captureDate: history.windowSign.captureDate,
+					observedAt: history.windowSign.observedAt
+				}
+			: null
+	};
 
 	const cachedFull = listingCache.get(fullCacheKey);
 	if (cachedFull) {
@@ -131,11 +211,13 @@ export const GET: RequestHandler = async ({ url }) => {
 					source: 'cache',
 					nearbyComps: compsInfo.comps,
 					corridorMedianPsf: compsInfo.corridorMedianPsf,
-					corridorListingCount: compsInfo.corridorListingCount
+					corridorListingCount: compsInfo.corridorListingCount,
+					...historyFields
 				},
 				nearbyComps: compsInfo.comps,
 				corridorMedianPsf: compsInfo.corridorMedianPsf,
-				corridorListingCount: compsInfo.corridorListingCount
+				corridorListingCount: compsInfo.corridorListingCount,
+				...historyFields
 			},
 			{ headers: PEEK_CACHE_HEADERS }
 		);
@@ -152,11 +234,13 @@ export const GET: RequestHandler = async ({ url }) => {
 					source: 'cache',
 					nearbyComps: compsInfo.comps,
 					corridorMedianPsf: compsInfo.corridorMedianPsf,
-					corridorListingCount: compsInfo.corridorListingCount
+					corridorListingCount: compsInfo.corridorListingCount,
+					...historyFields
 				},
 				nearbyComps: compsInfo.comps,
 				corridorMedianPsf: compsInfo.corridorMedianPsf,
-				corridorListingCount: compsInfo.corridorListingCount
+				corridorListingCount: compsInfo.corridorListingCount,
+				...historyFields
 			},
 			{ headers: PEEK_CACHE_HEADERS }
 		);
@@ -174,11 +258,13 @@ export const GET: RequestHandler = async ({ url }) => {
 						source: 'prescan',
 						nearbyComps: compsInfo.comps,
 						corridorMedianPsf: compsInfo.corridorMedianPsf,
-						corridorListingCount: compsInfo.corridorListingCount
+						corridorListingCount: compsInfo.corridorListingCount,
+						...historyFields
 					},
 					nearbyComps: compsInfo.comps,
 					corridorMedianPsf: compsInfo.corridorMedianPsf,
-					corridorListingCount: compsInfo.corridorListingCount
+					corridorListingCount: compsInfo.corridorListingCount,
+					...historyFields
 				},
 				{ headers: PEEK_CACHE_HEADERS }
 			);
@@ -192,7 +278,8 @@ export const GET: RequestHandler = async ({ url }) => {
 			listing: null,
 			nearbyComps: compsInfo.comps,
 			corridorMedianPsf: compsInfo.corridorMedianPsf,
-			corridorListingCount: compsInfo.corridorListingCount
+			corridorListingCount: compsInfo.corridorListingCount,
+			...historyFields
 		},
 		{ headers: PEEK_CACHE_HEADERS }
 	);
@@ -317,6 +404,22 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 	const cacheKey = deepScrape ? deepCacheKey : searchCacheKey;
 	const bypassCache = rawBody?.refresh === true;
 
+	const cachedHistory = bbl
+		? lookupBuildingListingHistory(bbl)
+		: { priceHistory: [], priceDropPct: null, pastListings: [], windowSign: null };
+	const cachedHistoryFields = {
+		priceHistory: cachedHistory.priceHistory,
+		priceDropPct: cachedHistory.priceDropPct,
+		pastListings: cachedHistory.pastListings,
+		persistedWindowSign: cachedHistory.windowSign
+			? {
+					signageText: cachedHistory.windowSign.signageText,
+					captureDate: cachedHistory.windowSign.captureDate,
+					observedAt: cachedHistory.windowSign.observedAt
+				}
+			: null
+	};
+
 	if (!bypassCache) {
 		// If a previous request already completed Stage 2 enrichment for this building,
 		// return the full verified result immediately even on a Stage 1 request (<5ms).
@@ -329,6 +432,7 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 					nearbyComps: compsInfo.comps,
 					corridorMedianPsf: compsInfo.corridorMedianPsf,
 					corridorListingCount: compsInfo.corridorListingCount,
+					...cachedHistoryFields,
 					cached: true
 				});
 			}
@@ -341,6 +445,7 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 				nearbyComps: compsInfo.comps,
 				corridorMedianPsf: compsInfo.corridorMedianPsf,
 				corridorListingCount: compsInfo.corridorListingCount,
+				...cachedHistoryFields,
 				cached: true
 			});
 		}
@@ -354,6 +459,7 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 					nearbyComps: compsInfo.comps,
 					corridorMedianPsf: compsInfo.corridorMedianPsf,
 					corridorListingCount: compsInfo.corridorListingCount,
+					...cachedHistoryFields,
 					cached: true
 				});
 			}
@@ -421,7 +527,7 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 		if (deepScrape || result.status === 'off_market') {
 			listingCache.set(fullCacheKey, result);
 		}
-		// Feed live confirmed listings into the runtime overlay so nearby buildings get fresh comps immediately
+		// Feed live confirmed listings into SQLite + runtime overlay so they persist across deploys
 		if (result.status === 'for_lease' && result.url && bbl) {
 			recordLiveListingHit({
 				bbl,
@@ -434,22 +540,38 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 				title: result.candidates[0]?.title || `${result.address} Retail Lease`,
 				broker: result.broker,
 				askingRent: result.askingRent,
-				sqft: result.specs?.groundSqft ?? result.candidates[0]?.sqft ?? null,
+				sqft: result.specs?.totalSqft ?? result.specs?.groundSqft ?? result.candidates[0]?.sqft ?? null,
 				monthlyRentUsd: result.monthlyRentUsd,
 				annualPerSqftUsd: result.annualPerSqftUsd,
 				snippet: result.specs?.summary || result.candidates[0]?.snippet || '',
 				isPdf: /\.pdf(?:$|\?)/i.test(result.url),
 				publishedAt: result.specs?.listingDate ?? result.candidates[0]?.publishedAt ?? null,
 				costarId: result.candidates[0]?.costarId ?? null,
-				discoveredAt: new Date().toISOString()
+				discoveredAt: new Date().toISOString(),
+				photoUrl: result.specs?.photos?.[0]?.url ?? null,
+				ventedForFood: result.specs?.ventedForFood ?? null,
+				specs: result.specs ?? null
 			});
 		}
+		const postHistory = bbl
+			? lookupBuildingListingHistory(bbl)
+			: { priceHistory: [], priceDropPct: null, pastListings: [], windowSign: null };
 		return json({
 			...result,
 			source: 'live',
 			nearbyComps: compsInfo.comps,
 			corridorMedianPsf: compsInfo.corridorMedianPsf,
 			corridorListingCount: compsInfo.corridorListingCount,
+			priceHistory: postHistory.priceHistory,
+			priceDropPct: postHistory.priceDropPct,
+			pastListings: postHistory.pastListings,
+			persistedWindowSign: postHistory.windowSign
+				? {
+						signageText: postHistory.windowSign.signageText,
+						captureDate: postHistory.windowSign.captureDate,
+						observedAt: postHistory.windowSign.observedAt
+					}
+				: null,
 			cached: false
 		});
 	} catch (err) {

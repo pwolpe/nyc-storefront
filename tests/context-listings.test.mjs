@@ -24,7 +24,24 @@ import {
 	validateListingLookupInput
 } from '../src/lib/server/contextListings.ts';
 import { computeNearbyListingComps } from '../src/lib/server/listingsIndex.ts';
+import {
+	computePriceDropPct,
+	getBuildingSqliteHistory,
+	getPersistedLiveListing,
+	markListingRemoved,
+	openSqliteAt,
+	recordWindowSignSighting,
+	upsertListingSighting
+} from '../src/lib/server/listingsDb.ts';
 import { cachedListingPhotoSrc, isAllowedListingPhotoUrl } from '../src/lib/listingPhotoUrl.ts';
+import {
+	buildListingsHistoryUpdate,
+	parseLoopNetDirectoryHtml,
+	parseRipcoListingHtml
+} from '../scripts/lib/listingParsers.mjs';
+import { unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 function mockJsonResponse(body, status = 200) {
 	return new Response(JSON.stringify(body), {
@@ -719,4 +736,186 @@ test('extractListingPhotosFromHtml recovers deduped CoStar galleries, blended PS
 		cachedListingPhotoSrc('https://images.loopnet.co.uk/i2/HhC7kUu1/117/image.jpg'),
 		/^\/api\/listing-photo\?url=/
 	);
+});
+
+test('parseLoopNetDirectoryHtml extracts 650w photos, asking rent range, SF, and skips non-retail/ForSale cards', () => {
+	const html = `
+		<article class="placard-card gold" data-listing-id="33741106" data-share-title="Parkchester Retail | 1410-1491 Metropolitan Ave, Bronx, NY 10462" data-automation-city="Bronx" data-automation-postal-code="10462" data-automation-listing-type="ShoppingCenterDirectSpaceForLease" data-automation-property-type="Retail" data-automation-transaction-type="ForLease">
+			<a class="placard-link" href="https://www.loopnet.com/Listing/1410-1491-Metropolitan-Ave-Bronx-NY/33741106/" title="More details for 1410-1491 Metropolitan Ave, Bronx, NY - Retail for Lease"></a>
+			<div class="placard-image" data-carousel-deferred="[{&quot;s&quot;:&quot;https://images.loopnet.co.uk/i2/AAA111/115/image.jpg&quot;,&quot;ss&quot;:&quot;https://images.loopnet.co.uk/i2/AAA111/115/image.jpg 325w, https://images.loopnet.co.uk/i2/AAA111/117/image.jpg 650w&quot;,&quot;a&quot;:&quot;1410 Metropolitan Ave - Retail for Lease - Building Photo&quot;},{&quot;s&quot;:&quot;https://images.loopnet.co.uk/i2/BBB222/117/image.jpg&quot;,&quot;ss&quot;:null,&quot;a&quot;:&quot;Interior Photo&quot;}]">
+				<img class="embla__slide__img" src="https://images.loopnet.co.uk/i2/AAA111/117/image.jpg" alt="Storefront">
+			</div>
+			<div>2,400 SF Retail Available &#xb7; &#x24;65.00 - &#x24;75.00 SF/YR</div>
+		</article>
+		<article class="placard-card" data-listing-id="99900011" data-share-title="99 Warehouse Rd, Bronx, NY 10465" data-automation-property-type="Industrial" data-automation-transaction-type="ForLease">
+			<a class="placard-link" href="https://www.loopnet.com/Listing/99-Warehouse-Rd-Bronx-NY/99900011/" title="More details for 99 Warehouse Rd, Bronx, NY - Industrial for Lease"></a>
+			<div>12,000 SF Industrial</div>
+		</article>
+		<article class="placard-card" data-listing-id="88800022" data-share-title="500 Main St, Queens, NY 11354" data-automation-property-type="Retail" data-automation-transaction-type="ForSale">
+			<a class="placard-link" href="https://www.loopnet.com/Listing/500-Main-St-Queens-NY/88800022/" title="More details for 500 Main St - Retail for Sale"></a>
+		</article>
+	`;
+	const cards = parseLoopNetDirectoryHtml(html, '2');
+	assert.equal(cards.length, 1);
+	assert.equal(cards[0].listingId, '33741106');
+	assert.equal(cards[0].askingRent, '$65–$75/SF');
+	assert.equal(cards[0].sqft, 2400);
+	assert.equal(cards[0].photos.length, 2);
+	assert.equal(cards[0].photos[0].url, 'https://images.loopnet.co.uk/i2/AAA111/117/image.jpg');
+});
+
+test('parseRipcoListingHtml keeps NYC retail pages and rejects suburban NJ listings', () => {
+	const nycHtml = `<html><head><title>41-15 Queens Blvd, Sunnyside NY 11104 | RIPCO</title><meta property="og:image" content="https://www.ripcony.com/wp-content/uploads/queens.jpg" /></head><body><h1>41-15 Queens Blvd</h1><p>1,600 SF ground floor retail space in Queens, NY 11104 asking $85/SF.</p></body></html>`;
+	const njHtml = `<html><head><title>250 Route 4, Paramus, NJ | RIPCO</title></head><body><h1>250 Route 4, Paramus, NJ</h1><p>New Jersey shopping center retail space 3,000 SF.</p></body></html>`;
+
+	const nyc = parseRipcoListingHtml(nycHtml, 'https://www.ripcony.com/property-listings/41-15-queens-blvd-queens-ny/');
+	assert.ok(nyc);
+	assert.equal(nyc.broker, 'RIPCO');
+	assert.equal(nyc.askingRent, '$85/SF');
+	assert.equal(nyc.sqft, 1600);
+	assert.equal(nyc.photos.length, 1);
+
+	const nj = parseRipcoListingHtml(njHtml, 'https://www.ripcony.com/property-listings/250-route-4-paramus-nj/');
+	assert.equal(nj, null);
+});
+
+test('buildListingsHistoryUpdate tracks price drops and archives removed listings', () => {
+	const prevIndex = {
+		byBbl: {
+			'1008300003': {
+				bbl: '1008300003',
+				url: 'https://www.loopnet.com/Listing/818-6th-Ave/41551735/',
+				broker: 'Tru Realty',
+				askingRent: '$16,000/mo',
+				monthlyRentUsd: 16000,
+				annualPerSqftUsd: 137,
+				sqft: 1400,
+				discoveredAt: '2026-11-01T00:00:00Z'
+			},
+			'4001420001': {
+				bbl: '4001420001',
+				url: 'https://www.loopnet.com/Listing/41-15-Queens-Blvd/99999999/',
+				broker: 'LoopNet',
+				askingRent: '$7,500/mo',
+				monthlyRentUsd: 7500,
+				annualPerSqftUsd: 75,
+				sqft: 1200,
+				discoveredAt: '2026-11-01T00:00:00Z'
+			}
+		}
+	};
+	const currentByBbl = {
+		'1008300003': {
+			bbl: '1008300003',
+			url: 'https://www.loopnet.com/Listing/818-6th-Ave/41551735/',
+			broker: 'Tru Realty',
+			askingRent: '$14,000/mo',
+			monthlyRentUsd: 14000,
+			annualPerSqftUsd: 120,
+			sqft: 1400,
+			discoveredAt: '2026-12-28T00:00:00Z'
+		}
+	};
+
+	const hist = buildListingsHistoryUpdate({
+		prevHistory: null,
+		prevIndex,
+		currentByBbl,
+		explicitlyRemovedBbls: new Set(['4001420001']),
+		nowIso: '2026-12-28T00:00:00Z'
+	});
+
+	assert.equal(hist.priceDropCount, 1);
+	assert.equal(hist.pastListingCount, 1);
+	assert.equal(currentByBbl['1008300003'].priceDropPct, -12);
+	assert.equal(hist.byBbl['1008300003'].priceHistory.length, 2);
+	assert.equal(hist.byBbl['4001420001'].pastListings.length, 1);
+	assert.equal(hist.byBbl['4001420001'].pastListings[0].monthlyRentUsd, 7500);
+});
+
+test('SQLite listingsDb persists live discoveries, price cuts, removed listings, and window signs', () => {
+	const tmpDbPath = join(tmpdir(), `nyc-storefront-test-${Date.now()}-${Math.random().toString(36).slice(2)}.sqlite`);
+	const db = openSqliteAt(tmpDbPath);
+	assert.ok(db, 'node:sqlite DatabaseSync should open temp SQLite database');
+
+	try {
+		upsertListingSighting(
+			{
+				bbl: '3023450010',
+				address: '210 Bedford Ave',
+				borough: 'Brooklyn',
+				clusterId: 'c-12',
+				lat: 40.717,
+				lng: -73.957,
+				url: 'https://www.loopnet.com/Listing/210-Bedford-Ave/12345678/',
+				title: '210 Bedford Ave Retail',
+				broker: 'RIPCO',
+				askingRent: '$20,000/mo',
+				sqft: 1600,
+				monthlyRentUsd: 20000,
+				annualPerSqftUsd: 150,
+				snippet: 'Corner retail storefront',
+				isPdf: false,
+				publishedAt: null,
+				costarId: '12345678',
+				discoveredAt: '2026-11-10T12:00:00Z'
+			},
+			'live',
+			db
+		);
+		// Second sighting with a 15% asking rent cut
+		upsertListingSighting(
+			{
+				bbl: '3023450010',
+				address: '210 Bedford Ave',
+				borough: 'Brooklyn',
+				clusterId: 'c-12',
+				lat: 40.717,
+				lng: -73.957,
+				url: 'https://www.loopnet.com/Listing/210-Bedford-Ave/12345678/',
+				title: '210 Bedford Ave Retail',
+				broker: 'RIPCO',
+				askingRent: '$17,000/mo',
+				sqft: 1600,
+				monthlyRentUsd: 17000,
+				annualPerSqftUsd: 128,
+				snippet: 'Corner retail storefront',
+				isPdf: false,
+				publishedAt: null,
+				costarId: '12345678',
+				discoveredAt: '2026-12-20T12:00:00Z'
+			},
+			'live',
+			db
+		);
+		recordWindowSignSighting(
+			{ bbl: '3023450010', signageText: 'FOR LEASE 212-555-0199', captureDate: '2026-09' },
+			db
+		);
+
+		const live = getPersistedLiveListing('3023450010', db);
+		assert.ok(live);
+		assert.equal(live.monthlyRentUsd, 17000);
+		assert.equal(live.priceDropPct, -15);
+
+		const hist = getBuildingSqliteHistory('3023450010', db);
+		assert.equal(hist.priceHistory.length, 2);
+		assert.equal(hist.priceDropPct, -15);
+		assert.equal(hist.windowSign?.signageText, 'FOR LEASE 212-555-0199');
+		assert.equal(computePriceDropPct(hist.priceHistory), -15);
+
+		markListingRemoved('3023450010', 'https://www.loopnet.com/Listing/210-Bedford-Ave/12345678/', db);
+		const afterRemove = getBuildingSqliteHistory('3023450010', db);
+		assert.equal(afterRemove.pastListings.length, 1);
+		assert.ok(afterRemove.pastListings[0].removedAt);
+	} finally {
+		try {
+			db.close?.();
+		} catch {}
+		for (const suffix of ['', '-wal', '-shm']) {
+			try {
+				unlinkSync(tmpDbPath + suffix);
+			} catch {}
+		}
+	}
 });

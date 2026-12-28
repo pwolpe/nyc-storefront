@@ -197,11 +197,11 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		name: 'Commercial Retail Lease Listings',
 		shortName: 'Broker Listings',
 		agency: 'Commercial Brokerages & Flyers',
-		cadence: 'Twice-weekly NYC pre-scan + on-demand live lookup (cached 72h)',
+		cadence: 'Twice-weekly 5-borough pre-scan + live SQLite ledger (cached 72h)',
 		trustTier: 'live_signal',
-		caveat: 'Pre-scanned active retail listings across NYC broker portals paired with on-demand flyer extraction, corridor rent comps, and Street View window-sign reads.',
+		caveat: 'Pre-scanned 5-borough retail listings across LoopNet directories, direct broker feeds (RIPCO, Crexi, Meridian, etc.), and NYC GeoSearch BBL matching, paired with a persistent SQLite ledger tracking price cuts, past listings, corridor rent comps, and Street View window signs.',
 		aboutGroup: 'vacancy',
-		aboutLabel: 'Pre-Scanned & Live Commercial Retail Lease Listings, Flyers & Corridor Comps'
+		aboutLabel: '5-Borough Retail Lease Listings, Price-Drop History, Flyers & Corridor Comps'
 	},
 
 	// ── Blocks, Transit & Safety ─────────────────────────────────────────

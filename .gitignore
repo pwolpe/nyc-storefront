@@ -8,3 +8,4 @@ assets-raw
 .env.*
 !.env.example
 .DS_Store
+scripts/data/geosearch-bbl-cache.json

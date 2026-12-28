@@ -23,13 +23,24 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+	buildListingsHistoryUpdate,
+	parseLoopNetDirectoryHtml,
+	parseRipcoListingHtml
+} from './lib/listingParsers.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DATA_DIR = path.join(ROOT, 'static', 'data');
 const CLUSTERS_DIR = path.join(DATA_DIR, 'clusters');
 const CLOSINGS_PATH = path.join(DATA_DIR, 'nyc-closings-index.json');
+const OPENINGS_PATH = path.join(DATA_DIR, 'nyc-openings-index.json');
 const OUT_PATH = path.join(DATA_DIR, 'nyc-listings-index.json');
+const HISTORY_PATH = path.join(DATA_DIR, 'nyc-listings-history.json');
+const SCRIPTS_DATA_DIR = path.join(ROOT, 'scripts', 'data');
+const GEOSEARCH_CACHE_PATH = path.join(SCRIPTS_DATA_DIR, 'geosearch-bbl-cache.json');
+const SWEEP_STATE_PATH = path.join(SCRIPTS_DATA_DIR, 'listings-sweep-state.json');
 const CONTEXT_DEV_API_BASE = 'https://api.context.dev/v1';
+const GEOSEARCH_API_BASE = 'https://geosearch.planninglabs.nyc/v2/search';
 
 // Load .env locally if API keys not already in environment
 if (!process.env.CONTEXT_DEV_API_KEY || !process.env.OPENROUTER_API_KEY) {
@@ -49,14 +60,19 @@ const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || '').trim();
 const OPENROUTER_MODEL = (process.env.OPENROUTER_FAST_MODEL || 'openai/gpt-6-luna').trim();
 const FRESH = process.argv.includes('--fresh');
 const RE_ENRICH = process.argv.includes('--re-enrich');
+const DIR_PAGES_ARG = process.argv.find((a) => a.startsWith('--dir-pages='));
+const DIR_PAGES = DIR_PAGES_ARG ? Math.max(0, parseInt(DIR_PAGES_ARG.split('=')[1], 10) || 0) : 60;
+const RIPCO_LIMIT_ARG = process.argv.find((a) => a.startsWith('--ripco-limit='));
+const RIPCO_LIMIT = RIPCO_LIMIT_ARG ? Math.max(0, parseInt(RIPCO_LIMIT_ARG.split('=')[1], 10) || 0) : 120;
 const MAX_QUERIES_ARG = process.argv.find((a) => a.startsWith('--max-queries='));
-const MAX_QUERIES = MAX_QUERIES_ARG ? Math.max(0, parseInt(MAX_QUERIES_ARG.split('=')[1], 10) || 0) : 95;
+const MAX_QUERIES = MAX_QUERIES_ARG ? Math.max(0, parseInt(MAX_QUERIES_ARG.split('=')[1], 10) || 0) : 35;
 const VACANT_LIMIT_ARG = process.argv.find((a) => a.startsWith('--vacant-limit='));
-const VACANT_LIMIT = VACANT_LIMIT_ARG ? Math.max(0, parseInt(VACANT_LIMIT_ARG.split('=')[1], 10) || 0) : 50;
+const VACANT_LIMIT = VACANT_LIMIT_ARG ? Math.max(0, parseInt(VACANT_LIMIT_ARG.split('=')[1], 10) || 0) : 60;
 const SCRAPE_LIMIT_ARG = process.argv.find((a) => a.startsWith('--scrape-limit='));
-const SCRAPE_LIMIT = SCRAPE_LIMIT_ARG ? Math.max(0, parseInt(SCRAPE_LIMIT_ARG.split('=')[1], 10) || 0) : 110;
+const SCRAPE_LIMIT = SCRAPE_LIMIT_ARG ? Math.max(0, parseInt(SCRAPE_LIMIT_ARG.split('=')[1], 10) || 0) : 80;
 const CONCURRENCY = 6;
 const MAX_ENTRY_AGE_MS = 1000 * 60 * 60 * 24 * 18; // prune stale entries after 18 days
+const SWEEP_COOLDOWN_MS = 1000 * 60 * 60 * 24 * 21; // avoid re-sweeping same vacant BBL within 21 days
 
 const BORO_CODE_TO_NAME = {
 	'1': 'Manhattan',
@@ -240,6 +256,9 @@ function canonicalStreetKey(rawStreet) {
 	if (joined === 'adam clayton powell jr boulevard' || joined === 'adam clayton powell boulevard') return '7 avenue';
 	if (joined === 'malcolm x boulevard') return 'lenox avenue';
 	if (joined === 'st marks place' || joined === 'saint marks place') return 'st marks place';
+	if (joined === 'st nicholas avenue' || joined === 'saint nicholas avenue') return 'saint nicholas avenue';
+	if (joined === 'ft washington avenue' || joined === 'fort washington avenue') return 'fort washington avenue';
+	if (joined === 'northern blvd') return 'northern boulevard';
 	return joined;
 }
 
@@ -559,6 +578,12 @@ function buildBblLookupIndex() {
 			if (!exactLookup.has(exactKey) || rec.vacantCount > (exactLookup.get(exactKey).vacantCount || 0)) {
 				exactLookup.set(exactKey, rec);
 			}
+			// Queens hyphen-insensitive alias: "41-15" <-> "4115"
+			if (rec.boroCode === '4' && parsed.house.includes('-')) {
+				const compact = parsed.house.replace(/-/g, '');
+				const altKey = `${rec.boroCode}|${parsed.street}|${compact}`;
+				if (!exactLookup.has(altKey)) exactLookup.set(altKey, rec);
+			}
 			const intMatch = parsed.house.match(/^(\d+)$/);
 			if (intMatch) {
 				const n = parseInt(intMatch[1], 10);
@@ -594,6 +619,18 @@ function matchAddressToBbl(candAddr, boroHint, { exactLookup, rangeLookup }) {
 		const exact = exactLookup.get(`${boro}|${parsed.street}|${parsed.house}`);
 		if (exact) return exact;
 
+		// Queens hyphen-insensitive fallback: "4115" <-> "41-15"
+		if (boro === '4') {
+			if (parsed.house.includes('-')) {
+				const compact = exactLookup.get(`${boro}|${parsed.street}|${parsed.house.replace(/-/g, '')}`);
+				if (compact) return compact;
+			} else if (/^\d{4,5}$/.test(parsed.house)) {
+				const hyph = `${parsed.house.slice(0, parsed.house.length - 2)}-${parsed.house.slice(-2)}`;
+				const hit = exactLookup.get(`${boro}|${parsed.street}|${hyph}`);
+				if (hit) return hit;
+			}
+		}
+
 		const rng = parsed.house.match(/^(\d+)-(\d+)$/);
 		if (rng) {
 			const lo = parseInt(rng[1], 10);
@@ -626,95 +663,44 @@ function buildSupplyQueries() {
 	const queries = [];
 	const add = (query, boro = null, tag = '') => queries.push({ query, boro, tag });
 
-	const manhattanHoods = [
-		'SoHo',
-		'Chelsea',
-		'West Village',
-		'East Village',
-		'Lower East Side',
-		'Midtown',
-		'Herald Square',
-		'Garment District',
-		'Flatiron',
-		'NoMad',
-		'Upper East Side',
-		'Upper West Side',
-		'Tribeca',
-		'Financial District',
-		'Murray Hill',
-		'Hell\'s Kitchen',
-		'Chinatown',
-		'Harlem',
-		'Washington Heights',
-		'Gramercy'
-	];
-	for (const h of manhattanHoods) {
-		add(`site:loopnet.com/Listing "New York, NY" "${h}" "Retail for Lease"`, '1', `loopnet:${h}`);
-	}
-
-	const brooklynHoods = [
-		'Williamsburg',
-		'Greenpoint',
-		'Park Slope',
-		'Brooklyn Heights',
-		'Downtown Brooklyn',
-		'Bushwick',
-		'Bed-Stuy',
-		'Crown Heights',
-		'Cobble Hill',
-		'Boerum Hill',
-		'Fort Greene',
-		'Bay Ridge',
-		'Sunset Park'
-	];
-	for (const h of brooklynHoods) {
-		add(`site:loopnet.com/Listing "Brooklyn, NY" "${h}" "Retail for Lease"`, '3', `loopnet:${h}`);
-	}
-
-	const queensHoods = [
-		'Astoria',
-		'Long Island City',
-		'Flushing',
-		'Jackson Heights',
-		'Forest Hills',
-		'Sunnyside',
-		'Jamaica',
-		'Ridgewood'
-	];
-	for (const h of queensHoods) {
-		add(`site:loopnet.com/Listing "${h}" NY "Retail for Lease"`, '4', `loopnet:${h}`);
-	}
-
-	add('site:loopnet.com/Listing "Bronx, NY" "Retail for Lease"', '2', 'loopnet:Bronx');
-	add('site:loopnet.com/Listing "Staten Island, NY" "Retail for Lease"', '5', 'loopnet:SI');
-
+	// Non-LoopNet commercial portals (LoopNet itself is now crawled directly via paginated 5-borough directories in Phase 1A!)
 	add('site:crexi.com/lease/properties "New York, NY" retail storefront', '1', 'crexi:MN1');
 	add('site:crexi.com/lease/properties "New York, NY" "ground floor" retail', '1', 'crexi:MN2');
 	add('site:crexi.com/lease/properties "New York, NY" restaurant retail', '1', 'crexi:MN3');
 	add('site:crexi.com/lease/properties "Brooklyn, NY" retail', '3', 'crexi:BK1');
-	add('site:crexi.com/lease/properties "Queens" OR "Astoria" OR "Flushing" NY retail', '4', 'crexi:QN');
+	add('site:crexi.com/lease/properties "Brooklyn, NY" "ground floor" OR storefront', '3', 'crexi:BK2');
+	add('site:crexi.com/lease/properties "Queens" OR "Astoria" OR "Flushing" OR "Long Island City" NY retail', '4', 'crexi:QN1');
+	add('site:crexi.com/lease/properties "Jamaica" OR "Forest Hills" OR "Jackson Heights" NY retail', '4', 'crexi:QN2');
 	add('site:crexi.com/lease/properties "Bronx, NY" retail', '2', 'crexi:BX');
+	add('site:crexi.com/lease/properties "Staten Island, NY" retail', '5', 'crexi:SI');
 
 	add('site:showcase.com "new-york-ny" "Retail - For Rent"', '1', 'showcase:MN1');
 	add('site:showcase.com "brooklyn-ny" "Retail - For Rent"', '3', 'showcase:BK');
+	add('site:showcase.com "queens" OR "astoria" OR "flushing" "Retail - For Rent"', '4', 'showcase:QN');
 	add('site:commercialsearch.com "New York" "Retail for Lease"', '1', 'commsearch:MN');
 	add('site:commercialsearch.com "Brooklyn" "Retail for Lease"', '3', 'commsearch:BK');
+	add('site:commercialsearch.com "Queens" OR "Bronx" "Retail for Lease"', null, 'commsearch:QNBX');
 	add('site:commercialcafe.com "New York" "Retail for Lease"', '1', 'commcafe:MN');
 	add('site:commercialcafe.com "Brooklyn" "Retail for Lease"', '3', 'commcafe:BK');
+	add('site:commercialcafe.com "Queens" OR "Bronx" "Retail for Lease"', null, 'commcafe:QNBX');
 
+	// Direct NYC retail brokerages (RIPCO is harvested free via sitemap in Phase 1B)
 	const brokerSites = [
-		{ site: 'ripcony.com', q: 'retail "New York" OR "Manhattan" OR "Brooklyn"', boro: null },
 		{ site: 'meridiancapital.com', q: 'retail lease "New York" OR "Brooklyn" OR "Queens"', boro: null },
 		{ site: 'kassinsabbagh.com', q: 'retail "for lease" OR "ground floor" "New York"', boro: null },
 		{ site: 'winick.com', q: 'retail "ground floor" OR "storefront" "New York"', boro: '1' },
 		{ site: 'verada.com', q: 'retail "New York" OR "Brooklyn" lease', boro: null },
-		{ site: 'tri-statecr.com', q: 'retail "Brooklyn" OR "Queens" OR "Manhattan" lease', boro: null },
+		{ site: 'tri-statecr.com', q: 'retail "Brooklyn" OR "Queens" OR "Bronx" lease', boro: null },
 		{ site: 'crownretail.com', q: 'retail "New York" lease', boro: '1' },
 		{ site: 'okadaco.com', q: 'retail "New York" "for lease"', boro: '1' },
 		{ site: 'corbettdullea.com', q: 'retail "New York" OR "Brooklyn" lease', boro: null },
 		{ site: 'highcapgroup.com', q: 'retail "New York" lease', boro: '1' },
 		{ site: 'lee-associates.com', q: 'retail "New York" "for lease"', boro: '1' },
-		{ site: 'friedlandproperties.com', q: 'retail "New York" available', boro: '1' }
+		{ site: 'friedlandproperties.com', q: 'retail "New York" available', boro: '1' },
+		{ site: 'absre.com', q: 'retail "New York" "ground floor" OR "storefront"', boro: '1' },
+		{ site: 'retailbymona.com', q: 'retail "New York" OR "Brooklyn"', boro: null },
+		{ site: 'cbre.com', q: 'retail "for lease" "New York, NY" OR "Brooklyn, NY"', boro: null },
+		{ site: 'jll.com', q: 'retail "for lease" "New York" OR "Brooklyn"', boro: null }
 	];
 	for (const b of brokerSites) {
 		add(`site:${b.site} ${b.q}`, b.boro, `broker:${b.site}`);
@@ -758,7 +744,8 @@ async function runContextSearch(query, limit = 20) {
 	}
 }
 
-async function runContextScrape(url) {
+async function runContextScrape(url, opts = {}) {
+	const htmlOnly = Boolean(opts.htmlOnly);
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), 16000);
 	try {
@@ -771,11 +758,10 @@ async function runContextScrape(url) {
 			},
 			body: JSON.stringify({
 				url,
-				formats: { markdown: true, html: true },
-				sharedParams: {
-					mainContentOnly: false,
-					excludeSelectors: ['nav', 'footer']
-				},
+				formats: htmlOnly ? { html: true } : { markdown: true, html: true },
+				sharedParams: htmlOnly
+					? { mainContentOnly: false }
+					: { mainContentOnly: false, excludeSelectors: ['nav', 'footer'] },
 				maxAgeMs: 1000 * 60 * 60 * 72,
 				timeoutOpts: { milliseconds: 13000, behavior: 'fail' }
 			}),
@@ -793,6 +779,138 @@ async function runContextScrape(url) {
 		};
 	} catch {
 		return { ok: false, status: 0, markdown: '', html: '', credits: 0 };
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+function housesMatch(candHouse, geoHouse) {
+	if (!candHouse || !geoHouse) return false;
+	const c = String(candHouse).toLowerCase().trim();
+	const g = String(geoHouse).toLowerCase().trim();
+	if (c === g) return true;
+	if (c.replace(/-/g, '') === g.replace(/-/g, '')) return true;
+	// Hyphenated lot range like "229-235" matching "229".."235"
+	const rng = c.match(/^(\d+)-(\d+)$/);
+	const gNum = g.match(/^(\d+)$/);
+	if (rng && gNum) {
+		const lo = parseInt(rng[1], 10);
+		const hi = parseInt(rng[2], 10);
+		const gn = parseInt(gNum[1], 10);
+		if (lo < hi && hi - lo <= 60 && gn >= lo && gn <= hi) return true;
+	}
+	return false;
+}
+
+function createGeoSearchResolver(lookupIndex) {
+	let cacheObj = {};
+	try {
+		if (fs.existsSync(GEOSEARCH_CACHE_PATH)) {
+			cacheObj = JSON.parse(fs.readFileSync(GEOSEARCH_CACHE_PATH, 'utf8')) || {};
+		}
+	} catch {
+		cacheObj = {};
+	}
+	let dirty = false;
+	let apiCalls = 0;
+
+	async function resolve(candAddr, boroHint, postalCode = '') {
+		const parsed = parseAddressParts(candAddr);
+		if (!parsed) return null;
+		const boroName = boroHint ? BORO_CODE_TO_NAME[boroHint] || '' : '';
+		const queryText = `${candAddr}${boroName ? `, ${boroName}` : ''}, NY${postalCode ? ` ${postalCode}` : ''}`.trim();
+		const cacheKey = `${boroHint || ''}|${parsed.house}|${parsed.street}|${postalCode || ''}`;
+
+		let cached = Object.prototype.hasOwnProperty.call(cacheObj, cacheKey) ? cacheObj[cacheKey] : undefined;
+		if (cached === undefined) {
+			apiCalls++;
+			const controller = new AbortController();
+			const timer = setTimeout(() => controller.abort(), 7000);
+			try {
+				const res = await fetch(
+					`${GEOSEARCH_API_BASE}?text=${encodeURIComponent(queryText)}&size=3`,
+					{ headers: { Accept: 'application/json' }, signal: controller.signal }
+				);
+				if (res.ok) {
+					const data = await res.json();
+					const features = Array.isArray(data?.features) ? data.features : [];
+					let best = null;
+					for (const f of features) {
+						const props = f?.properties || {};
+						const bbl = String(props?.addendum?.pad?.bbl || '').trim();
+						if (!/^[1-5]\d{9}$/.test(bbl)) continue;
+						if (boroHint && bbl[0] !== boroHint) continue;
+						if (typeof props.confidence === 'number' && props.confidence < 0.75) continue;
+						if (!housesMatch(parsed.house, props.housenumber)) continue;
+						const coords = Array.isArray(f?.geometry?.coordinates) ? f.geometry.coordinates : null;
+						best = {
+							bbl,
+							address: props.name || candAddr,
+							borough: BORO_CODE_TO_NAME[bbl[0]] || boroName || 'Manhattan',
+							lat: coords && typeof coords[1] === 'number' ? coords[1] : null,
+							lng: coords && typeof coords[0] === 'number' ? coords[0] : null
+						};
+						break;
+					}
+					cached = best;
+					cacheObj[cacheKey] = cached;
+					dirty = true;
+				}
+			} catch {
+				// transient network failure — do not poison cache
+				return null;
+			} finally {
+				clearTimeout(timer);
+			}
+		}
+
+		if (!cached || !cached.bbl) return null;
+		const existing = lookupIndex.buildingsByBbl.get(cached.bbl);
+		if (existing) return existing;
+		return {
+			bbl: cached.bbl,
+			boroCode: cached.bbl[0],
+			borough: cached.borough || BORO_CODE_TO_NAME[cached.bbl[0]] || 'Manhattan',
+			address: cached.address || candAddr,
+			clusterId: null,
+			lat: cached.lat ?? null,
+			lng: cached.lng ?? null,
+			vacantCount: 0,
+			totalCount: 0,
+			vacantAddresses: new Set(),
+			allAddresses: new Set([cached.address || candAddr])
+		};
+	}
+
+	function flush() {
+		if (!dirty) return;
+		try {
+			fs.mkdirSync(SCRIPTS_DATA_DIR, { recursive: true });
+			fs.writeFileSync(GEOSEARCH_CACHE_PATH, JSON.stringify(cacheObj), 'utf8');
+			dirty = false;
+		} catch {
+			// ignore
+		}
+	}
+
+	return { resolve, flush, getApiCalls: () => apiCalls };
+}
+
+async function fetchDirectText(url, timeoutMs = 9000) {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		const res = await fetch(url, {
+			headers: {
+				'User-Agent': 'Mozilla/5.0 (compatible; NYCStorefrontBot/1.0; +https://nycstorefront.com)',
+				Accept: 'text/html,application/xml,text/xml;q=0.9,*/*;q=0.8'
+			},
+			signal: controller.signal
+		});
+		if (!res.ok) return null;
+		return await res.text();
+	} catch {
+		return null;
 	} finally {
 		clearTimeout(timer);
 	}
@@ -1191,12 +1309,39 @@ function scoreResult(r, queryBoro, lookupIndex) {
 
 function mergeCandidateForBbl(existing, cand) {
 	if (!existing) return { best: cand, alts: [] };
+	const samePrimaryUrl = existing.best.url.toLowerCase() === cand.url.toLowerCase();
+	const sameCostar = Boolean(cand.costarId && existing.best.costarId && cand.costarId === existing.best.costarId);
+	if (samePrimaryUrl || sameCostar) {
+		// Preserve deep-scraped LLM specs & authoritative rent/sqft when merging an unscraped directory card
+		const keepExistingSpecs = Boolean(existing.best.specs && !cand.specs);
+		const mergedPhotos =
+			cand.photos?.length && (!existing.best.photos?.length || cand.photos.length > existing.best.photos.length)
+				? cand.photos
+				: existing.best.photos;
+		const mergedBest = {
+			...existing.best,
+			discoveredAt: cand.discoveredAt || existing.best.discoveredAt,
+			askingRent: keepExistingSpecs
+				? (existing.best.specs?.askingRent ?? existing.best.askingRent ?? cand.askingRent)
+				: (cand.askingRent ?? existing.best.askingRent),
+			monthlyRentUsd: keepExistingSpecs
+				? (existing.best.specs?.monthlyRentUsd ?? existing.best.monthlyRentUsd ?? cand.monthlyRentUsd)
+				: (cand.monthlyRentUsd ?? existing.best.monthlyRentUsd),
+			annualPerSqftUsd: keepExistingSpecs
+				? (existing.best.specs?.annualPerSqftUsd ?? existing.best.annualPerSqftUsd ?? cand.annualPerSqftUsd)
+				: (cand.annualPerSqftUsd ?? existing.best.annualPerSqftUsd),
+			sqft: keepExistingSpecs
+				? (existing.best.specs?.totalSqft ?? existing.best.specs?.groundSqft ?? existing.best.sqft ?? cand.sqft)
+				: (existing.best.sqft ?? cand.sqft),
+			photoUrl: existing.best.photoUrl ?? cand.photoUrl ?? mergedPhotos?.[0]?.url ?? null,
+			...(mergedPhotos?.length ? { photos: mergedPhotos } : {}),
+			specs: existing.best.specs ?? cand.specs ?? null,
+			score: Math.max(existing.best.score || 0, cand.score || 0)
+		};
+		return { best: mergedBest, alts: existing.alts };
+	}
 	const seenUrls = new Set([existing.best.url.toLowerCase(), ...existing.alts.map((a) => a.url.toLowerCase())]);
 	if (seenUrls.has(cand.url.toLowerCase())) return existing;
-	if (cand.costarId && existing.best.costarId && cand.costarId === existing.best.costarId) {
-		if (cand.score > existing.best.score) return { best: cand, alts: existing.alts };
-		return existing;
-	}
 	if (cand.score > existing.best.score) {
 		const prevBest = existing.best;
 		const nextAlts = [
@@ -1212,6 +1357,72 @@ function mergeCandidateForBbl(existing, cand) {
 	return { best: existing.best, alts: nextAlts };
 }
 
+function buildDirectoryEntry(card, matchedRec, sourceScore = 62) {
+	const econ = parseRentEconomics(card.askingRent, null, card.sqft);
+	const photos = Array.isArray(card.photos) ? card.photos.slice(0, 6) : [];
+	let score = sourceScore;
+	if (card.askingRent) score += 16;
+	if (card.sqft) score += 6;
+	if (photos.length > 0) score += 8;
+	if (matchedRec.vacantCount > 0) score += 14;
+	if (matchedRec.clusterId) score += 5;
+
+	return {
+		bbl: matchedRec.bbl,
+		address: matchedRec.address,
+		borough: matchedRec.borough,
+		clusterId: matchedRec.clusterId,
+		lat: matchedRec.lat,
+		lng: matchedRec.lng,
+		url: card.url,
+		title: (card.shareTitle || card.title || `${matchedRec.address} Retail for Lease`).slice(0, 140),
+		broker: card.broker || 'LoopNet',
+		askingRent: card.askingRent ?? null,
+		sqft: card.sqft ?? null,
+		monthlyRentUsd: econ.monthlyRentUsd,
+		annualPerSqftUsd: econ.annualPerSqftUsd,
+		snippet: (card.snippet || `${matchedRec.address} retail space for lease`).slice(0, 220),
+		isPdf: false,
+		publishedAt: null,
+		costarId: card.listingId || extractCostarListingId(card.url),
+		discoveredAt: new Date().toISOString(),
+		photoUrl: photos[0]?.url ?? null,
+		...(photos.length > 0 ? { photos } : {}),
+		score
+	};
+}
+
+function allocateBoroughTargets(candidates, limit) {
+	// Proportional 5-borough allocation so outer boroughs are never starved
+	const shares = { '1': 0.45, '3': 0.25, '4': 0.17, '2': 0.10, '5': 0.03 };
+	const byBoro = { '1': [], '2': [], '3': [], '4': [], '5': [] };
+	for (const c of candidates) {
+		const code = c.boroCode || c.rec?.boroCode || '1';
+		if (byBoro[code]) byBoro[code].push(c);
+	}
+	for (const arr of Object.values(byBoro)) {
+		arr.sort((a, b) => b.priority - a.priority);
+	}
+	const picked = [];
+	const pickedSet = new Set();
+	for (const [code, share] of Object.entries(shares)) {
+		const quota = Math.max(1, Math.round(limit * share));
+		for (const item of byBoro[code].slice(0, quota)) {
+			if (picked.length >= limit) break;
+			picked.push(item);
+			pickedSet.add(item);
+		}
+	}
+	if (picked.length < limit) {
+		const remaining = candidates.filter((c) => !pickedSet.has(c)).sort((a, b) => b.priority - a.priority);
+		for (const item of remaining) {
+			if (picked.length >= limit) break;
+			picked.push(item);
+		}
+	}
+	return picked.slice(0, limit);
+}
+
 async function main() {
 	if (!API_KEY) {
 		console.error('Missing CONTEXT_DEV_API_KEY in environment or .env');
@@ -1224,41 +1435,194 @@ async function main() {
 		`Indexed ${lookupIndex.buildingsByBbl.size} BBLs (${lookupIndex.exactLookup.size} exact doors, ${lookupIndex.rangeLookup.size} multi-door ranges)`
 	);
 
+	const geoSearch = createGeoSearchResolver(lookupIndex);
 	const byBblBuckets = new Map();
+	const explicitlyRemovedBbls = new Set();
 	const nowMs = Date.now();
-	if (!FRESH && fs.existsSync(OUT_PATH)) {
+
+	let prevIndexData = null;
+	if (fs.existsSync(OUT_PATH)) {
 		try {
-			const prev = JSON.parse(fs.readFileSync(OUT_PATH, 'utf8'));
-			let kept = 0;
-			for (const [bbl, entry] of Object.entries(prev.byBbl || {})) {
-				const age = nowMs - (Date.parse(entry.discoveredAt || '') || 0);
-				const brokerInfo = detectBrokerFromUrl(entry.url || '');
-				if (age < MAX_ENTRY_AGE_MS && entry.url && brokerInfo.isKnown && !NON_LISTING_URL_RE.test(entry.url)) {
-					byBblBuckets.set(bbl, {
-						best: { ...entry, score: entry.specs ? 95 : entry.askingRent ? 75 : 55 },
-						alts: Array.isArray(entry.altUrls) ? entry.altUrls : []
-					});
-					kept++;
-				}
-			}
-			console.log(`Loaded ${kept} fresh existing verified listings (<18d) from ${path.basename(OUT_PATH)}`);
+			prevIndexData = JSON.parse(fs.readFileSync(OUT_PATH, 'utf8'));
 		} catch {
-			// ignore corrupt previous file
+			prevIndexData = null;
 		}
+	}
+	let prevHistoryData = null;
+	if (fs.existsSync(HISTORY_PATH)) {
+		try {
+			prevHistoryData = JSON.parse(fs.readFileSync(HISTORY_PATH, 'utf8'));
+		} catch {
+			prevHistoryData = null;
+		}
+	}
+
+	if (!FRESH && prevIndexData?.byBbl) {
+		let kept = 0;
+		for (const [bbl, entry] of Object.entries(prevIndexData.byBbl)) {
+			const age = nowMs - (Date.parse(entry.discoveredAt || '') || 0);
+			const brokerInfo = detectBrokerFromUrl(entry.url || '');
+			if (age < MAX_ENTRY_AGE_MS && entry.url && brokerInfo.isKnown && !NON_LISTING_URL_RE.test(entry.url)) {
+				byBblBuckets.set(bbl, {
+					best: { ...entry, score: entry.specs ? 95 : entry.askingRent ? 75 : 55 },
+					alts: Array.isArray(entry.altUrls) ? entry.altUrls : []
+				});
+				kept++;
+			}
+		}
+		console.log(`Loaded ${kept} fresh existing verified listings (<18d) from ${path.basename(OUT_PATH)}`);
 	}
 
 	let totalCredits = 0;
 	let lastCreditsRemaining = null;
+	const creditsByPhase = { dir: 0, search: 0, vacant: 0, scrape: 0 };
 
-	// Phase 1: Supply-side harvest
+	// Phase 1A: Paginated 5-borough LoopNet retail-for-lease directory crawl (40 cards/credit, 0 LLM credits!)
+	if (DIR_PAGES > 0) {
+		const boroughConfigs = [
+			{ slug: 'manhattan', boro: '1', name: 'Manhattan', maxPages: 22 },
+			{ slug: 'brooklyn', boro: '3', name: 'Brooklyn', maxPages: 16 },
+			{ slug: 'queens', boro: '4', name: 'Queens', maxPages: 12 },
+			{ slug: 'bronx', boro: '2', name: 'Bronx', maxPages: 6 },
+			{ slug: 'staten-island', boro: '5', name: 'Staten Island', maxPages: 4 }
+		];
+		const totalBudgetWeight = boroughConfigs.reduce((s, c) => s + c.maxPages, 0);
+		let pagesUsed = 0;
+		let totalCardsParsed = 0;
+		let localMatched = 0;
+		let geoMatched = 0;
+		const geoPending = [];
+
+		console.log(`Phase 1A: Crawling LoopNet 5-borough retail directories (budget up to ${DIR_PAGES} pages)...`);
+		for (const cfg of boroughConfigs) {
+			if (pagesUsed >= DIR_PAGES) break;
+			const boroPageCap = Math.max(
+				1,
+				Math.min(cfg.maxPages, Math.round((cfg.maxPages / totalBudgetWeight) * DIR_PAGES), DIR_PAGES - pagesUsed)
+			);
+			const seenIds = new Set();
+			let boroCards = 0;
+
+			for (let page = 1; page <= boroPageCap; page++) {
+				const url = `https://www.loopnet.com/search/retail-space/${cfg.slug}-ny/for-lease/${page === 1 ? '' : `${page}/`}`;
+				const resp = await runContextScrape(url, { htmlOnly: true });
+				pagesUsed++;
+				totalCredits += resp.credits || 0;
+				creditsByPhase.dir += resp.credits || 0;
+				if (resp.creditsRemaining != null) lastCreditsRemaining = resp.creditsRemaining;
+				if (!resp.ok || !resp.html) break;
+
+				const cards = parseLoopNetDirectoryHtml(resp.html, cfg.boro);
+				let newOnPage = 0;
+				for (const card of cards) {
+					const cid = card.listingId || card.url.toLowerCase();
+					if (seenIds.has(cid)) continue;
+					seenIds.add(cid);
+					newOnPage++;
+					boroCards++;
+					totalCardsParsed++;
+
+					const boroHint = inferBoroughFromText(`${card.addressText} ${card.postalCode} ${card.city}`, cfg.boro);
+					const candAddrs = extractCandidateAddresses(`${card.addressText} ${card.url}`);
+					let matchedRec = null;
+					for (const addr of candAddrs) {
+						const hit = matchAddressToBbl(addr, boroHint, lookupIndex);
+						if (hit) {
+							matchedRec = hit;
+							break;
+						}
+					}
+					if (matchedRec) {
+						localMatched++;
+						const entry = buildDirectoryEntry(card, matchedRec, 66);
+						byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
+					} else if (candAddrs.length > 0) {
+						geoPending.push({ card, candAddr: candAddrs[0], boroHint, postalCode: card.postalCode });
+					}
+				}
+				// Stop paginating this borough once we hit the end of its listings
+				if (cards.length < 5 || newOnPage === 0) break;
+			}
+			console.log(`  LoopNet ${cfg.name}: ${boroCards} retail cards parsed`);
+		}
+
+		if (geoPending.length > 0) {
+			console.log(`  Resolving ${geoPending.length} unmatched LoopNet cards via free NYC GeoSearch...`);
+			await runPool(geoPending, 8, async (item) => {
+				const rec = await geoSearch.resolve(item.candAddr, item.boroHint, item.postalCode);
+				if (!rec) return;
+				geoMatched++;
+				const entry = buildDirectoryEntry(item.card, rec, 64);
+				byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
+			});
+			geoSearch.flush();
+		}
+
+		console.log(
+			`Phase 1A complete (${pagesUsed} pages, ${creditsByPhase.dir} credits): ${totalCardsParsed} cards -> ${localMatched} local + ${geoMatched} GeoSearch matches (${byBblBuckets.size} unique BBLs)`
+		);
+	}
+
+	// Phase 1B: FREE direct NYC brokerage sitemap harvest (RIPCO — 0 Context.dev credits!)
+	if (RIPCO_LIMIT > 0) {
+		console.log(`Phase 1B: Fetching free RIPCO NYC property sitemap (limit ${RIPCO_LIMIT}, 0 credits)...`);
+		const xml = await fetchDirectText('https://www.ripcony.com/property-listings-sitemap.xml', 10000);
+		if (xml) {
+			const locs = [...xml.matchAll(/<loc>(https?:\/\/www\.ripcony\.com\/property-listings\/[^<]+)<\/loc>/gi)].map(
+				(m) => m[1].trim()
+			);
+			const nycSlugRe =
+				/(?:new-york|manhattan|brooklyn|queens|bronx|staten-island|astoria|flushing|long-island-city|lic|jamaica|ridgewood|forest-hills|jackson-heights|sunnyside|woodside|williamsburg|greenpoint|bushwick|park-slope|harlem|soho|chelsea|tribeca|midtown|flatiron|west-village|east-village|lower-east-side|upper-east-side|upper-west-side|chinatown|bowery|broadway|bleecker|canal|fulton|atlantic|flatbush|nostrand|bedford|steinway|fordham|ny-10[0-4]|ny-11[1-4])/i;
+			const rejectSuburbRe =
+				/(?:-nj\/?$|new-jersey|-ct\/?$|connecticut|-fl\/?$|florida|westchester|white-plains|yonkers|scarsdale|nassau|suffolk|huntington|garden-city|manhasset|great-neck|hempstead|babylon|smithtown|hoboken|jersey-city|paramus|hackensack|stamford|greenwich|norwalk)/i;
+			const nycUrls = locs
+				.filter((u) => nycSlugRe.test(u) && !rejectSuburbRe.test(u))
+				.slice(0, RIPCO_LIMIT);
+
+			let ripcoMatched = 0;
+			let ripcoGeoMatched = 0;
+			await runPool(nycUrls, 8, async (u) => {
+				const html = await fetchDirectText(u, 8000);
+				if (!html) return;
+				const parsed = parseRipcoListingHtml(html, u);
+				if (!parsed) return;
+				const boroHint = inferBoroughFromText(`${parsed.addressText} ${u}`, null);
+				const candAddrs = extractCandidateAddresses(`${parsed.addressText} ${u}`);
+				let matchedRec = null;
+				for (const addr of candAddrs) {
+					const hit = matchAddressToBbl(addr, boroHint, lookupIndex);
+					if (hit) {
+						matchedRec = hit;
+						break;
+					}
+				}
+				if (!matchedRec && candAddrs.length > 0) {
+					matchedRec = await geoSearch.resolve(candAddrs[0], boroHint);
+					if (matchedRec) ripcoGeoMatched++;
+				} else if (matchedRec) {
+					ripcoMatched++;
+				}
+				if (!matchedRec) return;
+				const entry = buildDirectoryEntry(parsed, matchedRec, 68);
+				byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
+			});
+			geoSearch.flush();
+			console.log(
+				`Phase 1B complete (0 credits): checked ${nycUrls.length}/${locs.length} RIPCO NYC pages -> ${ripcoMatched} local + ${ripcoGeoMatched} GeoSearch matches (${byBblBuckets.size} unique BBLs)`
+			);
+		}
+	}
+
+	// Phase 1C: Targeted non-LoopNet commercial portals & NYC brokerage search queries
 	const supplyQueries = buildSupplyQueries().slice(0, MAX_QUERIES);
 	if (supplyQueries.length > 0) {
-		console.log(`Phase 1: Running ${supplyQueries.length} supply-side NYC retail listing queries...`);
+		console.log(`Phase 1C: Running ${supplyQueries.length} non-LoopNet portal & brokerage search queries...`);
 		let rawCount = 0;
 		let matchedCount = 0;
 		await runPool(supplyQueries, CONCURRENCY, async (qObj) => {
 			const resp = await runContextSearch(qObj.query, 20);
 			totalCredits += resp.credits || 0;
+			creditsByPhase.search += resp.credits || 0;
 			if (resp.creditsRemaining != null) lastCreditsRemaining = resp.creditsRemaining;
 			if (!resp.ok) return;
 			rawCount += resp.results.length;
@@ -1269,10 +1633,12 @@ async function main() {
 				byBblBuckets.set(scored.bbl, mergeCandidateForBbl(byBblBuckets.get(scored.bbl), scored));
 			}
 		});
-		console.log(`Phase 1 complete: ${rawCount} raw results -> ${matchedCount} strict matches (${byBblBuckets.size} unique BBLs)`);
+		console.log(
+			`Phase 1C complete (${creditsByPhase.search} credits): ${rawCount} raw results -> ${matchedCount} strict matches (${byBblBuckets.size} unique BBLs)`
+		);
 	}
 
-	// Phase 2: Targeted high-signal vacant/closed sweep
+	// Phase 2: Borough-balanced rolling vacant/closed sweep (skips reopened/demolished + 21-day cooldown)
 	if (VACANT_LIMIT > 0) {
 		const closingBbls = new Set();
 		if (fs.existsSync(CLOSINGS_PATH)) {
@@ -1283,28 +1649,61 @@ async function main() {
 				// ignore
 			}
 		}
+		const reopenedOrDemoBbls = new Set();
+		if (fs.existsSync(OPENINGS_PATH)) {
+			try {
+				const op = JSON.parse(fs.readFileSync(OPENINGS_PATH, 'utf8'));
+				for (const [bbl, sig] of Object.entries(op.byBbl || {})) {
+					if (sig?.kind === 'reopened' || sig?.kind === 'demolished' || sig?.kind === 'redevelopment') {
+						reopenedOrDemoBbls.add(bbl);
+					}
+				}
+			} catch {
+				// ignore
+			}
+		}
+		let sweepState = { lastCheckedAtByBbl: {} };
+		if (!FRESH && fs.existsSync(SWEEP_STATE_PATH)) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(SWEEP_STATE_PATH, 'utf8'));
+				if (parsed && typeof parsed.lastCheckedAtByBbl === 'object') {
+					sweepState = parsed;
+				}
+			} catch {
+				// ignore
+			}
+		}
 
-		const targets = [...lookupIndex.buildingsByBbl.values()]
-			.filter((b) => b.vacantCount > 0 && !byBblBuckets.has(b.bbl))
+		const candidateVacant = [...lookupIndex.buildingsByBbl.values()]
+			.filter((b) => {
+				if (b.vacantCount <= 0) return false;
+				if (byBblBuckets.has(b.bbl)) return false;
+				if (reopenedOrDemoBbls.has(b.bbl)) return false;
+				const lastChecked = Date.parse(sweepState.lastCheckedAtByBbl[b.bbl] || '') || 0;
+				if (nowMs - lastChecked < SWEEP_COOLDOWN_MS) return false;
+				return true;
+			})
 			.map((b) => ({
 				rec: b,
-				priority:
-					b.vacantCount * 20 +
-					(closingBbls.has(b.bbl) ? 25 : 0) +
-					(b.boroCode === '1' ? 10 : b.boroCode === '3' ? 5 : 0)
-			}))
-			.sort((a, b) => b.priority - a.priority)
-			.slice(0, VACANT_LIMIT);
+				boroCode: b.boroCode,
+				priority: b.vacantCount * 20 + (closingBbls.has(b.bbl) ? 25 : 0)
+			}));
 
-		console.log(`Phase 2: Sweeping top ${targets.length} high-signal vacant/closed buildings...`);
+		const targets = allocateBoroughTargets(candidateVacant, VACANT_LIMIT);
+		console.log(
+			`Phase 2: Sweeping ${targets.length} borough-balanced vacant/closed buildings (skipped ${reopenedOrDemoBbls.size} reopened/demolished)...`
+		);
 		let phase2Hits = 0;
+		const checkedIso = new Date().toISOString();
 		await runPool(targets, CONCURRENCY, async ({ rec }) => {
+			sweepState.lastCheckedAtByBbl[rec.bbl] = checkedIso;
 			const vacAddrs = [...rec.vacantAddresses].slice(0, 2);
 			const primary = vacAddrs[0] || rec.address;
 			const addrExpr = vacAddrs.length >= 2 ? `("${vacAddrs[0]}" OR "${vacAddrs[1]}")` : `"${primary}"`;
 			const q = `${addrExpr} ${rec.borough} New York (retail OR storefront OR "ground floor") (lease OR rent OR available OR sublease)`;
 			const resp = await runContextSearch(q, 10);
 			totalCredits += resp.credits || 0;
+			creditsByPhase.vacant += resp.credits || 0;
 			if (resp.creditsRemaining != null) lastCreditsRemaining = resp.creditsRemaining;
 			if (!resp.ok) return;
 			for (const r of resp.results) {
@@ -1314,16 +1713,22 @@ async function main() {
 				byBblBuckets.set(scored.bbl, mergeCandidateForBbl(byBblBuckets.get(scored.bbl), scored));
 			}
 		});
-		console.log(`Phase 2 complete: +${phase2Hits} additional strict BBL matches`);
+		try {
+			fs.mkdirSync(SCRIPTS_DATA_DIR, { recursive: true });
+			fs.writeFileSync(SWEEP_STATE_PATH, JSON.stringify(sweepState, null, 2) + '\n', 'utf8');
+		} catch {
+			// ignore
+		}
+		console.log(`Phase 2 complete (${creditsByPhase.vacant} credits): +${phase2Hits} additional strict BBL matches`);
 	}
 
-	// Phase 3: Pre-scrape verification & spec/rent/photo enrichment
+	// Phase 3: Economical borough-balanced selective deep LLM enrichment
 	if (SCRAPE_LIMIT > 0) {
-		const toScrape = [...byBblBuckets.entries()]
+		const scrapeCandidates = [...byBblBuckets.entries()]
 			.filter(([, bucket]) => {
 				if (!bucket.best.url) return false;
 				if (RE_ENRICH) return true;
-				return !bucket.best.specs || !bucket.best.specs.summary || !bucket.best.photoUrl;
+				return !bucket.best.specs || !bucket.best.specs.summary;
 			})
 			.map(([bbl, bucket]) => {
 				const bRec = lookupIndex.buildingsByBbl.get(bbl);
@@ -1331,15 +1736,17 @@ async function main() {
 				return {
 					bbl,
 					bucket,
+					boroCode: bbl[0],
 					priority:
-						(bRec?.vacantCount > 0 ? 40 : 0) +
-						(isLoopNetOrCrexi ? 25 : 10) +
-						(bucket.best.askingRent ? 15 : 0) +
-						(!bucket.best.specs ? 20 : 0)
+						(bRec?.vacantCount > 0 ? 50 : 0) +
+						(bRec?.clusterId ? 15 : 0) +
+						(isLoopNetOrCrexi ? 20 : 10) +
+						(bucket.best.askingRent ? 12 : 0) +
+						(!bucket.best.photoUrl ? 8 : 0)
 				};
-			})
-			.sort((a, b) => b.priority - a.priority)
-			.slice(0, SCRAPE_LIMIT);
+			});
+
+		const toScrape = allocateBoroughTargets(scrapeCandidates, SCRAPE_LIMIT);
 
 		console.log(`Phase 3: Pre-scraping & verifying ${toScrape.length} broker listings (HTML photos + LLM summaries)...`);
 		let verifiedCount = 0;
@@ -1350,15 +1757,18 @@ async function main() {
 			const entry = bucket.best;
 			const scrape = await runContextScrape(entry.url);
 			totalCredits += scrape.credits || 0;
+			creditsByPhase.scrape += scrape.credits || 0;
 			if (scrape.creditsRemaining != null) lastCreditsRemaining = scrape.creditsRemaining;
 
 			if (!scrape.ok || !scrape.markdown || scrape.markdown.length < 50) {
 				byBblBuckets.delete(bbl);
+				explicitlyRemovedBbls.add(bbl);
 				purgedCount++;
 				return;
 			}
 
-			const photos = extractListingPhotosFromHtml(scrape.html);
+			const scrapedPhotos = extractListingPhotosFromHtml(scrape.html);
+			const photos = scrapedPhotos.length > 0 ? scrapedPhotos : entry.photos || [];
 			const flyerPdfUrl = extractFlyerPdfUrl(scrape.markdown, entry.url);
 			let rawSpecs = await extractSpecsWithOpenRouter({
 				address: entry.address,
@@ -1384,6 +1794,7 @@ async function main() {
 
 			if (isInvalid) {
 				byBblBuckets.delete(bbl);
+				explicitlyRemovedBbls.add(bbl);
 				purgedCount++;
 				return;
 			}
@@ -1407,12 +1818,13 @@ async function main() {
 				broker: specs.brokerage ?? entry.broker,
 				snippet: specs.summary || entry.snippet,
 				photoUrl: photos[0]?.url ?? entry.photoUrl ?? null,
+				...(photos.length > 0 ? { photos } : {}),
 				ventedForFood: specs.ventedForFood ?? entry.ventedForFood ?? null,
 				specs
 			};
 		});
 		console.log(
-			`Phase 3 complete: ${verifiedCount} verified & enriched (+${newlyPricedCount} newly priced), ${purgedCount} dead/leased/non-retail purged`
+			`Phase 3 complete (${creditsByPhase.scrape} credits): ${verifiedCount} verified & enriched (+${newlyPricedCount} newly priced), ${purgedCount} dead/leased/non-retail purged`
 		);
 	}
 
@@ -1423,17 +1835,44 @@ async function main() {
 	let withPhotosCount = 0;
 	let withSpecsCount = 0;
 	let vacantMatchedCount = 0;
+	let clusterMatchedCount = 0;
+	const boroStats = {
+		'1': { name: 'Manhattan', total: 0, inCluster: 0, dofVacant: 0, withRent: 0, withPhotos: 0 },
+		'3': { name: 'Brooklyn', total: 0, inCluster: 0, dofVacant: 0, withRent: 0, withPhotos: 0 },
+		'4': { name: 'Queens', total: 0, inCluster: 0, dofVacant: 0, withRent: 0, withPhotos: 0 },
+		'2': { name: 'Bronx', total: 0, inCluster: 0, dofVacant: 0, withRent: 0, withPhotos: 0 },
+		'5': { name: 'Staten Island', total: 0, inCluster: 0, dofVacant: 0, withRent: 0, withPhotos: 0 }
+	};
 
 	for (const [bbl, { best, alts }] of byBblBuckets.entries()) {
 		const { score: _dropScore, ...clean } = best;
+		// Keep `photos` only when full `specs.photos` is absent to avoid JSON duplication
+		if (clean.specs?.photos?.length && clean.photos) {
+			delete clean.photos;
+		}
 		const entry = alts.length > 0 ? { ...clean, altUrls: alts } : clean;
 		byBbl[bbl] = entry;
 
-		if (entry.askingRent || entry.monthlyRentUsd || entry.annualPerSqftUsd) withRentCount++;
-		if (entry.photoUrl) withPhotosCount++;
+		const bs = boroStats[bbl[0]];
+		if (bs) bs.total++;
+		if (entry.askingRent || entry.monthlyRentUsd || entry.annualPerSqftUsd) {
+			withRentCount++;
+			if (bs) bs.withRent++;
+		}
+		if (entry.photoUrl) {
+			withPhotosCount++;
+			if (bs) bs.withPhotos++;
+		}
 		if (entry.specs) withSpecsCount++;
 		const bRec = lookupIndex.buildingsByBbl.get(bbl);
-		if (bRec && bRec.vacantCount > 0) vacantMatchedCount++;
+		if (bRec) {
+			clusterMatchedCount++;
+			if (bs) bs.inCluster++;
+			if (bRec.vacantCount > 0) {
+				vacantMatchedCount++;
+				if (bs) bs.dofVacant++;
+			}
+		}
 
 		if (entry.clusterId) {
 			const cb = clusterBuckets.get(entry.clusterId) || {
@@ -1454,6 +1893,16 @@ async function main() {
 		}
 	}
 
+	// Phase 4: Longitudinal history & price-drop tracking
+	const nowIso = new Date().toISOString();
+	const historyOutput = buildListingsHistoryUpdate({
+		prevHistory: prevHistoryData,
+		prevIndex: prevIndexData,
+		currentByBbl: byBbl,
+		explicitlyRemovedBbls,
+		nowIso
+	});
+
 	const clusterStats = {};
 	for (const [cid, cb] of clusterBuckets.entries()) {
 		clusterStats[cid] = {
@@ -1465,16 +1914,31 @@ async function main() {
 	}
 
 	const output = {
-		generatedAt: new Date().toISOString(),
+		generatedAt: nowIso,
 		count: Object.keys(byBbl).length,
 		withRentCount,
 		byBbl,
 		clusterStats
 	};
 
-	fs.writeFileSync(OUT_PATH, JSON.stringify(output, null, 2) + '\n', 'utf8');
+	fs.writeFileSync(OUT_PATH, JSON.stringify(output) + '\n', 'utf8');
+	fs.writeFileSync(HISTORY_PATH, JSON.stringify(historyOutput) + '\n', 'utf8');
+
+	console.log('\n5-Borough Summary:');
+	for (const code of ['1', '3', '4', '2', '5']) {
+		const bs = boroStats[code];
+		console.log(
+			`  ${bs.name.padEnd(14)} total=${String(bs.total).padStart(4)}  inClusters=${String(bs.inCluster).padStart(4)}  dofVacant=${String(bs.dofVacant).padStart(3)}  priced=${String(bs.withRent).padStart(4)}  photos=${String(bs.withPhotos).padStart(4)}`
+		);
+	}
 	console.log(
-		`Wrote ${OUT_PATH}: ${output.count} verified active BBLs (${vacantMatchedCount} DOF-vacant, ${withRentCount} with asking rent, ${withSpecsCount} pre-scraped, ${withPhotosCount} with photos, ${Object.keys(clusterStats).length} clusters). Credits used: ${totalCredits}${lastCreditsRemaining != null ? ` (remaining: ${lastCreditsRemaining})` : ''}.`
+		`\nWrote ${OUT_PATH}: ${output.count} verified active BBLs (${clusterMatchedCount} in 349 clusters, ${vacantMatchedCount} DOF-vacant, ${withRentCount} with asking rent, ${withSpecsCount} LLM-enriched, ${withPhotosCount} with photos, ${Object.keys(clusterStats).length} clusters).`
+	);
+	console.log(
+		`Wrote ${HISTORY_PATH}: ${historyOutput.trackedBbls} tracked BBLs (${historyOutput.priceDropCount} price drops, ${historyOutput.pastListingCount} archived past listings).`
+	);
+	console.log(
+		`Credits used: ${totalCredits} (dir=${creditsByPhase.dir}, search=${creditsByPhase.search}, vacant=${creditsByPhase.vacant}, scrape=${creditsByPhase.scrape}, geoSearch=${geoSearch.getApiCalls()} free calls)${lastCreditsRemaining != null ? ` | Context.dev remaining: ${lastCreditsRemaining}` : ''}.`
 	);
 }
 

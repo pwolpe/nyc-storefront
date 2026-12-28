@@ -9,6 +9,7 @@ import {
 	isBotRequest
 } from '$lib/server/aiGuard';
 import { PersistentCache } from '$lib/server/cache';
+import { recordWindowSignSighting } from '$lib/server/listingsDb';
 import { formatStreetViewAddress, VALID_STREET_VIEW_PANO_RE } from '$lib/streetView';
 import {
 	callOpenRouter,
@@ -342,6 +343,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 						!/^(?:none|n\/a|unreadable|not\s+readable|cannot\s+read|no\s+sign)/i.test(cleaned)
 					) {
 						signageText = cleaned;
+						recordWindowSignSighting({
+							bbl,
+							address: body.address ?? null,
+							borough: body.borough ?? null,
+							signageText: cleaned,
+							captureDate: body.captureDate ?? null
+						});
 					}
 				} catch {
 					// Best-effort sign transcription

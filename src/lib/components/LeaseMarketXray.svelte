@@ -3,7 +3,13 @@
 	import { numFmt } from '$lib/format';
 	import { cachedListingPhotoSrc } from '$lib/listingPhotoUrl';
 	import { buildingHref } from '$lib/urls';
-	import type { LeaseXrayCandidate, LeaseXrayData, NearbyListingComp } from '$lib/types';
+	import type {
+		LeaseXrayCandidate,
+		LeaseXrayData,
+		ListingPricePoint,
+		NearbyListingComp,
+		PastListingRecord
+	} from '$lib/types';
 
 	interface Props {
 		data: LeaseXrayData | null;
@@ -19,6 +25,9 @@
 		nearbyComps?: NearbyListingComp[];
 		corridorMedianPsf?: number | null;
 		corridorListingCount?: number;
+		priceHistory?: ListingPricePoint[];
+		priceDropPct?: number | null;
+		pastListings?: PastListingRecord[];
 		streetViewForLeaseSign?: boolean;
 		streetViewSignText?: string | null;
 		recordedLeaseHint?: string | null;
@@ -44,6 +53,9 @@
 		nearbyComps = [],
 		corridorMedianPsf = null,
 		corridorListingCount = 0,
+		priceHistory = [],
+		priceDropPct = null,
+		pastListings = [],
 		streetViewForLeaseSign = false,
 		streetViewSignText = null,
 		recordedLeaseHint = null,
@@ -256,6 +268,41 @@
 
 	const effectiveCorridorPsf = $derived(data?.corridorMedianPsf ?? corridorMedianPsf ?? null);
 	const effectiveCorridorCount = $derived(data?.corridorListingCount ?? corridorListingCount ?? 0);
+	const effectivePriceHistory = $derived(
+		data?.priceHistory?.length ? data.priceHistory : priceHistory
+	);
+	const effectivePriceDropPct = $derived(data?.priceDropPct ?? priceDropPct ?? null);
+	const effectivePastListings = $derived(
+		(data?.pastListings?.length ? data.pastListings : pastListings).slice(0, 2)
+	);
+
+	const priceCutTooltip = $derived.by(() => {
+		if (effectivePriceHistory.length < 2) return 'Asking rent reduced since first observed';
+		const first = effectivePriceHistory[0];
+		const prevLabel = first.monthlyRentUsd
+			? `${fmtDollars(first.monthlyRentUsd)}/mo`
+			: first.annualPerSqftUsd
+				? `${fmtDollars(first.annualPerSqftUsd)}/SF`
+				: first.askingRent || '';
+		const d = formatListingDateShort(first.date);
+		return prevLabel
+			? `Was ${prevLabel}${d ? ` (${d})` : ''}`
+			: 'Asking rent reduced since first observed';
+	});
+
+	function formatPastRange(p: PastListingRecord): string {
+		const a = formatListingDateShort(p.firstSeenAt);
+		const b = formatListingDateShort(p.removedAt || p.lastSeenAt);
+		if (a && b && a !== b) return `${a}–${b}`;
+		return b || a || '';
+	}
+
+	function formatPastPrice(p: PastListingRecord): string {
+		if (p.monthlyRentUsd) return `${fmtDollars(p.monthlyRentUsd)}/mo`;
+		if (p.annualPerSqftUsd) return `${fmtDollars(p.annualPerSqftUsd)}/SF`;
+		if (p.askingRent) return p.askingRent;
+		return 'Unpriced';
+	}
 
 	// Price spread vs corridor median $/SF/yr (e.g. "+37% vs. corridor median ($99/SF)")
 	const priceSpreadVsCorridor = $derived.by(() => {
@@ -334,6 +381,31 @@
 		lightboxIdx = (lightboxIdx + delta + visiblePhotos.length) % visiblePhotos.length;
 	}
 </script>
+
+{#snippet pastListingsBox()}
+	{#if effectivePastListings.length > 0}
+		<div class="lx-past-box">
+			<span class="lx-sub-k">PREVIOUSLY MARKETED</span>
+			<div class="lx-past-list">
+				{#each effectivePastListings as pl (pl.url)}
+					{@const rng = formatPastRange(pl)}
+					<div class="lx-past-row">
+						<span class="lx-past-price">{formatPastPrice(pl)}</span>
+						{#if pl.sqft}
+							<span class="lx-past-meta">{numFmt(Math.round(pl.sqft))} SF</span>
+						{/if}
+						{#if rng}
+							<span class="lx-past-meta">{rng}</span>
+						{/if}
+						{#if pl.broker}
+							<span class="lx-past-meta">via {pl.broker}</span>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		</div>
+	{/if}
+{/snippet}
 
 {#snippet compsBox()}
 	{#if effectiveComps.length > 0 || effectiveCorridorPsf}
@@ -415,6 +487,7 @@
 		{#if vacantUnitCount > 0 && !isReopenedPostDof}
 			{@render compsBox()}
 		{/if}
+		{@render pastListingsBox()}
 	{:else}
 		<div class="lx-head">
 			<div class="lx-head-left">
@@ -499,6 +572,11 @@
 										{sp?.psfIsBlended ? '~' : ''}{fmtDollars(data.annualPerSqftUsd)}/SF/yr{sp?.psfIsBlended ? ' blended' : ''}
 									</span>
 								{/if}
+								{#if effectivePriceDropPct != null && effectivePriceDropPct <= -3}
+									<span class="lx-cut-pill" title={priceCutTooltip}>
+										Price cut {effectivePriceDropPct}%
+									</span>
+								{/if}
 								{#if priceSpreadVsCorridor}
 									<span class="lx-spread-pill tone-{priceSpreadVsCorridor.tone}">
 										{priceSpreadVsCorridor.label}
@@ -511,6 +589,11 @@
 								{/if}
 							{:else if data.askingRent}
 								<strong class="lx-price-big">{data.askingRent}</strong>
+								{#if effectivePriceDropPct != null && effectivePriceDropPct <= -3}
+									<span class="lx-cut-pill" title={priceCutTooltip}>
+										Price cut {effectivePriceDropPct}%
+									</span>
+								{/if}
 								{#if priceSpreadVsCorridor}
 									<span class="lx-spread-pill tone-{priceSpreadVsCorridor.tone}">
 										{priceSpreadVsCorridor.label}
@@ -542,7 +625,7 @@
 						<div class="lx-actions">
 							{#if showPreScanEnrichBtn}
 								<button type="button" class="lx-secondary-btn lx-btn-action" onclick={onEnrich}>
-									Load specs &amp; photos →
+									{visiblePhotos.length > 0 ? 'Load full summary & terms →' : 'Load specs & photos →'}
 								</button>
 							{/if}
 							{#if sp?.flyerPdfUrl && sp.flyerPdfUrl !== data.url}
@@ -710,6 +793,7 @@
 						</div>
 					{/if}
 
+					{@render pastListingsBox()}
 					{@render compsBox()}
 
 					<div class="lx-outreach">
@@ -918,6 +1002,55 @@
 		font-family: var(--font-mono);
 		font-size: 10.5px;
 		color: #92400e;
+	}
+
+	.lx-cut-pill {
+		display: inline-flex;
+		align-items: center;
+		padding: 2px 7px;
+		border-radius: 999px;
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 700;
+		background: #ecfdf5;
+		color: #065f46;
+		border: 1px solid rgba(5, 150, 105, 0.35);
+		white-space: nowrap;
+	}
+
+	.lx-past-box {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		padding-top: 8px;
+		border-top: 1px dashed var(--rule);
+	}
+
+	.lx-past-list {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.lx-past-row {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		flex-wrap: wrap;
+		font-size: 11.5px;
+		color: var(--ink-soft);
+	}
+
+	.lx-past-price {
+		font-family: var(--font-mono);
+		font-weight: 650;
+		color: var(--ink);
+	}
+
+	.lx-past-meta {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
 	}
 
 	.lx-bar {

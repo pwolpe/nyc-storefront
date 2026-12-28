@@ -137,6 +137,42 @@ export interface PrebakedListingAlt {
 	isPdf?: boolean;
 }
 
+export interface ListingPricePoint {
+	date: string;
+	askingRent: string | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
+}
+
+export interface PastListingRecord {
+	url: string;
+	broker: string | null;
+	askingRent: string | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
+	sqft: number | null;
+	summary?: string | null;
+	firstSeenAt: string;
+	lastSeenAt: string;
+	removedAt: string | null;
+}
+
+export interface ListingsHistoryEntry {
+	firstSeenAt: string;
+	lastSeenAt: string;
+	priceHistory: ListingPricePoint[];
+	priceDropPct?: number | null;
+	pastListings: PastListingRecord[];
+}
+
+export interface ListingsHistoryFile {
+	generatedAt: string;
+	trackedBbls: number;
+	priceDropCount: number;
+	pastListingCount: number;
+	byBbl: Record<string, ListingsHistoryEntry>;
+}
+
 export interface PrebakedListingSignal {
 	bbl: string;
 	address: string;
@@ -156,7 +192,11 @@ export interface PrebakedListingSignal {
 	publishedAt: string | null;
 	costarId: string | null;
 	discoveredAt: string;
+	firstSeenAt?: string;
+	priceDropPct?: number | null;
+	priceHistory?: ListingPricePoint[];
 	photoUrl?: string | null;
+	photos?: ListingPhotoItem[];
 	ventedForFood?: boolean | null;
 	specs?: BuildingListingSpecs | null;
 	altUrls?: PrebakedListingAlt[];
@@ -1094,6 +1134,10 @@ export interface LeaseXrayData {
 	nearbyComps?: NearbyListingComp[];
 	corridorMedianPsf?: number | null;
 	corridorListingCount?: number;
+	priceHistory?: ListingPricePoint[];
+	priceDropPct?: number | null;
+	pastListings?: PastListingRecord[];
+	persistedWindowSign?: { signageText: string; captureDate: string | null; observedAt: string } | null;
 	message?: string;
 }
 
