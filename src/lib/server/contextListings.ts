@@ -25,6 +25,8 @@ export interface ListingLookupInput {
 	managingAgent?: string | null;
 	/** Optional recorded owner name from MapPLUTO/HPD. */
 	ownerName?: string | null;
+	/** Optional legible broker/phone text transcribed from a Street View "For Lease" window sign for 2nd-hop search. */
+	windowSignText?: string | null;
 	/** Optional already-discovered commercial listing URL to scrape directly without re-searching. */
 	listingUrl?: string | null;
 	/** Optional ordered list of pre-discovered candidate URLs (from Stage 1 search) for 404 fallback during Stage 2 scrape. */
@@ -394,6 +396,7 @@ export function validateListingLookupInput(raw: Partial<ListingLookupInput> | nu
 		vacantAddresses: string[];
 		managingAgent: string | null;
 		ownerName: string | null;
+		windowSignText: string | null;
 		listingUrl: string | null;
 		candidateUrls: string[];
 	};
@@ -455,6 +458,11 @@ export function validateListingLookupInput(raw: Partial<ListingLookupInput> | nu
 			? raw.ownerName.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || null
 			: null;
 
+	const windowSignText =
+		typeof raw.windowSignText === 'string'
+			? raw.windowSignText.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || null
+			: null;
+
 	let listingUrl: string | null = null;
 	if (typeof raw.listingUrl === 'string' && raw.listingUrl.trim()) {
 		try {
@@ -508,6 +516,7 @@ export function validateListingLookupInput(raw: Partial<ListingLookupInput> | nu
 			vacantAddresses,
 			managingAgent,
 			ownerName,
+			windowSignText,
 			listingUrl,
 			candidateUrls,
 			deepScrape: raw.deepScrape === true,
@@ -600,12 +609,34 @@ export function buildListingSearchQuery(
 	return `${addrExpr} ${loc} (retail OR storefront OR "ground floor") (lease OR rent OR available OR sublease)`;
 }
 
+export function extractWindowSignSearchTerm(windowSignText: string | null | undefined): string | null {
+	if (!windowSignText) return null;
+	const clean = windowSignText.replace(/\s+/g, ' ').trim();
+	if (clean.length < 4) return null;
+	// Prefer exact phone number (massive precision boost for finding hidden broker flyers)
+	const phoneMatch = clean.match(/(?:\+?1[-.\s]?)?\(?([2-9]\d{2})\)?[-.\s]?(\d{3})[-.\s]?(\d{4})/);
+	if (phoneMatch) return `${phoneMatch[1]}-${phoneMatch[2]}-${phoneMatch[3]}`;
+	// Next prefer a domain/URL on the sign
+	const domainMatch = clean.match(/\b([a-z0-9-]{3,}\.(?:com|nyc|net|org|co|io))\b/i);
+	if (domainMatch) return domainMatch[1].toLowerCase();
+	// Otherwise extract a distinctive broker/firm name (strip generic "for lease / for rent / call" words)
+	const stripped = clean
+		.replace(/\b(?:for\s+(?:lease|rent|sale)|space\s+available|retail|storefront|commercial|call|contact|broker|available|immediately|now)\b/gi, ' ')
+		.replace(/[^a-z0-9&\s'-]/gi, ' ')
+		.replace(/^[-'\s]+|[-'\s]+$/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (stripped.length >= 4 && stripped.length <= 42) return stripped;
+	return null;
+}
+
 export function buildFallbackListingQuery(opts: {
 	address: string;
 	borough: string | null;
 	alternateAddresses: string[];
 	vacantAddresses?: string[];
 	operatorName: string | null;
+	windowSignText?: string | null;
 }): string | null {
 	const loc = opts.borough ? `${opts.borough} NYC` : 'NYC';
 	const shortAddr = abbreviateAddressForQuery(opts.address);
@@ -629,7 +660,12 @@ export function buildFallbackListingQuery(opts: {
 	for (const a of opts.alternateAddresses) pushAlt(a);
 
 	const topAlts = alts.slice(0, 2);
+	const signTerm = extractWindowSignSearchTerm(opts.windowSignText);
 
+	if (signTerm) {
+		const addrGroup = [shortAddr, ...topAlts.slice(0, 1)].map((a) => `"${a}"`).join(' OR ');
+		return `(${addrGroup}) ("${signTerm}" OR retail OR storefront OR flyer) (lease OR commercial OR available) ${loc}`;
+	}
 	if (opts.operatorName && topAlts.length > 0) {
 		const addrGroup = [shortAddr, ...topAlts].map((a) => `"${a}"`).join(' OR ');
 		return `(${addrGroup}) ("${opts.operatorName}" OR retail OR storefront OR flyer) (lease OR commercial OR available) ${loc}`;
@@ -1727,7 +1763,8 @@ export async function lookupVacantStorefrontListings(
 				borough,
 				alternateAddresses,
 				vacantAddresses,
-				operatorName
+				operatorName,
+				windowSignText: input.windowSignText ?? null
 			});
 			if (fallbackQuery) {
 				fallbackSearched = true;

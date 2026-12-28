@@ -16,10 +16,21 @@ import type { LivePulseResponse } from '$lib/server/pulseIndex';
  * while keeping every page (City Map, Cluster, Block, Building, Pulse, Trends)
  * mathematically in sync.
  */
+export interface LiveWindowSign {
+	bbl: string;
+	address: string | null;
+	borough: string | null;
+	clusterId: string | null;
+	signageText: string;
+	captureDate: string | null;
+	observedAt: string;
+}
+
 class LiveSignalsStore {
 	openings = $state<OpeningsIndexFile | null>(null);
 	closings = $state<ClosingsIndexFile | null>(null);
 	listings = $state<ListingsIndexFile | null>(null);
+	windowSigns = $state<Record<string, LiveWindowSign>>({});
 	liveReconciliations = $state<Record<string, LiveReconciliation>>({});
 	livePulse = $state<LivePulseResponse | null>(null);
 	loadedOpenings = $state(false);
@@ -171,12 +182,18 @@ class LiveSignalsStore {
 			})
 				.then((r) =>
 					r.ok
-						? (r.json() as Promise<{ byBbl?: ListingsIndexFile['byBbl'] }>)
+						? (r.json() as Promise<{
+								byBbl?: ListingsIndexFile['byBbl'];
+								windowSigns?: Record<string, LiveWindowSign>;
+							}>)
 						: null
 				)
 				.catch(() => null)
 		])
 			.then(([staticData, liveOverlay]) => {
+				if (liveOverlay?.windowSigns) {
+					this.windowSigns = liveOverlay.windowSigns;
+				}
 				if (staticData || liveOverlay?.byBbl) {
 					const mergedByBbl = {
 						...(staticData?.byBbl ?? {}),

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	CONTEXT_DEV_API_BASE,
 	ContextDevApiError,
+	buildFallbackListingQuery,
 	buildListingSearchQuery,
 	computeDaysOnMarket,
 	dedupeListingCandidates,
@@ -16,6 +17,7 @@ import {
 	extractSearchableOperatorName,
 	extractSpecsDeterministicFromMarkdown,
 	extractSqftFromText,
+	extractWindowSignSearchTerm,
 	lookupVacantStorefrontListings,
 	normalizeScrapedSpecs,
 	parseRentEconomics,
@@ -26,6 +28,7 @@ import {
 import { computeNearbyListingComps } from '../src/lib/server/listingsIndex.ts';
 import {
 	computePriceDropPct,
+	getAllPersistedWindowSigns,
 	getBuildingSqliteHistory,
 	getPersistedLiveListing,
 	markListingRemoved,
@@ -910,6 +913,7 @@ test('SQLite listingsDb persists live discoveries, price cuts, removed listings,
 		assert.equal(hist.priceDropPct, -15);
 		assert.equal(hist.windowSign?.signageText, 'FOR LEASE 212-555-0199');
 		assert.equal(computePriceDropPct(hist.priceHistory), -15);
+		assert.equal(getAllPersistedWindowSigns(db).some((w) => w.bbl === '3023450010'), true);
 
 		markListingRemoved('3023450010', 'https://www.loopnet.com/Listing/210-Bedford-Ave/12345678/', db);
 		const afterRemove = getBuildingSqliteHistory('3023450010', db);
@@ -925,4 +929,22 @@ test('SQLite listingsDb persists live discoveries, price cuts, removed listings,
 			} catch {}
 		}
 	}
+});
+
+test('extractWindowSignSearchTerm and buildFallbackListingQuery turn window-sign phone/broker OCR into 2nd-hop queries', () => {
+	assert.equal(extractWindowSignSearchTerm('KSR 917.210.1101'), '917-210-1101');
+	assert.equal(extractWindowSignSearchTerm('FOR LEASE ripcony.com'), 'ripcony.com');
+	assert.equal(extractWindowSignSearchTerm('For Lease - Meridian Retail'), 'Meridian');
+	assert.equal(extractWindowSignSearchTerm('FOR LEASE SPACE AVAILABLE'), null);
+
+	const q = buildFallbackListingQuery({
+		address: '1709 Amsterdam Ave',
+		borough: 'Manhattan',
+		alternateAddresses: [],
+		operatorName: null,
+		windowSignText: 'KSR 917.210.1101'
+	});
+	assert.ok(q);
+	assert.match(q, /"917-210-1101"/);
+	assert.match(q, /"1709 Amsterdam Ave"/);
 });

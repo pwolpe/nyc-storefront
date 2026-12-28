@@ -11,6 +11,15 @@
 		PastListingRecord
 	} from '$lib/types';
 
+	interface PortfolioLeaseClue {
+		bbl: string;
+		address: string;
+		broker: string | null;
+		askingRent: string | null;
+		monthlyRentUsd: number | null;
+		annualPerSqftUsd: number | null;
+	}
+
 	interface Props {
 		data: LeaseXrayData | null;
 		loading: boolean;
@@ -30,8 +39,11 @@
 		priceHistory?: ListingPricePoint[];
 		priceDropPct?: number | null;
 		pastListings?: PastListingRecord[];
+		portfolioListings?: PortfolioLeaseClue[];
+		preVacancyHints?: string[];
 		streetViewForLeaseSign?: boolean;
 		streetViewSignText?: string | null;
+		streetViewSignDate?: string | null;
 		recordedLeaseHint?: string | null;
 		managingAgentName?: string | null;
 		managingAgentHref?: string | null;
@@ -60,8 +72,11 @@
 		priceHistory = [],
 		priceDropPct = null,
 		pastListings = [],
+		portfolioListings = [],
+		preVacancyHints = [],
 		streetViewForLeaseSign = false,
 		streetViewSignText = null,
+		streetViewSignDate = null,
 		recordedLeaseHint = null,
 		managingAgentName = null,
 		managingAgentHref = null,
@@ -356,11 +371,19 @@
 		return '';
 	});
 
+	const formattedSignDate = $derived(formatListingDateShort(streetViewSignDate));
+	const windowSignPhone = $derived.by(() => {
+		if (!streetViewSignText) return null;
+		const m = streetViewSignText.match(/(?:\+?1[-.\s]?)?\(?([2-9]\d{2})\)?[-.\s]?(\d{3})[-.\s]?(\d{4})/);
+		return m ? `(${m[1]}) ${m[2]}-${m[3]}` : null;
+	});
+
 	const idleSubtitle = $derived.by(() => {
-		if (streetViewForLeaseSign) {
+		if (streetViewForLeaseSign && !isReopenedPostDof) {
+			const dt = formattedSignDate ? ` (${formattedSignDate})` : '';
 			return streetViewSignText
-				? `For Lease sign spotted in Street View (${streetViewSignText})`
-				: 'For Lease sign spotted in Street View — check public broker portals';
+				? `Street View${dt} showed a For Lease sign: ${streetViewSignText}`
+				: `For Lease sign spotted in Street View${dt} — check broker portals & flyers`;
 		}
 		if (isReopenedPostDof) {
 			return 'Reopened post-DOF — check for additional retail availability';
@@ -395,6 +418,52 @@
 		lightboxIdx = (lightboxIdx + delta + visiblePhotos.length) % visiblePhotos.length;
 	}
 </script>
+
+{#snippet portfolioCluesBox()}
+	{#if portfolioListings.length > 0}
+		<div class="lx-past-box">
+			<span class="lx-sub-k">SAME LANDLORD / MANAGER ACTIVELY LISTING</span>
+			<div class="lx-comps-list">
+				{#each portfolioListings.slice(0, 2) as pl (pl.bbl)}
+					<a
+						href={buildingHref(pl.bbl, { address: pl.address })}
+						class="lx-comp-chip"
+						title="{pl.address}{pl.broker ? ` via ${pl.broker}` : ''}"
+					>
+						<strong>{pl.address}</strong>
+						{#if pl.broker}
+							<span class="lx-comp-dist">{pl.broker}</span>
+						{/if}
+						{#if pl.monthlyRentUsd}
+							<span class="lx-comp-rent">{fmtDollars(pl.monthlyRentUsd)}/mo</span>
+						{:else if pl.annualPerSqftUsd}
+							<span class="lx-comp-rent">{fmtDollars(pl.annualPerSqftUsd)}/SF</span>
+						{:else if pl.askingRent}
+							<span class="lx-comp-rent">{pl.askingRent}</span>
+						{/if}
+					</a>
+				{/each}
+			</div>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet windowSignBox()}
+	{#if streetViewForLeaseSign && !isReopenedPostDof}
+		<div class="lx-sign-banner">
+			<strong>Street View window sign{formattedSignDate ? ` (${formattedSignDate})` : ''}:</strong>
+			<span>
+				{streetViewSignText || 'For Lease sign visible on storefront glass (likely pocket-listed or direct by owner).'}
+				{#if streetViewSignText}
+					{' '}— not currently on public portals; this broker or owner may still represent the space.
+				{/if}
+			</span>
+			{#if windowSignPhone}
+				<a href={cleanTelHref(windowSignPhone)} class="lx-contact-pill">{windowSignPhone}</a>
+			{/if}
+		</div>
+	{/if}
+{/snippet}
 
 {#snippet pastListingsBox()}
 	{#if effectivePastListings.length > 0}
@@ -498,9 +567,20 @@
 			</button>
 		</div>
 
+		{#if streetViewForLeaseSign && !isReopenedPostDof && streetViewSignText}
+			{@render windowSignBox()}
+		{/if}
+		{#if preVacancyHints.length > 0 && !isReopenedPostDof}
+			<div class="lx-hints">
+				{#each preVacancyHints as h}
+					<span class="lx-hint-chip">{h}</span>
+				{/each}
+			</div>
+		{/if}
 		{#if vacantUnitCount > 0 && !isReopenedPostDof}
 			{@render compsBox()}
 		{/if}
+		{@render portfolioCluesBox()}
 		{@render pastListingsBox()}
 	{:else}
 		<div class="lx-head">
@@ -787,20 +867,16 @@
 						{/if}
 					</p>
 
-					{#if streetViewForLeaseSign}
-						<div class="lx-sign-banner">
-							<strong>Street View window sign:</strong>
-							<span>
-								{streetViewSignText || 'For Lease sign visible on storefront glass (likely pocket-listed or direct by owner).'}
-							</span>
-						</div>
-					{/if}
+					{@render windowSignBox()}
 
-					{#if offMarketHints.length > 0 || recordedLeaseHint || priorFoodTenant}
+					{#if offMarketHints.length > 0 || preVacancyHints.length > 0 || recordedLeaseHint || priorFoodTenant}
 						<div class="lx-hints">
 							{#if priorFoodTenant}
 								<span class="lx-hint-chip">Prior food-service footprint ({priorFoodTenant} — check gas/venting)</span>
 							{/if}
+							{#each preVacancyHints as h}
+								<span class="lx-hint-chip">{h}</span>
+							{/each}
 							{#if recordedLeaseHint}
 								<span class="lx-hint-chip">{recordedLeaseHint}</span>
 							{/if}
@@ -810,6 +886,7 @@
 						</div>
 					{/if}
 
+					{@render portfolioCluesBox()}
 					{@render pastListingsBox()}
 					{@render compsBox()}
 

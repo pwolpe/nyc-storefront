@@ -13,6 +13,7 @@ import type {
 import {
 	computePriceDropPct,
 	getAllPersistedLiveListings,
+	getAllPersistedWindowSigns,
 	getBuildingSqliteHistory,
 	getPersistedLiveListing,
 	upsertListingSighting,
@@ -23,8 +24,34 @@ let cache: ListingsIndexFile | null = null;
 let loadAttempted = false;
 let historyCache: ListingsHistoryFile | null = null;
 let historyLoadAttempted = false;
+let staticWindowSignsCache: Record<string, PersistedWindowSign> | null = null;
+let staticWindowSignsAttempted = false;
 const runtimeByBbl = new Map<string, PrebakedListingSignal>();
 const MAX_RUNTIME_ENTRIES = 600;
+
+function ensureStaticWindowSignsLoaded(): Record<string, PersistedWindowSign> {
+	if (staticWindowSignsCache) return staticWindowSignsCache;
+	if (staticWindowSignsAttempted) return {};
+	staticWindowSignsAttempted = true;
+	const candidates = [
+		join(process.cwd(), 'static/data/nyc-window-signs.json'),
+		join(process.cwd(), 'build/client/data/nyc-window-signs.json')
+	];
+	for (const p of candidates) {
+		try {
+			const raw = readFileSync(p, 'utf8');
+			const parsed = JSON.parse(raw) as { byBbl?: Record<string, PersistedWindowSign> };
+			if (parsed && parsed.byBbl) {
+				staticWindowSignsCache = parsed.byBbl;
+				return staticWindowSignsCache;
+			}
+		} catch {
+			// try next path
+		}
+	}
+	staticWindowSignsCache = {};
+	return staticWindowSignsCache;
+}
 
 function ensureHistoryLoaded(): ListingsHistoryFile {
 	if (historyCache) return historyCache;
@@ -119,8 +146,16 @@ export function lookupBuildingListingHistory(bbl: string): {
 		priceHistory,
 		priceDropPct: computePriceDropPct(priceHistory) ?? staticEntry?.priceDropPct ?? null,
 		pastListings,
-		windowSign: sqlEntry.windowSign
+		windowSign: sqlEntry.windowSign ?? ensureStaticWindowSignsLoaded()[clean] ?? null
 	};
+}
+
+export function getAllWindowSignsMap(): Record<string, PersistedWindowSign> {
+	const out: Record<string, PersistedWindowSign> = { ...ensureStaticWindowSignsLoaded() };
+	for (const s of getAllPersistedWindowSigns()) {
+		out[s.bbl] = s;
+	}
+	return out;
 }
 
 export function getListingsIndex(): ListingsIndexFile {

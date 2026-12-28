@@ -519,3 +519,42 @@ export function getBuildingSqliteHistory(
 		};
 	}
 }
+
+export function getAllPersistedWindowSigns(
+	dbOverride?: SqliteDatabase | null
+): PersistedWindowSign[] {
+	const byBbl = new Map<string, PersistedWindowSign>();
+	for (const [k, v] of memSigns.entries()) byBbl.set(k, v);
+	const db = dbOverride !== undefined ? dbOverride : getDb();
+	if (db) {
+		try {
+			const rows = db
+				.prepare(
+					'SELECT bbl, address, borough, cluster_id, signage_text, capture_date, observed_at FROM window_signs ORDER BY observed_at DESC LIMIT 1500'
+				)
+				.all() as Array<{
+				bbl: string;
+				address: string | null;
+				borough: string | null;
+				cluster_id: string | null;
+				signage_text: string;
+				capture_date: string | null;
+				observed_at: string;
+			}>;
+			for (const r of rows) {
+				byBbl.set(r.bbl, {
+					bbl: r.bbl,
+					address: r.address,
+					borough: r.borough,
+					clusterId: r.cluster_id,
+					signageText: r.signage_text,
+					captureDate: r.capture_date,
+					observedAt: r.observed_at
+				});
+			}
+		} catch {
+			// fallback to memory map
+		}
+	}
+	return [...byBbl.values()];
+}

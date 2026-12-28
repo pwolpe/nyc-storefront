@@ -482,6 +482,10 @@
 					alternateAddresses,
 					managingAgent,
 					ownerName,
+					windowSignText:
+						(visionAudit?.bbl === targetBbl ? visionAudit.signageText : null) ??
+						persistedWindowSign?.signageText ??
+						null,
 					deepScrape: false
 				})
 			});
@@ -3851,6 +3855,7 @@
 				bbl: d.bbl,
 				address: d.address,
 				borough: d.borough,
+				clusterId: cluster.id,
 				zipcode: d.zipcode,
 				lat: d.lat,
 				lng: d.lng,
@@ -5292,6 +5297,59 @@
 							(visionAudit?.bbl === dossier.bbl ? visionAudit.signageText : null) ??
 							persistedWindowSign?.signageText ??
 							null}
+						{@const resolvedWindowSignDate =
+							(visionAudit?.bbl === dossier.bbl ? visionAudit.captureDate : null) ??
+							persistedWindowSign?.captureDate ??
+							dossier.streetViewDate ??
+							null}
+						{@const portfolioListings = (() => {
+							const byBbl = liveSignals.listings?.byBbl;
+							if (!byBbl || !xray || xray.bbl !== dossier.bbl || !xray.buildings?.length) return [];
+							const out: Array<{
+								bbl: string;
+								address: string;
+								broker: string | null;
+								askingRent: string | null;
+								monthlyRentUsd: number | null;
+								annualPerSqftUsd: number | null;
+							}> = [];
+							for (const pb of xray.buildings) {
+								if (!pb.bbl || pb.bbl === dossier.bbl) continue;
+								const hit = byBbl[pb.bbl];
+								if (!hit) continue;
+								out.push({
+									bbl: hit.bbl,
+									address: hit.address,
+									broker: hit.broker,
+									askingRent: hit.askingRent,
+									monthlyRentUsd: hit.monthlyRentUsd,
+									annualPerSqftUsd: hit.annualPerSqftUsd
+								});
+								if (out.length >= 2) break;
+							}
+							return out;
+						})()}
+						{@const preVacancyHints = (() => {
+							const hints: string[] = [];
+							if (closingSignal?.kind === 'evicted') {
+								hints.push(
+									`City Marshal commercial eviction (${closingSignal.date?.slice(0, 10) || 'recent'}) — space may not have hit broker portals yet`
+								);
+							}
+							const recentPrepPermit = dossier.permits.find((p) => {
+								const yr = parseInt((p.date || '').slice(0, 4), 10);
+								if (!Number.isFinite(yr) || yr < 2025) return false;
+								return /\b(?:storefront|vanilla\s*box|white\s*box|interior\s+demo|retail\s+space|combine\s+retail|commercial\s+space)\b/i.test(
+									`${p.description || ''} ${p.workType || ''}`
+								);
+							});
+							if (recentPrepPermit) {
+								hints.push(
+									`DOB storefront / prep permit (${recentPrepPermit.date.slice(0, 7)}) — landlord prep often precedes listing`
+								);
+							}
+							return hints.slice(0, 2);
+						})()}
 						{@const acrisLease = acrisData?.bbl === dossier.bbl
 							? acrisData.items.find((it) => it.kind === 'lease')
 							: null}
@@ -5330,8 +5388,11 @@
 							priceHistory={listingPriceHistory}
 							priceDropPct={listingPriceDropPct}
 							pastListings={listingPastHistory}
+							{portfolioListings}
+							{preVacancyHints}
 							streetViewForLeaseSign={svForLease}
 							streetViewSignText={resolvedWindowSignText}
+							streetViewSignDate={resolvedWindowSignDate}
 							{recordedLeaseHint}
 							managingAgentName={residentialProfile?.managingAgent?.name ?? null}
 							managingAgentHref={residentialProfile?.managingAgent?.name

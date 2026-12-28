@@ -52,7 +52,7 @@
 	type DateFilter = 'all' | '30d' | '90d';
 	type CorridorMode = 'active' | 'up' | 'down';
 
-	type LeaseFilter = 'all' | 'priced' | 'vented' | 'under10k' | 'price_drop';
+	type LeaseFilter = 'all' | 'priced' | 'vented' | 'under10k' | 'price_drop' | 'window_signs' | 'coming_soon';
 
 	let viewMode = $state<ViewMode>('all');
 	let diningLane = $state<DiningLane>('just_opened');
@@ -124,7 +124,10 @@
 		if (next === 'dining') {
 			untrack(() => ensureDiningRadar());
 		} else if (next === 'leases') {
-			untrack(() => liveSignals.ensureListings());
+			untrack(() => {
+				void liveSignals.ensureListings();
+				void liveSignals.ensureClosings();
+			});
 		}
 		if (typeof window !== 'undefined') {
 			const u = new URL(window.location.href);
@@ -221,6 +224,8 @@
 				qFilter === 'vented' ||
 				qFilter === 'under10k' ||
 				qFilter === 'price_drop' ||
+				qFilter === 'window_signs' ||
+				qFilter === 'coming_soon' ||
 				qFilter === 'all'
 			) {
 				leaseFilter = qFilter;
@@ -233,7 +238,10 @@
 			if (qSearch !== null && qSearch !== untrack(() => search)) {
 				search = qSearch;
 			}
-			untrack(() => liveSignals.ensureListings());
+			untrack(() => {
+				void liveSignals.ensureListings();
+				void liveSignals.ensureClosings();
+			});
 		} else {
 			viewMode = 'all';
 		}
@@ -274,6 +282,64 @@
 		});
 	});
 
+	const filteredWindowSigns = $derived.by(() => {
+		const q = search.trim().toLowerCase();
+		const activeByBbl = liveSignals.listings?.byBbl ?? {};
+		return Object.values(liveSignals.windowSigns)
+			.filter((ws) => {
+				if (activeByBbl[ws.bbl]) return false; // only unlisted pocket spaces
+				if (boroFilter !== 'All' && ws.borough !== boroFilter) return false;
+				if (q) {
+					const cName = ws.clusterId ? clusterById.get(ws.clusterId)?.name || '' : '';
+					const hay = `${ws.address || ''} ${ws.borough || ''} ${cName} ${ws.signageText}`.toLowerCase();
+					if (!hay.includes(q)) return false;
+				}
+				return true;
+			})
+			.sort((a, b) => (b.captureDate || b.observedAt || '').localeCompare(a.captureDate || a.observedAt || ''));
+	});
+
+	const filteredComingSoon = $derived.by(() => {
+		const q = search.trim().toLowerCase();
+		const activeByBbl = liveSignals.listings?.byBbl ?? {};
+		const pts = pulse?.points?.features ?? [];
+		const out: Array<{
+			bbl: string;
+			address: string;
+			borough: string;
+			clusterName: string;
+			label: string;
+			detail: string;
+			date: string;
+			isEviction: boolean;
+		}> = [];
+		const seen = new Set<string>();
+		for (const f of pts) {
+			const p = f.properties;
+			if (!p || p.kind !== 'closed' || !p.bbl || seen.has(p.bbl) || activeByBbl[p.bbl]) continue;
+			const cl = p.cid ? clusterById.get(p.cid) : null;
+			const borough = cl?.borough || 'NYC';
+			const clusterName = cl?.name || '';
+			if (boroFilter !== 'All' && borough !== boroFilter) continue;
+			if (q) {
+				const hay = `${p.address} ${borough} ${clusterName} ${p.label} ${p.detail}`.toLowerCase();
+				if (!hay.includes(q)) continue;
+			}
+			seen.add(p.bbl);
+			out.push({
+				bbl: p.bbl,
+				address: p.address,
+				borough,
+				clusterName,
+				label: p.label,
+				detail: p.detail,
+				date: p.date || '',
+				isEviction: /evict/i.test(p.label)
+			});
+		}
+		return out.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+	});
+
 	const leaseFilterCounts = $derived.by(() => {
 		let priced = 0;
 		let vented = 0;
@@ -285,7 +351,15 @@
 			if (ls.monthlyRentUsd && ls.monthlyRentUsd <= 10000) under10k++;
 			if (ls.priceDropPct != null && ls.priceDropPct <= -3) priceDrop++;
 		}
-		return { all: baseFilteredLeases.length, priced, vented, under10k, priceDrop };
+		return {
+			all: baseFilteredLeases.length,
+			priced,
+			vented,
+			under10k,
+			priceDrop,
+			windowSigns: filteredWindowSigns.length,
+			comingSoon: filteredComingSoon.length
+		};
 	});
 
 	const filteredLeases = $derived.by(() => {
@@ -765,6 +839,38 @@
 									Price cuts ({numFmt(leaseFilterCounts.priceDrop)})
 								</button>
 							{/if}
+							{#if leaseFilterCounts.windowSigns > 0}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={leaseFilter === 'window_signs'}
+									class="fpill"
+									class:active={leaseFilter === 'window_signs'}
+									onclick={() => {
+										leaseFilter = 'window_signs';
+										showCount = 40;
+										syncLeaseUrlParams();
+									}}
+								>
+									Window signs ({numFmt(leaseFilterCounts.windowSigns)})
+								</button>
+							{/if}
+							{#if leaseFilterCounts.comingSoon > 0}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={leaseFilter === 'coming_soon'}
+									class="fpill"
+									class:active={leaseFilter === 'coming_soon'}
+									onclick={() => {
+										leaseFilter = 'coming_soon';
+										showCount = 40;
+										syncLeaseUrlParams();
+									}}
+								>
+									Likely coming soon ({numFmt(leaseFilterCounts.comingSoon)})
+								</button>
+							{/if}
 						</div>
 						<div class="filter-right">
 							<select
@@ -793,6 +899,106 @@
 
 					{#if !liveSignals.loadedListings}
 						<p class="empty">Loading pre-scanned NYC retail leases…</p>
+					{:else if leaseFilter === 'window_signs'}
+						{#if filteredWindowSigns.length === 0}
+							<p class="empty">No unlisted Street View window signs match these filters.</p>
+						{:else}
+							<div class="site-list">
+								{#each filteredWindowSigns.slice(0, showCount) as ws (ws.bbl)}
+									{@const cl = ws.clusterId ? clusterById.get(ws.clusterId) : null}
+									{@const phoneMatch = ws.signageText.match(/(?:\+?1[-.\s]?)?\(?([2-9]\d{2})\)?[-.\s]?(\d{3})[-.\s]?(\d{4})/)}
+									<div class="site-row lease-row">
+										<div class="sr-left-col">
+											<span class="badge kind-for_lease">
+												{ws.captureDate ? `Sign ${ws.captureDate.slice(0, 7)}` : 'Window Sign'}
+											</span>
+										</div>
+										<div class="sr-main">
+											<a
+												href={buildingHref(ws.bbl, { address: ws.address })}
+												class="sr-title"
+												onmouseenter={() => {
+													warmBuilding(ws.bbl);
+													warmResidential(ws.bbl);
+												}}
+											>
+												{ws.address || `BBL ${ws.bbl}`}
+											</a>
+											<span class="sr-meta">
+												{ws.borough || 'NYC'}{#if cl} · {cl.name}{/if} · Spotted on Street View glass (unlisted on portals)
+											</span>
+											<span class="sr-detail">{ws.signageText}</span>
+										</div>
+										<div class="sr-actions">
+											{#if phoneMatch}
+												<a href="tel:+1{phoneMatch[1]}{phoneMatch[2]}{phoneMatch[3]}" class="sr-ext-link">
+													({phoneMatch[1]}) {phoneMatch[2]}-{phoneMatch[3]}
+												</a>
+											{:else}
+												<a href={buildingHref(ws.bbl, { address: ws.address })} class="sr-ext-link">
+													Inspect →
+												</a>
+											{/if}
+										</div>
+									</div>
+								{/each}
+							</div>
+							{#if filteredWindowSigns.length > showCount}
+								{#key showCount}
+									<div class="scroll-sentinel" use:infiniteSentinel={40}>
+										<button type="button" class="load-more" onclick={() => (showCount += 40)}>
+											Loading more window signs… ({numFmt(filteredWindowSigns.length - showCount)} remaining)
+										</button>
+									</div>
+								{/key}
+							{/if}
+						{/if}
+					{:else if leaseFilter === 'coming_soon'}
+						{#if filteredComingSoon.length === 0}
+							<p class="empty">No recent unlisted evictions or closures match these filters.</p>
+						{:else}
+							<div class="site-list">
+								{#each filteredComingSoon.slice(0, showCount) as cs (cs.bbl)}
+									<div class="site-row lease-row">
+										<div class="sr-left-col">
+											<span class="badge kind-closed">
+												{cs.isEviction ? 'Evicted' : 'Closed'}
+											</span>
+										</div>
+										<div class="sr-main">
+											<a
+												href={buildingHref(cs.bbl, { address: cs.address })}
+												class="sr-title"
+												onmouseenter={() => {
+													warmBuilding(cs.bbl);
+													warmResidential(cs.bbl);
+												}}
+											>
+												{cs.address}
+											</a>
+											<span class="sr-meta">
+												{cs.borough} · {cs.clusterName}{#if cs.date} · {formatShortDate(cs.date)}{/if} · No public broker listing yet
+											</span>
+											<span class="sr-detail">{cs.label}{cs.detail ? ` — ${cs.detail}` : ''}</span>
+										</div>
+										<div class="sr-actions">
+											<a href={buildingHref(cs.bbl, { address: cs.address })} class="sr-ext-link">
+												Inspect →
+											</a>
+										</div>
+									</div>
+								{/each}
+							</div>
+							{#if filteredComingSoon.length > showCount}
+								{#key showCount}
+									<div class="scroll-sentinel" use:infiniteSentinel={40}>
+										<button type="button" class="load-more" onclick={() => (showCount += 40)}>
+											Loading more… ({numFmt(filteredComingSoon.length - showCount)} remaining)
+										</button>
+									</div>
+								{/key}
+							{/if}
+						{/if}
 					{:else if filteredLeases.length === 0}
 						<p class="empty">No matching active retail lease listings for these filters.</p>
 					{:else}

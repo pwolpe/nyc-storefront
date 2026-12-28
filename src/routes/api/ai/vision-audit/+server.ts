@@ -55,6 +55,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		bbl?: string;
 		address?: string;
 		borough?: string;
+		clusterId?: string | null;
 		zipcode?: string | null;
 		lat?: number | null;
 		lng?: number | null;
@@ -134,12 +135,12 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	try {
 		const result = await dedupeInFlight(`vision-audit:${cacheKey}`, async () => {
-			// Fetch compact 640x400 Street View JPEG matching the exact validated pano & heading shown to the user
-			const fetchSv = (usePano: boolean) => {
+			// Fetch Street View JPEG matching the exact validated pano & heading shown to the user
+			const fetchSv = (usePano: boolean, size = '640x400', fov = 78) => {
 				const params = new URLSearchParams({
-					size: '640x400',
+					size,
 					scale: '1',
-					fov: '78',
+					fov: String(fov),
 					pitch: String(pitch),
 					return_error_code: 'true',
 					key: mapsKey
@@ -160,8 +161,10 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			};
 
 			let svRes = await fetchSv(Boolean(panoId));
+			let usedPano = Boolean(panoId);
 			if (!svRes.ok && panoId && (location || (body.lat != null && body.lng != null))) {
 				svRes = await fetchSv(false);
+				usedPano = false;
 			}
 			if (!svRes.ok) {
 				return {
@@ -315,14 +318,26 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				);
 			}
 
-			// When a ground-floor "For Lease" / "For Rent" sign is spotted, read ONLY legible broker name / phone / website
+			// When a ground-floor "For Lease" / "For Rent" sign is spotted, fetch a zoomed high-res crop (fov 45)
+			// ONLY for confirmed signs so small brokerage phone numbers & URLs read crisply.
 			let signageText: string | null = null;
 			if ((leaseAns?.noul ?? 0) >= 0.72) {
 				try {
+					let ocrImageUrl = dataUrl;
+					try {
+						const zoomRes = await fetchSv(usedPano, '1024x640', 45);
+						if (zoomRes.ok) {
+							const zoomBuf = Buffer.from(await zoomRes.arrayBuffer());
+							const zoomMime = zoomRes.headers.get('content-type') || 'image/jpeg';
+							ocrImageUrl = `data:${zoomMime};base64,${zoomBuf.toString('base64')}`;
+						}
+					} catch {
+						// Fallback to original wide image
+					}
 					const ocr = await callOpenRouter({
 						apiKey: orKey,
 						model: getFastModel(platform),
-						imageDataUrl: dataUrl,
+						imageDataUrl: ocrImageUrl,
 						system:
 							'You transcribe ONLY legible commercial "For Lease" / "For Rent" / "Space Available" sign details from a street-level photo. Return ONE plain line with brokerage/owner name, phone number, and/or website if clearly readable (max 90 chars). Never guess blurry digits or invent names. If the sign text is unreadable or blurry, reply exactly NONE.',
 						user: `Transcribe any clearly readable brokerage name, phone number, or URL from the ground-floor For Lease / For Rent sign at ${location}.`,
@@ -347,6 +362,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 							bbl,
 							address: body.address ?? null,
 							borough: body.borough ?? null,
+							clusterId: typeof body.clusterId === 'string' ? body.clusterId.trim() || null : null,
 							signageText: cleaned,
 							captureDate: body.captureDate ?? null
 						});

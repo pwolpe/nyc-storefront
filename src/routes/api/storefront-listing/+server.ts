@@ -18,6 +18,7 @@ import {
 } from '$lib/server/contextListings';
 import {
 	findNearbyListingComps,
+	getAllWindowSignsMap,
 	getLivePersistedListingsMap,
 	lookupBuildingListingHistory,
 	lookupPrebakedListing,
@@ -141,10 +142,13 @@ function prescanToLookupResult(hit: PrebakedListingSignal): StorefrontListingLoo
  * for a BBL, plus returns nearest active retail rent comps in the same corridor.
  */
 export const GET: RequestHandler = async ({ url }) => {
-	// Lightweight overlay endpoint for /pulse?view=leases to merge live SQLite user discoveries
+	// Lightweight overlay endpoint for /pulse?view=leases to merge live SQLite user discoveries & window signs
 	if (url.searchParams.get('live') === '1') {
 		return json(
-			{ byBbl: getLivePersistedListingsMap() },
+			{
+				byBbl: getLivePersistedListingsMap(),
+				windowSigns: getAllWindowSignsMap()
+			},
 			{ headers: { 'Cache-Control': 'public, max-age=60, s-maxage=120' } }
 		);
 	}
@@ -383,6 +387,7 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 		vacantAddresses,
 		managingAgent,
 		ownerName,
+		windowSignText,
 		listingUrl,
 		candidateUrls,
 		deepScrape
@@ -480,6 +485,8 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 
 	try {
 		const extractFromMarkdown = createOpenRouterMarkdownExtractor(platform);
+		const effectiveWindowSignText =
+			windowSignText || cachedHistory.windowSign?.signageText || null;
 		const rawResult = await dedupeInFlight(`ctx-listing:${cacheKey}`, () =>
 			lookupVacantStorefrontListings(
 				{
@@ -490,6 +497,7 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 					vacantAddresses,
 					managingAgent,
 					ownerName,
+					windowSignText: effectiveWindowSignText,
 					listingUrl,
 					candidateUrls,
 					deepScrape
