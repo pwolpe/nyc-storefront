@@ -127,6 +127,7 @@
 			untrack(() => {
 				void liveSignals.ensureListings();
 				void liveSignals.ensureClosings();
+				void liveSignals.ensureLiveReconciliations();
 			});
 		}
 		if (typeof window !== 'undefined') {
@@ -241,6 +242,7 @@
 			untrack(() => {
 				void liveSignals.ensureListings();
 				void liveSignals.ensureClosings();
+				void liveSignals.ensureLiveReconciliations();
 			});
 		} else {
 			viewMode = 'all';
@@ -260,12 +262,24 @@
 
 	const allPreScannedLeases = $derived.by(() => {
 		const byBbl = liveSignals.listings?.byBbl ?? {};
-		return Object.values(byBbl).sort((a, b) => {
-			const pa = a.monthlyRentUsd || a.annualPerSqftUsd || a.askingRent ? 2 : a.photoUrl ? 1 : 0;
-			const pb = b.monthlyRentUsd || b.annualPerSqftUsd || b.askingRent ? 2 : b.photoUrl ? 1 : 0;
-			if (pb !== pa) return pb - pa;
-			return (b.discoveredAt || '').localeCompare(a.discoveredAt || '');
-		});
+		const recs = liveSignals.liveReconciliations;
+		return Object.values(byBbl)
+			.filter((ls) => {
+				const rec = recs[ls.bbl];
+				if (!rec) return true;
+				if (rec.status === 'demolished' || rec.status === 'redevelopment') return false;
+				// If a storefront was verified reopened AFTER this listing was last observed, drop it
+				if (rec.status === 'reopened' && rec.verifiedAt && ls.discoveredAt && rec.verifiedAt > ls.discoveredAt) {
+					return false;
+				}
+				return true;
+			})
+			.sort((a, b) => {
+				const pa = a.monthlyRentUsd || a.annualPerSqftUsd || a.askingRent ? 2 : a.photoUrl ? 1 : 0;
+				const pb = b.monthlyRentUsd || b.annualPerSqftUsd || b.askingRent ? 2 : b.photoUrl ? 1 : 0;
+				if (pb !== pa) return pb - pa;
+				return (b.discoveredAt || '').localeCompare(a.discoveredAt || '');
+			});
 	});
 
 	// Base borough + search filter (so filter pill counts update dynamically!)

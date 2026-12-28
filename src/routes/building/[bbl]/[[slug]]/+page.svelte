@@ -432,6 +432,9 @@
 				stage2Data.candidates = stage1Data.candidates.filter((c) => !deadPrimary || c.url !== deadPrimary);
 			}
 			leaseXrayClientCache.set(targetBbl, stage2Data);
+			if (stage2Data.status === 'off_market') {
+				liveSignals.markListingRemoved(targetBbl);
+			}
 			if (dossier?.bbl === targetBbl) {
 				contextListing = stage2Data;
 			}
@@ -499,6 +502,9 @@
 			}
 			stage1Data = parseLeasePayload(payload, targetBbl, targetAddress, targetBorough);
 			contextListing = stage1Data;
+			if (stage1Data.status === 'off_market') {
+				liveSignals.markListingRemoved(targetBbl);
+			}
 
 			// If server returned a cached Stage 2 result, or building is off-market, we're completely done!
 			if (stage1Data.deepScraped || stage1Data.status !== 'for_lease' || !stage1Data.url) {

@@ -31,6 +31,8 @@ import {
 	getAllPersistedWindowSigns,
 	getBuildingSqliteHistory,
 	getPersistedLiveListing,
+	getRecentlyRemovedBbls,
+	markBblListingsRemoved,
 	markListingRemoved,
 	openSqliteAt,
 	recordWindowSignSighting,
@@ -919,6 +921,35 @@ test('SQLite listingsDb persists live discoveries, price cuts, removed listings,
 		const afterRemove = getBuildingSqliteHistory('3023450010', db);
 		assert.equal(afterRemove.pastListings.length, 1);
 		assert.ok(afterRemove.pastListings[0].removedAt);
+		assert.equal(getRecentlyRemovedBbls(db).includes('3023450010'), true);
+
+		// Static-only listing verified off-market creates a tombstone + archives immediately to pastListings
+		markBblListingsRemoved(
+			'4004520001',
+			{
+				bbl: '4004520001',
+				address: '44-15 Vernon Blvd',
+				borough: 'Queens',
+				clusterId: 'c-1',
+				lat: 40.75,
+				lng: -73.95,
+				url: 'https://www.loopnet.com/Listing/44-15-Vernon-Blvd/11111111/',
+				title: '44-15 Vernon Blvd Retail',
+				broker: 'LoopNet',
+				askingRent: '$12,917/mo',
+				sqft: 2500,
+				monthlyRentUsd: 12917,
+				annualPerSqftUsd: 62,
+				snippet: 'Retail space',
+				isPdf: false,
+				publishedAt: null,
+				costarId: '11111111',
+				discoveredAt: '2026-12-01T00:00:00Z'
+			},
+			db
+		);
+		assert.equal(getRecentlyRemovedBbls(db).includes('4004520001'), true);
+		assert.equal(getBuildingSqliteHistory('4004520001', db).pastListings.length, 1);
 	} finally {
 		try {
 			db.close?.();

@@ -20,9 +20,11 @@ import {
 	findNearbyListingComps,
 	getAllWindowSignsMap,
 	getLivePersistedListingsMap,
+	getRemovedListingBbls,
 	lookupBuildingListingHistory,
 	lookupPrebakedListing,
-	recordLiveListingHit
+	recordLiveListingHit,
+	recordLiveListingRemoved
 } from '$lib/server/listingsIndex';
 import { callOpenRouter, getFastModel, getOpenRouterKey } from '$lib/server/openrouter';
 import type { PrebakedListingSignal } from '$lib/types';
@@ -142,12 +144,13 @@ function prescanToLookupResult(hit: PrebakedListingSignal): StorefrontListingLoo
  * for a BBL, plus returns nearest active retail rent comps in the same corridor.
  */
 export const GET: RequestHandler = async ({ url }) => {
-	// Lightweight overlay endpoint for /pulse?view=leases to merge live SQLite user discoveries & window signs
+	// Lightweight overlay endpoint for /pulse?view=leases to merge live SQLite user discoveries, window signs & removals
 	if (url.searchParams.get('live') === '1') {
 		return json(
 			{
 				byBbl: getLivePersistedListingsMap(),
-				windowSigns: getAllWindowSignsMap()
+				windowSigns: getAllWindowSignsMap(),
+				removedBbls: getRemovedListingBbls()
 			},
 			{ headers: { 'Cache-Control': 'public, max-age=60, s-maxage=120' } }
 		);
@@ -560,6 +563,13 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 				ventedForFood: result.specs?.ventedForFood ?? null,
 				specs: result.specs ?? null
 			});
+		} else if (result.status === 'off_market' && bbl) {
+			// If a previously listed space was live-verified as leased / off-market / 404,
+			// immediately remove it from live Pulse overlays and archive it to "Previously Marketed".
+			const existing = lookupPrebakedListing(bbl);
+			if (existing || listingUrl) {
+				recordLiveListingRemoved(bbl, existing);
+			}
 		}
 		const postHistory = bbl
 			? lookupBuildingListingHistory(bbl)

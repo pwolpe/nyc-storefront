@@ -43,6 +43,7 @@ let dbInitAttempted = false;
 
 // In-memory fallback when sqlite isn't available
 const memListings = new Map<string, PrebakedListingSignal>();
+const memRemovedBbls = new Set<string>();
 const memSigns = new Map<string, PersistedWindowSign>();
 
 function getDb(overridePath?: string): SqliteDatabase | null {
@@ -156,6 +157,7 @@ export function upsertListingSighting(
 	const nowIso = new Date().toISOString();
 
 	memListings.set(cleanBbl, { ...entry, bbl: cleanBbl });
+	memRemovedBbls.delete(cleanBbl);
 
 	const db = dbOverride !== undefined ? dbOverride : getDb();
 	if (!db) return;
@@ -250,15 +252,109 @@ export function markListingRemoved(
 ): void {
 	const cleanBbl = (bbl || '').split('.')[0].trim();
 	if (!cleanBbl || !url) return;
+	const nowIso = new Date().toISOString();
+	memListings.delete(cleanBbl);
+	memRemovedBbls.add(cleanBbl);
 	const db = dbOverride !== undefined ? dbOverride : getDb();
 	if (!db) return;
 	try {
 		db.prepare(
 			"UPDATE listings SET status = 'removed', removed_at = COALESCE(removed_at, ?) WHERE bbl = ? AND url = ?"
-		).run(new Date().toISOString(), cleanBbl, url);
+		).run(nowIso, cleanBbl, url);
 	} catch {
 		// Non-fatal
 	}
+}
+
+/**
+ * Marks all listings for a BBL as removed/leased in SQLite (inserting an archived
+ * tombstone row from `fallbackEntry` if the listing previously only lived in static JSON).
+ */
+export function markBblListingsRemoved(
+	bbl: string,
+	fallbackEntry?: PrebakedListingSignal | null,
+	dbOverride?: SqliteDatabase | null
+): void {
+	const cleanBbl = (bbl || '').split('.')[0].trim();
+	if (!cleanBbl) return;
+	const nowIso = new Date().toISOString();
+	memListings.delete(cleanBbl);
+	memRemovedBbls.add(cleanBbl);
+	const db = dbOverride !== undefined ? dbOverride : getDb();
+	if (!db) return;
+	try {
+		db.prepare(
+			"UPDATE listings SET status = 'removed', removed_at = COALESCE(removed_at, ?) WHERE bbl = ? AND status = 'active'"
+		).run(nowIso, cleanBbl);
+		if (fallbackEntry?.url) {
+			db.prepare(`
+				INSERT INTO listings (
+					bbl, url, address, borough, cluster_id, lat, lng, broker, source, status,
+					asking_rent, monthly_rent_usd, annual_psf_usd, sqft, photo_url, vented_for_food,
+					payload_json, first_seen_at, last_seen_at, removed_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'prescan', 'removed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(bbl, url) DO UPDATE SET
+					status = 'removed',
+					removed_at = COALESCE(listings.removed_at, excluded.removed_at)
+			`).run(
+				cleanBbl,
+				fallbackEntry.url,
+				fallbackEntry.address || null,
+				fallbackEntry.borough || null,
+				fallbackEntry.clusterId || null,
+				fallbackEntry.lat ?? null,
+				fallbackEntry.lng ?? null,
+				fallbackEntry.broker || null,
+				fallbackEntry.askingRent || null,
+				fallbackEntry.monthlyRentUsd ?? null,
+				fallbackEntry.annualPerSqftUsd ?? null,
+				fallbackEntry.sqft ?? null,
+				fallbackEntry.photoUrl || null,
+				fallbackEntry.ventedForFood === true ? 1 : fallbackEntry.ventedForFood === false ? 0 : null,
+				JSON.stringify({ ...fallbackEntry, bbl: cleanBbl }),
+				fallbackEntry.firstSeenAt || fallbackEntry.discoveredAt || nowIso,
+				fallbackEntry.discoveredAt || nowIso,
+				nowIso
+			);
+		}
+	} catch {
+		// Non-fatal
+	}
+}
+
+/**
+ * Returns BBLs whose latest listing record in SQLite is marked `removed` (leased/off-market)
+ * with no active listing newer than the removal, so static JSON overlays immediately hide them.
+ */
+export function getRecentlyRemovedBbls(dbOverride?: SqliteDatabase | null): string[] {
+	const removed = new Set<string>(memRemovedBbls);
+	const db = dbOverride !== undefined ? dbOverride : getDb();
+	if (db) {
+		try {
+			const rows = db
+				.prepare(`
+					SELECT bbl FROM listings
+					GROUP BY bbl
+					HAVING SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) = 0
+					   AND SUM(CASE WHEN status = 'removed' THEN 1 ELSE 0 END) > 0
+					LIMIT 1500
+				`)
+				.all() as Array<{ bbl: string }>;
+			for (const r of rows) {
+				if (r.bbl) removed.add(r.bbl);
+			}
+			// Any BBL that currently has an active row in SQLite is NOT removed
+			const activeRows = db
+				.prepare("SELECT DISTINCT bbl FROM listings WHERE status = 'active'")
+				.all() as Array<{ bbl: string }>;
+			for (const r of activeRows) {
+				if (r.bbl) removed.delete(r.bbl);
+			}
+		} catch {
+			// fallback to memory set
+		}
+	}
+	return [...removed];
 }
 
 export function recordWindowSignSighting(

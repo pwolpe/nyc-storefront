@@ -384,7 +384,7 @@ export function buildListingsHistoryUpdate({
 }) {
 	const today = nowIso.slice(0, 10);
 	const nowMs = Date.parse(nowIso) || Date.now();
-	const ARCHIVE_AFTER_MS = 1000 * 60 * 60 * 24 * 10;
+	const ARCHIVE_AFTER_MS = 1000 * 60 * 60 * 24 * 7;
 
 	const prevHistoryByBbl = prevHistory?.byBbl || {};
 	const prevIndexByBbl = prevIndex?.byBbl || {};

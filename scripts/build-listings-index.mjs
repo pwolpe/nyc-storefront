@@ -76,7 +76,7 @@ const VACANT_LIMIT = VACANT_LIMIT_ARG ? Math.max(0, parseInt(VACANT_LIMIT_ARG.sp
 const SCRAPE_LIMIT_ARG = process.argv.find((a) => a.startsWith('--scrape-limit='));
 const SCRAPE_LIMIT = SCRAPE_LIMIT_ARG ? Math.max(0, parseInt(SCRAPE_LIMIT_ARG.split('=')[1], 10) || 0) : 80;
 const CONCURRENCY = 6;
-const MAX_ENTRY_AGE_MS = 1000 * 60 * 60 * 24 * 18; // prune stale entries after 18 days
+const MAX_ENTRY_AGE_MS = 1000 * 60 * 60 * 24 * 7; // expire listings not re-observed within 7 days (~2 missed twice-weekly runs)
 const SWEEP_COOLDOWN_MS = 1000 * 60 * 60 * 24 * 21; // avoid re-sweeping same vacant BBL within 21 days
 
 const BORO_CODE_TO_NAME = {

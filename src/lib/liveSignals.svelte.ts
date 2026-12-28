@@ -185,6 +185,7 @@ class LiveSignalsStore {
 						? (r.json() as Promise<{
 								byBbl?: ListingsIndexFile['byBbl'];
 								windowSigns?: Record<string, LiveWindowSign>;
+								removedBbls?: string[];
 							}>)
 						: null
 				)
@@ -199,6 +200,13 @@ class LiveSignalsStore {
 						...(staticData?.byBbl ?? {}),
 						...(liveOverlay?.byBbl ?? {})
 					};
+					// Strip any BBL live-verified as leased / off-market in SQLite
+					if (Array.isArray(liveOverlay?.removedBbls)) {
+						const liveActive = liveOverlay?.byBbl ?? {};
+						for (const rb of liveOverlay.removedBbls) {
+							if (!liveActive[rb]) delete mergedByBbl[rb];
+						}
+					}
 					let withRentCount = 0;
 					for (const item of Object.values(mergedByBbl)) {
 						if (item.askingRent || item.monthlyRentUsd || item.annualPerSqftUsd) {
@@ -244,6 +252,24 @@ class LiveSignalsStore {
 		};
 		// Refresh citywide pulse rollup so Map, Pulse, Trends & Cluster comparisons stay in sync
 		void this.ensurePulse(fetch, true);
+	}
+
+	markListingRemoved(bbl: string | null | undefined): void {
+		if (!bbl || !this.listings?.byBbl) return;
+		const clean = bbl.split('.')[0].trim();
+		if (!clean || !(clean in this.listings.byBbl)) return;
+		const nextByBbl = { ...this.listings.byBbl };
+		delete nextByBbl[clean];
+		let withRentCount = 0;
+		for (const item of Object.values(nextByBbl)) {
+			if (item.askingRent || item.monthlyRentUsd || item.annualPerSqftUsd) withRentCount++;
+		}
+		this.listings = {
+			...this.listings,
+			count: Object.keys(nextByBbl).length,
+			withRentCount,
+			byBbl: nextByBbl
+		};
 	}
 
 	remove(bbl: string | null | undefined): void {

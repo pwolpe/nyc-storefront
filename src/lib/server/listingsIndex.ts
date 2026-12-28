@@ -16,6 +16,8 @@ import {
 	getAllPersistedWindowSigns,
 	getBuildingSqliteHistory,
 	getPersistedLiveListing,
+	getRecentlyRemovedBbls,
+	markBblListingsRemoved,
 	upsertListingSighting,
 	type PersistedWindowSign
 } from './listingsDb.ts';
@@ -110,7 +112,27 @@ function ensureLoaded(): ListingsIndexFile {
 export function lookupPrebakedListing(bbl: string): PrebakedListingSignal | null {
 	const clean = (bbl || '').split('.')[0].trim();
 	if (!clean) return null;
-	return runtimeByBbl.get(clean) ?? getPersistedLiveListing(clean) ?? ensureLoaded().byBbl[clean] ?? null;
+	if (runtimeByBbl.has(clean)) return runtimeByBbl.get(clean) ?? null;
+	const persisted = getPersistedLiveListing(clean);
+	if (persisted) return persisted;
+	// If this BBL was live-verified as leased/off-market in SQLite, suppress stale static index hits
+	if (getRecentlyRemovedBbls().includes(clean)) return null;
+	return ensureLoaded().byBbl[clean] ?? null;
+}
+
+export function getRemovedListingBbls(): string[] {
+	return getRecentlyRemovedBbls();
+}
+
+export function recordLiveListingRemoved(
+	bbl: string,
+	fallbackEntry?: PrebakedListingSignal | null
+): void {
+	const clean = (bbl || '').split('.')[0].trim();
+	if (!clean) return;
+	const staticEntry = fallbackEntry ?? runtimeByBbl.get(clean) ?? ensureLoaded().byBbl[clean] ?? null;
+	runtimeByBbl.delete(clean);
+	markBblListingsRemoved(clean, staticEntry);
 }
 
 export function lookupBuildingListingHistory(bbl: string): {
