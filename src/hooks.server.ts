@@ -1,5 +1,8 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit';
 import { dev } from '$app/environment';
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
+
+const COMPRESSIBLE_CT_RE = /^(?:text\/(?:html|plain|css|javascript|xml|csv)|application\/(?:json|javascript|xml|ld\+json|manifest\+json)|image\/svg\+xml)/i;
 
 export const handle: Handle = async ({ event, resolve }) => {
 	const start = performance.now();
@@ -16,6 +19,57 @@ export const handle: Handle = async ({ event, resolve }) => {
 	if (path.startsWith('/api/')) {
 		const dur = Math.round((performance.now() - start) * 10) / 10;
 		response.headers.set('Server-Timing', `app;dur=${dur}`);
+	}
+
+	// Compress dynamic SSR HTML & JSON responses for external browser requests
+	// (adapter-node only pre-compresses static/ files; Railway proxy passes dynamic Node responses through uncompressed).
+	// Skip internal SSR subrequests, SSE streams, small payloads, and already-encoded responses.
+	if (
+		!dev &&
+		!event.isSubRequest &&
+		event.request.method !== 'HEAD' &&
+		response.status >= 200 &&
+		response.status !== 204 &&
+		response.status !== 304 &&
+		!response.headers.has('content-encoding')
+	) {
+		const ct = response.headers.get('content-type') || '';
+		const accept = event.request.headers.get('accept-encoding') || '';
+		const useBr = /\bbr\b/i.test(accept);
+		const useGzip = !useBr && /\bgzip\b/i.test(accept);
+		if ((useBr || useGzip) && COMPRESSIBLE_CT_RE.test(ct) && !ct.includes('text/event-stream')) {
+			const rawBuf = Buffer.from(await response.arrayBuffer());
+			if (rawBuf.byteLength >= 1024) {
+				const compressed = useBr
+					? brotliCompressSync(rawBuf, {
+							params: {
+								[zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+								[zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT
+							}
+						})
+					: gzipSync(rawBuf, { level: 6 });
+				const headers = new Headers(response.headers);
+				headers.set('content-encoding', useBr ? 'br' : 'gzip');
+				headers.set('content-length', String(compressed.byteLength));
+				const prevVary = headers.get('vary');
+				if (!prevVary) {
+					headers.set('vary', 'Accept-Encoding');
+				} else if (!/\baccept-encoding\b/i.test(prevVary)) {
+					headers.set('vary', `${prevVary}, Accept-Encoding`);
+				}
+				return new Response(compressed, {
+					status: response.status,
+					statusText: response.statusText,
+					headers
+				});
+			}
+			// Re-wrap small buffer since we already consumed the body stream
+			return new Response(rawBuf, {
+				status: response.status,
+				statusText: response.statusText,
+				headers: response.headers
+			});
+		}
 	}
 
 	return response;
