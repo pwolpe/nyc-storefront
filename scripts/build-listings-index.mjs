@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
 	buildListingsHistoryUpdate,
+	parseFriedlandListingHtml,
 	parseLoopNetDirectoryHtml,
 	parseRipcoListingHtml
 } from './lib/listingParsers.mjs';
@@ -35,6 +36,7 @@ const CLUSTERS_DIR = path.join(DATA_DIR, 'clusters');
 const CLOSINGS_PATH = path.join(DATA_DIR, 'nyc-closings-index.json');
 const OPENINGS_PATH = path.join(DATA_DIR, 'nyc-openings-index.json');
 const OUT_PATH = path.join(DATA_DIR, 'nyc-listings-index.json');
+const LITE_OUT_PATH = path.join(DATA_DIR, 'nyc-listings-lite.json');
 const HISTORY_PATH = path.join(DATA_DIR, 'nyc-listings-history.json');
 const SCRIPTS_DATA_DIR = path.join(ROOT, 'scripts', 'data');
 const GEOSEARCH_CACHE_PATH = path.join(SCRIPTS_DATA_DIR, 'geosearch-bbl-cache.json');
@@ -62,10 +64,13 @@ const FRESH = process.argv.includes('--fresh');
 const RE_ENRICH = process.argv.includes('--re-enrich');
 const DIR_PAGES_ARG = process.argv.find((a) => a.startsWith('--dir-pages='));
 const DIR_PAGES = DIR_PAGES_ARG ? Math.max(0, parseInt(DIR_PAGES_ARG.split('=')[1], 10) || 0) : 60;
+const ZIP_SWEEP_ARG = process.argv.find((a) => a.startsWith('--zip-sweep='));
+const ZIP_SWEEP = ZIP_SWEEP_ARG ? ZIP_SWEEP_ARG.split('=')[1].toLowerCase() : 'off';
+const INCLUDE_RESTAURANTS = process.argv.includes('--restaurants') || ZIP_SWEEP !== 'off';
 const RIPCO_LIMIT_ARG = process.argv.find((a) => a.startsWith('--ripco-limit='));
-const RIPCO_LIMIT = RIPCO_LIMIT_ARG ? Math.max(0, parseInt(RIPCO_LIMIT_ARG.split('=')[1], 10) || 0) : 120;
+const RIPCO_LIMIT = RIPCO_LIMIT_ARG ? Math.max(0, parseInt(RIPCO_LIMIT_ARG.split('=')[1], 10) || 0) : 400;
 const MAX_QUERIES_ARG = process.argv.find((a) => a.startsWith('--max-queries='));
-const MAX_QUERIES = MAX_QUERIES_ARG ? Math.max(0, parseInt(MAX_QUERIES_ARG.split('=')[1], 10) || 0) : 35;
+const MAX_QUERIES = MAX_QUERIES_ARG ? Math.max(0, parseInt(MAX_QUERIES_ARG.split('=')[1], 10) || 0) : 50;
 const VACANT_LIMIT_ARG = process.argv.find((a) => a.startsWith('--vacant-limit='));
 const VACANT_LIMIT = VACANT_LIMIT_ARG ? Math.max(0, parseInt(VACANT_LIMIT_ARG.split('=')[1], 10) || 0) : 60;
 const SCRAPE_LIMIT_ARG = process.argv.find((a) => a.startsWith('--scrape-limit='));
@@ -659,48 +664,120 @@ function matchAddressToBbl(candAddr, boroHint, { exactLookup, rangeLookup }) {
 	return null;
 }
 
+function getNycLoopNetZipTargets(mode) {
+	// Complete NYC commercial ZIP list with exact USPS city slugs required by LoopNet URLs
+	const all = [
+		// Manhattan (42 commercial ZIPs)
+		...['10001','10002','10003','10004','10005','10006','10007','10009','10010','10011','10012','10013','10014','10016','10017','10018','10019','10020','10021','10022','10023','10024','10025','10026','10027','10028','10029','10030','10031','10032','10033','10034','10035','10036','10037','10038','10039','10040','10065','10075','10128','10044'].map(
+			(z) => ({ slug: `new-york-ny-${z}`, boro: '1', zip: z, core: ['10001','10002','10003','10010','10011','10012','10013','10014','10016','10017','10018','10019','10021','10022','10023','10024','10025','10027','10028','10029','10036','10038','10065','10128'].includes(z) })
+		),
+		// Brooklyn (37 commercial ZIPs)
+		...['11201','11203','11204','11205','11206','11207','11208','11209','11210','11211','11212','11213','11214','11215','11216','11217','11218','11219','11220','11221','11222','11223','11224','11225','11226','11228','11229','11230','11231','11232','11233','11234','11235','11236','11237','11238','11249'].map(
+			(z) => ({ slug: `brooklyn-ny-${z}`, boro: '3', zip: z, core: ['11201','11205','11206','11209','11211','11215','11216','11217','11220','11221','11222','11225','11226','11231','11237','11238','11249'].includes(z) })
+		),
+		// Queens (38 USPS neighborhood-ZIPs)
+		...[
+			['long-island-city','11101',true],['astoria','11102',true],['astoria','11103',true],['sunnyside','11104',true],['astoria','11105',true],['astoria','11106',true],
+			['flushing','11354',true],['flushing','11355',true],['college-point','11356',false],['whitestone','11357',false],['flushing','11358',false],
+			['bayside','11361',false],['fresh-meadows','11365',false],['corona','11368',true],['east-elmhurst','11369',false],['east-elmhurst','11370',false],
+			['jackson-heights','11372',true],['elmhurst','11373',true],['rego-park','11374',true],['forest-hills','11375',true],['woodside','11377',true],
+			['maspeth','11378',false],['middle-village','11379',false],['ridgewood','11385',true],
+			['st-albans','11412',false],['howard-beach','11414',false],['kew-gardens','11415',false],['ozone-park','11416',false],['ozone-park','11417',false],
+			['richmond-hill','11418',true],['south-richmond-hill','11419',false],['south-ozone-park','11420',false],['woodhaven','11421',false],
+			['bellerose','11426',false],['queens-village','11428',false],['jamaica','11432',true],['jamaica','11433',false],['jamaica','11435',true],
+			['far-rockaway','11691',false],['rockaway-park','11694',false]
+		].map(([city, z, core]) => ({ slug: `${city}-ny-${z}`, boro: '4', zip: z, core })),
+		// Bronx (25 commercial ZIPs)
+		...['10451','10452','10453','10454','10455','10456','10457','10458','10459','10460','10461','10462','10463','10464','10465','10466','10467','10468','10469','10470','10471','10472','10473','10474','10475'].map(
+			(z) => ({ slug: `bronx-ny-${z}`, boro: '2', zip: z, core: ['10451','10452','10453','10454','10455','10457','10458','10461','10462','10463','10467','10468'].includes(z) })
+		),
+		// Staten Island (12 commercial ZIPs)
+		...['10301','10302','10303','10304','10305','10306','10307','10308','10309','10310','10312','10314'].map(
+			(z) => ({ slug: `staten-island-ny-${z}`, boro: '5', zip: z, core: ['10301','10304','10305','10306','10310','10314'].includes(z) })
+		)
+	];
+	return mode === 'core' ? all.filter((x) => x.core) : all;
+}
+
 function buildSupplyQueries() {
 	const queries = [];
 	const add = (query, boro = null, tag = '') => queries.push({ query, boro, tag });
 
-	// Non-LoopNet commercial portals (LoopNet itself is now crawled directly via paginated 5-borough directories in Phase 1A!)
-	add('site:crexi.com/lease/properties "New York, NY" retail storefront', '1', 'crexi:MN1');
-	add('site:crexi.com/lease/properties "New York, NY" "ground floor" retail', '1', 'crexi:MN2');
-	add('site:crexi.com/lease/properties "New York, NY" restaurant retail', '1', 'crexi:MN3');
-	add('site:crexi.com/lease/properties "Brooklyn, NY" retail', '3', 'crexi:BK1');
-	add('site:crexi.com/lease/properties "Brooklyn, NY" "ground floor" OR storefront', '3', 'crexi:BK2');
-	add('site:crexi.com/lease/properties "Queens" OR "Astoria" OR "Flushing" OR "Long Island City" NY retail', '4', 'crexi:QN1');
-	add('site:crexi.com/lease/properties "Jamaica" OR "Forest Hills" OR "Jackson Heights" NY retail', '4', 'crexi:QN2');
-	add('site:crexi.com/lease/properties "Bronx, NY" retail', '2', 'crexi:BX');
+	// Expanded non-LoopNet commercial portals (Crexi, CommercialSearch, CommercialCafe, Showcase, CityFeet)
+	const crexiMnHoods = [
+		'SoHo OR Tribeca OR NoHo',
+		'Chelsea OR Flatiron OR NoMad',
+		'"West Village" OR "East Village" OR "Lower East Side"',
+		'Midtown OR "Herald Square" OR "Garment District"',
+		'"Upper East Side" OR "Upper West Side"',
+		'Harlem OR "Washington Heights" OR "Hell\'s Kitchen"',
+		'"Financial District" OR Chinatown OR Gramercy OR "Murray Hill"'
+	];
+	for (const h of crexiMnHoods) {
+		add(`site:crexi.com/lease/properties "New York, NY" (${h}) retail`, '1', `crexi:MN`);
+	}
+	add('site:crexi.com/lease/properties "New York, NY" storefront OR "ground floor"', '1', 'crexi:MN_GF');
+	add('site:crexi.com/lease/properties "New York, NY" restaurant OR cafe retail', '1', 'crexi:MN_FOOD');
+
+	const crexiBkHoods = [
+		'Williamsburg OR Greenpoint OR Bushwick',
+		'"Park Slope" OR "Brooklyn Heights" OR "Downtown Brooklyn" OR DUMBO',
+		'"Bed-Stuy" OR "Crown Heights" OR "Fort Greene" OR "Clinton Hill"',
+		'"Bay Ridge" OR "Sunset Park" OR Flatbush OR "Cobble Hill"'
+	];
+	for (const h of crexiBkHoods) {
+		add(`site:crexi.com/lease/properties "Brooklyn, NY" (${h}) retail`, '3', `crexi:BK`);
+	}
+	add('site:crexi.com/lease/properties "Brooklyn, NY" storefront OR "ground floor"', '3', 'crexi:BK_GF');
+
+	add('site:crexi.com/lease/properties ("Astoria" OR "Long Island City" OR "Sunnyside" OR "Woodside") NY retail', '4', 'crexi:QN1');
+	add('site:crexi.com/lease/properties ("Flushing" OR "Jackson Heights" OR "Elmhurst" OR "Corona") NY retail', '4', 'crexi:QN2');
+	add('site:crexi.com/lease/properties ("Jamaica" OR "Forest Hills" OR "Ridgewood" OR "Rego Park") NY retail', '4', 'crexi:QN3');
+	add('site:crexi.com/lease/properties "Bronx, NY" retail OR storefront', '2', 'crexi:BX1');
+	add('site:crexi.com/lease/properties "Bronx, NY" "ground floor" OR restaurant', '2', 'crexi:BX2');
 	add('site:crexi.com/lease/properties "Staten Island, NY" retail', '5', 'crexi:SI');
 
-	add('site:showcase.com "new-york-ny" "Retail - For Rent"', '1', 'showcase:MN1');
+	add('site:commercialsearch.com "New York" "Retail for Lease"', '1', 'commsearch:MN1');
+	add('site:commercialsearch.com "New York" storefront OR "ground floor" retail', '1', 'commsearch:MN2');
+	add('site:commercialsearch.com "Brooklyn" "Retail for Lease"', '3', 'commsearch:BK');
+	add('site:commercialsearch.com "Queens" OR "Astoria" OR "Flushing" "Retail for Lease"', '4', 'commsearch:QN');
+	add('site:commercialsearch.com "Bronx" OR "Staten Island" "Retail for Lease"', null, 'commsearch:BXSI');
+
+	add('site:commercialcafe.com "New York" "Retail for Lease"', '1', 'commcafe:MN1');
+	add('site:commercialcafe.com "New York" storefront OR restaurant', '1', 'commcafe:MN2');
+	add('site:commercialcafe.com "Brooklyn" "Retail for Lease"', '3', 'commcafe:BK');
+	add('site:commercialcafe.com "Queens" OR "Astoria" OR "Flushing" "Retail for Lease"', '4', 'commcafe:QN');
+	add('site:commercialcafe.com "Bronx" OR "Staten Island" "Retail for Lease"', null, 'commcafe:BXSI');
+
+	add('site:showcase.com "new-york-ny" "Retail - For Rent"', '1', 'showcase:MN');
 	add('site:showcase.com "brooklyn-ny" "Retail - For Rent"', '3', 'showcase:BK');
 	add('site:showcase.com "queens" OR "astoria" OR "flushing" "Retail - For Rent"', '4', 'showcase:QN');
-	add('site:commercialsearch.com "New York" "Retail for Lease"', '1', 'commsearch:MN');
-	add('site:commercialsearch.com "Brooklyn" "Retail for Lease"', '3', 'commsearch:BK');
-	add('site:commercialsearch.com "Queens" OR "Bronx" "Retail for Lease"', null, 'commsearch:QNBX');
-	add('site:commercialcafe.com "New York" "Retail for Lease"', '1', 'commcafe:MN');
-	add('site:commercialcafe.com "Brooklyn" "Retail for Lease"', '3', 'commcafe:BK');
-	add('site:commercialcafe.com "Queens" OR "Bronx" "Retail for Lease"', null, 'commcafe:QNBX');
+	add('site:cityfeet.com "new-york-ny" retail "for lease"', '1', 'cityfeet:MN');
+	add('site:cityfeet.com "brooklyn-ny" retail "for lease"', '3', 'cityfeet:BK');
 
-	// Direct NYC retail brokerages (RIPCO is harvested free via sitemap in Phase 1B)
+	// Direct NYC retail brokerages (RIPCO & Friedland are harvested free via sitemaps in Phase 1B)
 	const brokerSites = [
-		{ site: 'meridiancapital.com', q: 'retail lease "New York" OR "Brooklyn" OR "Queens"', boro: null },
-		{ site: 'kassinsabbagh.com', q: 'retail "for lease" OR "ground floor" "New York"', boro: null },
+		{ site: 'meridiancapital.com', q: 'retail lease "New York" OR "Manhattan"', boro: '1' },
+		{ site: 'meridiancapital.com', q: 'retail lease "Brooklyn" OR "Queens" OR "Bronx"', boro: null },
+		{ site: 'kassinsabbagh.com', q: 'retail "for lease" OR "ground floor" "New York"', boro: '1' },
+		{ site: 'kassinsabbagh.com', q: 'retail "Brooklyn" OR "Queens" OR "Bronx"', boro: null },
 		{ site: 'winick.com', q: 'retail "ground floor" OR "storefront" "New York"', boro: '1' },
-		{ site: 'verada.com', q: 'retail "New York" OR "Brooklyn" lease', boro: null },
-		{ site: 'tri-statecr.com', q: 'retail "Brooklyn" OR "Queens" OR "Bronx" lease', boro: null },
-		{ site: 'crownretail.com', q: 'retail "New York" lease', boro: '1' },
+		{ site: 'verada.com', q: 'retail "New York" OR "Manhattan" lease', boro: '1' },
+		{ site: 'verada.com', q: 'retail "Brooklyn" OR "Queens" lease', boro: null },
+		{ site: 'tri-statecr.com', q: 'retail "Brooklyn" lease', boro: '3' },
+		{ site: 'tri-statecr.com', q: 'retail "Queens" OR "Bronx" OR "Manhattan" lease', boro: null },
 		{ site: 'okadaco.com', q: 'retail "New York" "for lease"', boro: '1' },
 		{ site: 'corbettdullea.com', q: 'retail "New York" OR "Brooklyn" lease', boro: null },
 		{ site: 'highcapgroup.com', q: 'retail "New York" lease', boro: '1' },
 		{ site: 'lee-associates.com', q: 'retail "New York" "for lease"', boro: '1' },
-		{ site: 'friedlandproperties.com', q: 'retail "New York" available', boro: '1' },
 		{ site: 'absre.com', q: 'retail "New York" "ground floor" OR "storefront"', boro: '1' },
 		{ site: 'retailbymona.com', q: 'retail "New York" OR "Brooklyn"', boro: null },
 		{ site: 'cbre.com', q: 'retail "for lease" "New York, NY" OR "Brooklyn, NY"', boro: null },
-		{ site: 'jll.com', q: 'retail "for lease" "New York" OR "Brooklyn"', boro: null }
+		{ site: 'jll.com', q: 'retail "for lease" "New York" OR "Brooklyn"', boro: null },
+		{ site: 'nmrk.com', q: 'retail "for lease" "New York" OR "Brooklyn"', boro: null },
+		{ site: 'colliers.com', q: 'retail "for lease" "New York" OR "Brooklyn"', boro: null },
+		{ site: 'cushmanwakefield.com', q: 'retail "for lease" "New York" OR "Brooklyn"', boro: null },
+		{ site: 'ajclarke.com', q: 'retail "New York" available', boro: '1' }
 	];
 	for (const b of brokerSites) {
 		add(`site:${b.site} ${b.q}`, b.boro, `broker:${b.site}`);
@@ -864,7 +941,23 @@ function createGeoSearchResolver(lookupIndex) {
 			}
 		}
 
-		if (!cached || !cached.bbl) return null;
+		if (!cached || !cached.bbl) {
+			// Range fallback: if hyphenated house range like "1410-1491 Metropolitan Ave" missed (not Queens single-lot "41-15"),
+			// retry GeoSearch with just the low house number ("1410 Metropolitan Ave")
+			const rng = parsed.house.match(/^(\d+)-(\d+)$/);
+			if (rng) {
+				const lo = parseInt(rng[1], 10);
+				const hi = parseInt(rng[2], 10);
+				const isLikelyRange = boroHint !== '4' || (lo < hi && hi - lo <= 120 && lo >= 100);
+				if (isLikelyRange && lo > 0 && hi > lo) {
+					const singleAddr = candAddr.replace(/^\s*\d+-\d+/, String(lo));
+					if (singleAddr !== candAddr) {
+						return resolve(singleAddr, boroHint, postalCode);
+					}
+				}
+			}
+			return null;
+		}
 		const existing = lookupIndex.buildingsByBbl.get(cached.bbl);
 		if (existing) return existing;
 		return {
@@ -1475,23 +1568,53 @@ async function main() {
 
 	let totalCredits = 0;
 	let lastCreditsRemaining = null;
-	const creditsByPhase = { dir: 0, search: 0, vacant: 0, scrape: 0 };
+	const creditsByPhase = { dir: 0, zip: 0, rest: 0, search: 0, vacant: 0, scrape: 0 };
+	const globalSeenLoopNetIds = new Set();
+
+	const ingestLoopNetCards = (cards, defaultBoro, geoPending) => {
+		let newCards = 0;
+		let localHits = 0;
+		for (const card of cards) {
+			const cid = card.listingId || card.url.toLowerCase();
+			if (globalSeenLoopNetIds.has(cid)) continue;
+			globalSeenLoopNetIds.add(cid);
+			newCards++;
+
+			const boroHint = inferBoroughFromText(`${card.addressText} ${card.postalCode} ${card.city}`, defaultBoro);
+			const candAddrs = extractCandidateAddresses(`${card.addressText} ${card.url}`);
+			let matchedRec = null;
+			for (const addr of candAddrs) {
+				const hit = matchAddressToBbl(addr, boroHint, lookupIndex);
+				if (hit) {
+					matchedRec = hit;
+					break;
+				}
+			}
+			if (matchedRec) {
+				localHits++;
+				const entry = buildDirectoryEntry(card, matchedRec, 66);
+				byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
+			} else if (candAddrs.length > 0) {
+				geoPending.push({ card, candAddr: candAddrs[0], boroHint, postalCode: card.postalCode });
+			}
+		}
+		return { newCards, localHits };
+	};
 
 	// Phase 1A: Paginated 5-borough LoopNet retail-for-lease directory crawl (40 cards/credit, 0 LLM credits!)
+	const loopNetGeoPending = [];
 	if (DIR_PAGES > 0) {
 		const boroughConfigs = [
-			{ slug: 'manhattan', boro: '1', name: 'Manhattan', maxPages: 22 },
-			{ slug: 'brooklyn', boro: '3', name: 'Brooklyn', maxPages: 16 },
-			{ slug: 'queens', boro: '4', name: 'Queens', maxPages: 12 },
-			{ slug: 'bronx', boro: '2', name: 'Bronx', maxPages: 6 },
+			{ slug: 'manhattan', boro: '1', name: 'Manhattan', maxPages: 20 },
+			{ slug: 'brooklyn', boro: '3', name: 'Brooklyn', maxPages: 20 },
+			{ slug: 'queens', boro: '4', name: 'Queens', maxPages: 14 },
+			{ slug: 'bronx', boro: '2', name: 'Bronx', maxPages: 8 },
 			{ slug: 'staten-island', boro: '5', name: 'Staten Island', maxPages: 4 }
 		];
 		const totalBudgetWeight = boroughConfigs.reduce((s, c) => s + c.maxPages, 0);
 		let pagesUsed = 0;
 		let totalCardsParsed = 0;
 		let localMatched = 0;
-		let geoMatched = 0;
-		const geoPending = [];
 
 		console.log(`Phase 1A: Crawling LoopNet 5-borough retail directories (budget up to ${DIR_PAGES} pages)...`);
 		for (const cfg of boroughConfigs) {
@@ -1500,7 +1623,6 @@ async function main() {
 				1,
 				Math.min(cfg.maxPages, Math.round((cfg.maxPages / totalBudgetWeight) * DIR_PAGES), DIR_PAGES - pagesUsed)
 			);
-			const seenIds = new Set();
 			let boroCards = 0;
 
 			for (let page = 1; page <= boroPageCap; page++) {
@@ -1513,59 +1635,105 @@ async function main() {
 				if (!resp.ok || !resp.html) break;
 
 				const cards = parseLoopNetDirectoryHtml(resp.html, cfg.boro);
-				let newOnPage = 0;
-				for (const card of cards) {
-					const cid = card.listingId || card.url.toLowerCase();
-					if (seenIds.has(cid)) continue;
-					seenIds.add(cid);
-					newOnPage++;
-					boroCards++;
-					totalCardsParsed++;
-
-					const boroHint = inferBoroughFromText(`${card.addressText} ${card.postalCode} ${card.city}`, cfg.boro);
-					const candAddrs = extractCandidateAddresses(`${card.addressText} ${card.url}`);
-					let matchedRec = null;
-					for (const addr of candAddrs) {
-						const hit = matchAddressToBbl(addr, boroHint, lookupIndex);
-						if (hit) {
-							matchedRec = hit;
-							break;
-						}
-					}
-					if (matchedRec) {
-						localMatched++;
-						const entry = buildDirectoryEntry(card, matchedRec, 66);
-						byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
-					} else if (candAddrs.length > 0) {
-						geoPending.push({ card, candAddr: candAddrs[0], boroHint, postalCode: card.postalCode });
-					}
-				}
-				// Stop paginating this borough once we hit the end of its listings
-				if (cards.length < 5 || newOnPage === 0) break;
+				const { newCards, localHits } = ingestLoopNetCards(cards, cfg.boro, loopNetGeoPending);
+				boroCards += newCards;
+				totalCardsParsed += newCards;
+				localMatched += localHits;
+				// Stop paginating this borough once we hit the end of its listings or LoopNet's 20-page repeat cap
+				if (cards.length < 5 || newCards === 0) break;
 			}
 			console.log(`  LoopNet ${cfg.name}: ${boroCards} retail cards parsed`);
 		}
-
-		if (geoPending.length > 0) {
-			console.log(`  Resolving ${geoPending.length} unmatched LoopNet cards via free NYC GeoSearch...`);
-			await runPool(geoPending, 8, async (item) => {
-				const rec = await geoSearch.resolve(item.candAddr, item.boroHint, item.postalCode);
-				if (!rec) return;
-				geoMatched++;
-				const entry = buildDirectoryEntry(item.card, rec, 64);
-				byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
-			});
-			geoSearch.flush();
-		}
-
 		console.log(
-			`Phase 1A complete (${pagesUsed} pages, ${creditsByPhase.dir} credits): ${totalCardsParsed} cards -> ${localMatched} local + ${geoMatched} GeoSearch matches (${byBblBuckets.size} unique BBLs)`
+			`Phase 1A borough crawl complete (${pagesUsed} pages, ${creditsByPhase.dir} credits): ${totalCardsParsed} unique cards (${localMatched} local matches, ${loopNetGeoPending.length} queued for GeoSearch)`
 		);
 	}
 
-	// Phase 1B: FREE direct NYC brokerage sitemap harvest (RIPCO — 0 Context.dev credits!)
+	// Phase 1A-ZIP: Exhaustive NYC ZIP-code LoopNet sweep — shatters LoopNet's 20-page/800-listing borough cap!
+	if (ZIP_SWEEP === 'full' || ZIP_SWEEP === 'core') {
+		const zipTargets = getNycLoopNetZipTargets(ZIP_SWEEP);
+		console.log(
+			`Phase 1A-ZIP (${ZIP_SWEEP}): Sweeping ${zipTargets.length} NYC commercial ZIP codes on LoopNet (0 LLM credits)...`
+		);
+		let zipPagesUsed = 0;
+		let zipNewCards = 0;
+		let zipLocalHits = 0;
+
+		await runPool(zipTargets, CONCURRENCY, async (zt) => {
+			for (let page = 1; page <= 3; page++) {
+				const url = `https://www.loopnet.com/search/retail-space/${zt.slug}/for-lease/${page === 1 ? '' : `${page}/`}`;
+				const resp = await runContextScrape(url, { htmlOnly: true });
+				zipPagesUsed++;
+				totalCredits += resp.credits || 0;
+				creditsByPhase.zip += resp.credits || 0;
+				if (resp.creditsRemaining != null) lastCreditsRemaining = resp.creditsRemaining;
+				if (!resp.ok || !resp.html) break;
+
+				const cards = parseLoopNetDirectoryHtml(resp.html, zt.boro);
+				const { newCards, localHits } = ingestLoopNetCards(cards, zt.boro, loopNetGeoPending);
+				zipNewCards += newCards;
+				zipLocalHits += localHits;
+				// Stop paginating this ZIP as soon as we're below a full page (40) or saw zero new listings
+				if (cards.length < 36 || newCards === 0) break;
+			}
+		});
+		console.log(
+			`Phase 1A-ZIP complete (${zipPagesUsed} pages, ${creditsByPhase.zip} credits): +${zipNewCards} new unique LoopNet cards (+${zipLocalHits} local matches)`
+		);
+	}
+
+	// Phase 1A-Restaurants: LoopNet 5-borough turnkey restaurants/bars/cafes directory
+	if (INCLUDE_RESTAURANTS) {
+		const restBoros = [
+			{ slug: 'manhattan', boro: '1', maxPages: 6 },
+			{ slug: 'brooklyn', boro: '3', maxPages: 4 },
+			{ slug: 'queens', boro: '4', maxPages: 3 },
+			{ slug: 'bronx', boro: '2', maxPages: 2 },
+			{ slug: 'staten-island', boro: '5', maxPages: 1 }
+		];
+		console.log('Phase 1A-Restaurants: Crawling LoopNet 5-borough restaurant-for-lease directories...');
+		let restPages = 0;
+		let restNewCards = 0;
+		await runPool(restBoros, 5, async (cfg) => {
+			for (let page = 1; page <= cfg.maxPages; page++) {
+				const url = `https://www.loopnet.com/search/restaurants/${cfg.slug}-ny/for-lease/${page === 1 ? '' : `${page}/`}`;
+				const resp = await runContextScrape(url, { htmlOnly: true });
+				restPages++;
+				totalCredits += resp.credits || 0;
+				creditsByPhase.rest += resp.credits || 0;
+				if (resp.creditsRemaining != null) lastCreditsRemaining = resp.creditsRemaining;
+				if (!resp.ok || !resp.html) break;
+
+				const cards = parseLoopNetDirectoryHtml(resp.html, cfg.boro);
+				const { newCards } = ingestLoopNetCards(cards, cfg.boro, loopNetGeoPending);
+				restNewCards += newCards;
+				if (cards.length < 5 || newCards === 0) break;
+			}
+		});
+		console.log(
+			`Phase 1A-Restaurants complete (${restPages} pages, ${creditsByPhase.rest} credits): +${restNewCards} new restaurant cards`
+		);
+	}
+
+	if (loopNetGeoPending.length > 0) {
+		console.log(`  Resolving ${loopNetGeoPending.length} unmatched LoopNet cards via free NYC GeoSearch...`);
+		let geoMatched = 0;
+		await runPool(loopNetGeoPending, 10, async (item) => {
+			const rec = await geoSearch.resolve(item.candAddr, item.boroHint, item.postalCode);
+			if (!rec) return;
+			geoMatched++;
+			const entry = buildDirectoryEntry(item.card, rec, 64);
+			byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
+		});
+		geoSearch.flush();
+		console.log(
+			`  GeoSearch matched ${geoMatched}/${loopNetGeoPending.length} LoopNet cards (${byBblBuckets.size} unique BBLs total)`
+		);
+	}
+
+	// Phase 1B: FREE direct NYC brokerage sitemap harvests (RIPCO + Friedland — 0 Context.dev credits!)
 	if (RIPCO_LIMIT > 0) {
-		console.log(`Phase 1B: Fetching free RIPCO NYC property sitemap (limit ${RIPCO_LIMIT}, 0 credits)...`);
+		console.log(`Phase 1B: Fetching free RIPCO + Friedland NYC sitemaps (limit ${RIPCO_LIMIT}, 0 credits)...`);
 		const xml = await fetchDirectText('https://www.ripcony.com/property-listings-sitemap.xml', 10000);
 		if (xml) {
 			const locs = [...xml.matchAll(/<loc>(https?:\/\/www\.ripcony\.com\/property-listings\/[^<]+)<\/loc>/gi)].map(
@@ -1608,7 +1776,43 @@ async function main() {
 			});
 			geoSearch.flush();
 			console.log(
-				`Phase 1B complete (0 credits): checked ${nycUrls.length}/${locs.length} RIPCO NYC pages -> ${ripcoMatched} local + ${ripcoGeoMatched} GeoSearch matches (${byBblBuckets.size} unique BBLs)`
+				`Phase 1B (RIPCO, 0 credits): checked ${nycUrls.length}/${locs.length} NYC pages -> ${ripcoMatched} local + ${ripcoGeoMatched} GeoSearch matches (${byBblBuckets.size} unique BBLs)`
+			);
+		}
+
+		// Also harvest Friedland Properties NYC sitemap directly (0 credits!)
+		const friedXml = await fetchDirectText('https://friedlandproperties.com/property_all-sitemap.xml', 10000);
+		if (friedXml) {
+			const friedUrls = [
+				...friedXml.matchAll(/<loc>(https?:\/\/friedlandproperties\.com\/property_all\/[^<]+)<\/loc>/gi)
+			].map((m) => m[1].trim());
+			let friedMatched = 0;
+			await runPool(friedUrls, 8, async (u) => {
+				const html = await fetchDirectText(u, 8000);
+				if (!html) return;
+				const parsed = parseFriedlandListingHtml(html, u);
+				if (!parsed) return;
+				const boroHint = inferBoroughFromText(`${parsed.addressText} ${u}`, '1');
+				const candAddrs = extractCandidateAddresses(`${parsed.addressText} ${u}`);
+				let matchedRec = null;
+				for (const addr of candAddrs) {
+					const hit = matchAddressToBbl(addr, boroHint, lookupIndex);
+					if (hit) {
+						matchedRec = hit;
+						break;
+					}
+				}
+				if (!matchedRec && candAddrs.length > 0) {
+					matchedRec = await geoSearch.resolve(candAddrs[0], boroHint);
+				}
+				if (!matchedRec) return;
+				friedMatched++;
+				const entry = buildDirectoryEntry(parsed, matchedRec, 68);
+				byBblBuckets.set(entry.bbl, mergeCandidateForBbl(byBblBuckets.get(entry.bbl), entry));
+			});
+			geoSearch.flush();
+			console.log(
+				`Phase 1B (Friedland, 0 credits): checked ${friedUrls.length} NYC pages -> ${friedMatched} matches (${byBblBuckets.size} unique BBLs)`
 			);
 		}
 	}
@@ -1738,7 +1942,7 @@ async function main() {
 					bucket,
 					boroCode: bbl[0],
 					priority:
-						(bRec?.vacantCount > 0 ? 50 : 0) +
+						(bRec?.vacantCount > 0 ? 120 : 0) +
 						(bRec?.clusterId ? 15 : 0) +
 						(isLoopNetOrCrexi ? 20 : 10) +
 						(bucket.best.askingRent ? 12 : 0) +
@@ -1921,7 +2125,21 @@ async function main() {
 		clusterStats
 	};
 
+	const liteByBbl = {};
+	for (const [bbl, entry] of Object.entries(byBbl)) {
+		const { specs: _s, photos: _p, altUrls: _a, priceHistory: _ph, ...lite } = entry;
+		liteByBbl[bbl] = lite;
+	}
+	const liteOutput = {
+		generatedAt: nowIso,
+		count: output.count,
+		withRentCount,
+		byBbl: liteByBbl,
+		clusterStats
+	};
+
 	fs.writeFileSync(OUT_PATH, JSON.stringify(output) + '\n', 'utf8');
+	fs.writeFileSync(LITE_OUT_PATH, JSON.stringify(liteOutput) + '\n', 'utf8');
 	fs.writeFileSync(HISTORY_PATH, JSON.stringify(historyOutput) + '\n', 'utf8');
 
 	console.log('\n5-Borough Summary:');
@@ -1938,7 +2156,7 @@ async function main() {
 		`Wrote ${HISTORY_PATH}: ${historyOutput.trackedBbls} tracked BBLs (${historyOutput.priceDropCount} price drops, ${historyOutput.pastListingCount} archived past listings).`
 	);
 	console.log(
-		`Credits used: ${totalCredits} (dir=${creditsByPhase.dir}, search=${creditsByPhase.search}, vacant=${creditsByPhase.vacant}, scrape=${creditsByPhase.scrape}, geoSearch=${geoSearch.getApiCalls()} free calls)${lastCreditsRemaining != null ? ` | Context.dev remaining: ${lastCreditsRemaining}` : ''}.`
+		`Credits used: ${totalCredits} (dir=${creditsByPhase.dir}, zip=${creditsByPhase.zip}, rest=${creditsByPhase.rest}, search=${creditsByPhase.search}, vacant=${creditsByPhase.vacant}, scrape=${creditsByPhase.scrape}, geoSearch=${geoSearch.getApiCalls()} free calls)${lastCreditsRemaining != null ? ` | Context.dev remaining: ${lastCreditsRemaining}` : ''}.`
 	);
 }
 

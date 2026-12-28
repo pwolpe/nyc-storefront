@@ -63,20 +63,20 @@ jobs:
           if [ "${{ inputs.fresh }}" = "true" ]; then
             FRESH_FLAG="--fresh"
           fi
-          node scripts/build-listings-index.mjs $FRESH_FLAG --dir-pages=${{ inputs.dir_pages || '60' }} --max-queries=${{ inputs.max_queries || '35' }} --vacant-limit=${{ inputs.vacant_limit || '60' }} --scrape-limit=80
+          node scripts/build-listings-index.mjs $FRESH_FLAG --dir-pages=0 --zip-sweep=core --restaurants --ripco-limit=400 --max-queries=${{ inputs.max_queries || '50' }} --vacant-limit=${{ inputs.vacant_limit || '60' }} --scrape-limit=80
 
       - name: Run guardrail tests
         run: npm test
 
       - name: Commit and push updated listings index and history
         run: |
-          if git diff --quiet -- static/data/nyc-listings-index.json static/data/nyc-listings-history.json scripts/data/listings-sweep-state.json; then
+          if git diff --quiet -- static/data/nyc-listings-index.json static/data/nyc-listings-lite.json static/data/nyc-listings-history.json scripts/data/listings-sweep-state.json; then
             echo "No changes to listings files. Skipping commit."
             exit 0
           fi
           COUNT=$(node -e "const j=JSON.parse(require('fs').readFileSync('static/data/nyc-listings-index.json','utf8')); console.log(j.count||0);")
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add static/data/nyc-listings-index.json static/data/nyc-listings-history.json scripts/data/listings-sweep-state.json
+          git add static/data/nyc-listings-index.json static/data/nyc-listings-lite.json static/data/nyc-listings-history.json scripts/data/listings-sweep-state.json
           git commit -m "Pre-scan retail leases: ${COUNT} active NYC storefront listings"
           git push origin main

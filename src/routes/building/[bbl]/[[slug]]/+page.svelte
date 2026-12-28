@@ -5300,6 +5300,17 @@
 							: acrisLease
 								? `ACRIS ${acrisLease.label} (${acrisLease.date.slice(0, 4)})`
 								: null}
+						{@const priorFoodTenant = leaseVacantUnits.length > 0
+							? (dossier.tenants.find(
+									(t) =>
+										t.status !== 'active' &&
+										(t.source === 'DOHMH' ||
+											t.source === 'DOHMH_ARCHIVE' ||
+											t.source === 'SLA_ARCHIVE' ||
+											t.source === 'OPEN_RESTAURANTS' ||
+											/\b(?:restaurant|cafe|bakery|bar|pizza|coffee|deli|food)\b/i.test(t.category || ''))
+								)?.name ?? null)
+							: null}
 						<LeaseMarketXray
 							data={contextListing?.bbl === dossier.bbl ? contextListing : null}
 							loading={contextListingLoading}
@@ -5311,6 +5322,8 @@
 							vacantAddressLabel={leaseVacantLabel}
 							isReopenedPostDof={Boolean(liveReconciliation?.status === 'reopened')}
 							retailAreaSqft={dossier.retailAreaSqft ?? null}
+							consecutiveVacantYears={dossier.consecutiveVacantYears ?? 0}
+							{priorFoodTenant}
 							nearbyComps={nearbyListingComps}
 							{corridorMedianPsf}
 							{corridorListingCount}

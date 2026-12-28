@@ -69,6 +69,27 @@
 	let search = $state('');
 	let showCount = $state(40);
 
+	// Seamless Facebook-style infinite scroll: automatically loads the next batch ~480px before reaching the bottom.
+	// Wrapped in {#key showCount} at each sentinel so fast scrolling keeps streaming smoothly without ever stalling.
+	function infiniteSentinel(node: HTMLElement, step = 40) {
+		if (typeof IntersectionObserver === 'undefined') return {};
+		const io = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((e) => e.isIntersecting)) {
+					io.disconnect();
+					showCount += step;
+				}
+			},
+			{ rootMargin: '480px 0px' }
+		);
+		io.observe(node);
+		return {
+			destroy() {
+				io.disconnect();
+			}
+		};
+	}
+
 	async function ensureDiningRadar() {
 		if (diningData || diningLoading) return;
 		diningLoading = true;
@@ -842,9 +863,15 @@
 							{/each}
 						</div>
 						{#if filteredLeases.length > showCount}
-							<button type="button" class="load-more" onclick={() => (showCount += 40)}>
-								Show more listings ({numFmt(filteredLeases.length - showCount)} remaining)
-							</button>
+							{#key showCount}
+								<div class="scroll-sentinel" use:infiniteSentinel={40}>
+									<button type="button" class="load-more" onclick={() => (showCount += 40)}>
+										Loading more listings… ({numFmt(filteredLeases.length - showCount)} remaining)
+									</button>
+								</div>
+							{/key}
+						{:else if filteredLeases.length > 40}
+							<p class="feed-end">Showing all {numFmt(filteredLeases.length)} matching retail listings</p>
 						{/if}
 					{/if}
 				</section>
@@ -1012,9 +1039,13 @@
 								{/each}
 							</div>
 							{#if filteredHonors.length > showCount}
-								<button type="button" class="more-btn" onclick={() => (showCount += 50)}>
-									Load more ({numFmt(filteredHonors.length - showCount)} remaining)
-								</button>
+								{#key showCount}
+									<div class="scroll-sentinel" use:infiniteSentinel={50}>
+										<button type="button" class="more-btn" onclick={() => (showCount += 50)}>
+											Loading more… ({numFmt(filteredHonors.length - showCount)} remaining)
+										</button>
+									</div>
+								{/key}
 							{/if}
 						{/if}
 					{:else if filteredDiningRadar.length === 0}
@@ -1097,9 +1128,13 @@
 							{/each}
 						</div>
 						{#if filteredDiningRadar.length > showCount}
-							<button type="button" class="more-btn" onclick={() => (showCount += 50)}>
-								Load more ({numFmt(filteredDiningRadar.length - showCount)} remaining)
-							</button>
+							{#key showCount}
+								<div class="scroll-sentinel" use:infiniteSentinel={50}>
+									<button type="button" class="more-btn" onclick={() => (showCount += 50)}>
+										Loading more… ({numFmt(filteredDiningRadar.length - showCount)} remaining)
+									</button>
+								</div>
+							{/key}
 						{/if}
 					{/if}
 				</section>
@@ -1258,9 +1293,13 @@
 						{/each}
 					</div>
 					{#if filteredSites.length > showCount}
-						<button type="button" class="more-btn" onclick={() => (showCount += 50)}>
-							Load more ({numFmt(filteredSites.length - showCount)} remaining)
-						</button>
+						{#key showCount}
+							<div class="scroll-sentinel" use:infiniteSentinel={50}>
+								<button type="button" class="more-btn" onclick={() => (showCount += 50)}>
+									Loading more… ({numFmt(filteredSites.length - showCount)} remaining)
+								</button>
+							</div>
+						{/key}
 					{/if}
 				{/if}
 			</section>
@@ -1863,6 +1902,21 @@
 
 	.sr-btn.subtle {
 		color: var(--muted);
+	}
+
+	.scroll-sentinel {
+		display: flex;
+		justify-content: center;
+		padding: 12px 0 4px;
+	}
+
+	.feed-end {
+		text-align: center;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--muted);
+		padding: 14px 0 4px;
+		margin: 0;
 	}
 
 	.more-btn {

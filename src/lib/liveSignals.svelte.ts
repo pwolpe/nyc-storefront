@@ -155,10 +155,16 @@ class LiveSignalsStore {
 		if (this.listingsPromise) return this.listingsPromise;
 
 		this.listingsPromise = Promise.all([
-			fetchFn('/data/nyc-listings-index.json', {
+			fetchFn('/data/nyc-listings-lite.json', {
 				priority: 'low' as RequestPriority
 			})
-				.then((r) => (r.ok ? (r.json() as Promise<ListingsIndexFile>) : null))
+				.then((r) =>
+					r.ok
+						? (r.json() as Promise<ListingsIndexFile>)
+						: fetchFn('/data/nyc-listings-index.json', {
+								priority: 'low' as RequestPriority
+							}).then((r2) => (r2.ok ? (r2.json() as Promise<ListingsIndexFile>) : null))
+				)
 				.catch(() => null),
 			fetchFn('/api/storefront-listing?live=1', {
 				priority: 'low' as RequestPriority

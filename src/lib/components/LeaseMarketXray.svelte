@@ -22,6 +22,8 @@
 		vacantAddressLabel?: string | null;
 		isReopenedPostDof?: boolean;
 		retailAreaSqft?: number | null;
+		consecutiveVacantYears?: number;
+		priorFoodTenant?: string | null;
 		nearbyComps?: NearbyListingComp[];
 		corridorMedianPsf?: number | null;
 		corridorListingCount?: number;
@@ -50,6 +52,8 @@
 		vacantAddressLabel = null,
 		isReopenedPostDof = false,
 		retailAreaSqft = null,
+		consecutiveVacantYears = 0,
+		priorFoodTenant = null,
 		nearbyComps = [],
 		corridorMedianPsf = null,
 		corridorListingCount = 0,
@@ -310,11 +314,12 @@
 		const medPsf = effectiveCorridorPsf;
 		if (!askPsf || !medPsf || medPsf < 20) return null;
 		const pctDiff = Math.round(((askPsf - medPsf) / medPsf) * 100);
+		const vacPrefix = consecutiveVacantYears >= 2 ? `Vacant ${consecutiveVacantYears} yrs · ` : '';
 		if (Math.abs(pctDiff) < 5) {
-			return { label: `Near corridor median ($${numFmt(medPsf)}/SF)`, tone: 'neutral' as const };
+			return { label: `${vacPrefix}Near corridor median ($${numFmt(medPsf)}/SF)`, tone: 'neutral' as const };
 		}
 		return {
-			label: `${pctDiff > 0 ? '+' : ''}${pctDiff}% vs. corridor median ($${numFmt(medPsf)}/SF)`,
+			label: `${vacPrefix}${pctDiff > 0 ? '+' : ''}${pctDiff}% vs. corridor median ($${numFmt(medPsf)}/SF)`,
 			tone: pctDiff >= 15 ? ('high' as const) : pctDiff <= -15 ? ('low' as const) : ('neutral' as const)
 		};
 	});
@@ -328,6 +333,15 @@
 		if (!effectiveCorridorPsf || !retailAreaSqft) return null;
 		if (retailAreaSqft < 200 || retailAreaSqft > 25000) return null;
 		return Math.round((effectiveCorridorPsf * retailAreaSqft) / 12 / 100) * 100;
+	});
+
+	const estimatedForgoneGrossRent = $derived.by(() => {
+		if (!estimatedCorridorMonthly || consecutiveVacantYears < 2 || isReopenedPostDof) return null;
+		const total = estimatedCorridorMonthly * 12 * Math.min(consecutiveVacantYears, 8);
+		if (total < 15000) return null;
+		return total >= 1_000_000
+			? `$${(total / 1_000_000).toFixed(1)}M`
+			: `$${numFmt(Math.round(total / 1000))}k`;
 	});
 
 	const showPreScanEnrichBtn = $derived(
@@ -416,7 +430,7 @@
 				</span>
 				{#if effectiveCorridorPsf}
 					<span class="lx-comp-median">
-						Median {fmtDollars(effectiveCorridorPsf)}/SF/yr{#if estimatedCorridorMonthly && retailAreaSqft}{' · '}Est. ~{fmtDollars(estimatedCorridorMonthly)}/mo ({numFmt(Math.round(retailAreaSqft))} SF){/if}
+						Median {fmtDollars(effectiveCorridorPsf)}/SF/yr{#if estimatedCorridorMonthly && retailAreaSqft}{' · '}Est. ~{fmtDollars(estimatedCorridorMonthly)}/mo ({numFmt(Math.round(retailAreaSqft))} SF){#if estimatedForgoneGrossRent}{' · '}~{estimatedForgoneGrossRent} est. forgone ({consecutiveVacantYears} vacant yrs){/if}{/if}
 					</span>
 				{/if}
 			</div>
@@ -782,8 +796,11 @@
 						</div>
 					{/if}
 
-					{#if offMarketHints.length > 0 || recordedLeaseHint}
+					{#if offMarketHints.length > 0 || recordedLeaseHint || priorFoodTenant}
 						<div class="lx-hints">
+							{#if priorFoodTenant}
+								<span class="lx-hint-chip">Prior food-service footprint ({priorFoodTenant} — check gas/venting)</span>
+							{/if}
 							{#if recordedLeaseHint}
 								<span class="lx-hint-chip">{recordedLeaseHint}</span>
 							{/if}

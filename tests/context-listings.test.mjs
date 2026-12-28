@@ -36,6 +36,7 @@ import {
 import { cachedListingPhotoSrc, isAllowedListingPhotoUrl } from '../src/lib/listingPhotoUrl.ts';
 import {
 	buildListingsHistoryUpdate,
+	parseFriedlandListingHtml,
 	parseLoopNetDirectoryHtml,
 	parseRipcoListingHtml
 } from '../scripts/lib/listingParsers.mjs';
@@ -777,6 +778,12 @@ test('parseRipcoListingHtml keeps NYC retail pages and rejects suburban NJ listi
 
 	const nj = parseRipcoListingHtml(njHtml, 'https://www.ripcony.com/property-listings/250-route-4-paramus-nj/');
 	assert.equal(nj, null);
+
+	const friedHtml = `<html><head><title>250 W 93rd St Retail | Friedland Properties</title><meta property="og:image" content="https://friedlandproperties.com/wp-content/uploads/250.jpg" /></head><body><h1>250 W 93rd St</h1><p>1,800 SF ground floor retail storefront available for lease.</p></body></html>`;
+	const fried = parseFriedlandListingHtml(friedHtml, 'https://friedlandproperties.com/property_all/the-melar-250-w-93rd-street/');
+	assert.ok(fried);
+	assert.equal(fried.broker, 'Friedland Properties');
+	assert.equal(fried.sqft, 1800);
 });
 
 test('buildListingsHistoryUpdate tracks price drops and archives removed listings', () => {

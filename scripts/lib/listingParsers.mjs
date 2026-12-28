@@ -307,6 +307,50 @@ export function parseRipcoListingHtml(html, url) {
 	};
 }
 
+/**
+ * Parses a direct Friedland Properties NYC retail listing page (0 Context.dev credits).
+ */
+export function parseFriedlandListingHtml(html, url) {
+	if (!html || typeof html !== 'string' || html.length < 120) return null;
+	const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+	const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+	const ogImgMatch =
+		html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["'](https?:\/\/[^"']+)["']/i) ||
+		html.match(/<meta[^>]+content=["'](https?:\/\/[^"']+)["'][^>]+property=["']og:image["']/i);
+	const descMatch =
+		html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
+		html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i);
+
+	const title = stripTags(titleMatch ? titleMatch[1] : '');
+	const h1 = stripTags(h1Match ? h1Match[1] : '');
+	const metaDesc = decodeHtmlEntities(descMatch ? descMatch[1] : '').trim();
+	const bodyText = stripTags(html).slice(0, 10000);
+
+	if (/\b(?:100%\s+leased|fully\s+leased|no\s+available|sold|off[- ]market)\b/i.test(`${title} ${h1} ${metaDesc}`)) {
+		return null;
+	}
+	// Require availability / retail signal so portfolio showcase pages with no open space are skipped
+	if (!/\b(?:available|for\s+lease|retail|storefront|ground\s*floor|sq\.?\s*ft|sf)\b/i.test(`${title} ${h1} ${bodyText.slice(0, 3500)}`)) {
+		return null;
+	}
+	const askingRent = extractRentFromCardText(bodyText);
+	const sqft = extractSqftFromCardText(bodyText);
+	const photos = [];
+	if (ogImgMatch && ogImgMatch[1] && !/logo|icon|placeholder|favicon/i.test(ogImgMatch[1])) {
+		photos.push({ url: ogImgMatch[1], alt: h1 || title || 'Friedland Properties listing photo' });
+	}
+	return {
+		url,
+		title: (h1 || title || 'Friedland Properties Retail').slice(0, 140),
+		addressText: `${h1} ${title} ${metaDesc}`.trim(),
+		askingRent,
+		sqft,
+		broker: 'Friedland Properties',
+		photos,
+		snippet: (metaDesc || `${h1 || title}${sqft ? ` · ${sqft.toLocaleString('en-US')} SF` : ''}`).slice(0, 200)
+	};
+}
+
 export function computeHistoryPriceDropPct(priceHistory) {
 	if (!Array.isArray(priceHistory) || priceHistory.length < 2) return null;
 	const first = priceHistory[0];
