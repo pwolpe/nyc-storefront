@@ -14,12 +14,12 @@ on:
       max_queries:
         description: 'Maximum non-LoopNet portal/broker search queries to run'
         required: false
-        default: '35'
+        default: '65'
         type: string
       vacant_limit:
         description: 'Number of borough-balanced vacant buildings to sweep'
         required: false
-        default: '60'
+        default: '15'
         type: string
       dir_pages:
         description: 'Maximum LoopNet 5-borough directory pages to crawl'
@@ -63,7 +63,7 @@ jobs:
           if [ "${{ inputs.fresh }}" = "true" ]; then
             FRESH_FLAG="--fresh"
           fi
-          node scripts/build-listings-index.mjs $FRESH_FLAG --dir-pages=0 --zip-sweep=core --restaurants --ripco-limit=400 --max-queries=${{ inputs.max_queries || '50' }} --vacant-limit=${{ inputs.vacant_limit || '60' }} --scrape-limit=80
+          node scripts/build-listings-index.mjs $FRESH_FLAG --dir-pages=0 --zip-sweep=rotating --query-shard=auto --restaurants --shopping-centers --ripco-limit=400 --max-queries=${{ inputs.max_queries || '65' }} --vacant-limit=${{ inputs.vacant_limit || '15' }} --scrape-limit=55
 
       - name: Run guardrail tests
         run: npm test

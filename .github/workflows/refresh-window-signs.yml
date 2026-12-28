@@ -1,0 +1,68 @@
+name: Monthly Street View Window-Sign Diff
+
+on:
+  schedule:
+    # 1st of every month at 12:15 UTC (~7:15 AM EST / 8:15 AM EDT)
+    - cron: '15 12 1 * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Maximum new/updated Street View captures to scan'
+        required: false
+        default: '250'
+        type: string
+      min_date:
+        description: 'Minimum Street View capture YYYY-MM'
+        required: false
+        default: '2025-06'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: window-signs-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-window-signs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Scan new/updated Street View captures for For Lease window signs
+        env:
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$GOOGLE_MAPS_API_KEY" ] || [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "Required API keys not configured; skipping monthly window-sign diff."
+            exit 0
+          fi
+          node scripts/scan-window-signs.mjs --mode=diff --min-date=${{ inputs.min_date || '2025-06' }} --limit=${{ inputs.limit || '250' }} --meta-budget=1800
+
+      - name: Run guardrail tests
+        run: npm test
+
+      - name: Commit and push updated window signs
+        run: |
+          if git diff --quiet -- static/data/nyc-window-signs.json scripts/data/window-signs-state.json; then
+            echo "No window-sign changes. Skipping commit."
+            exit 0
+          fi
+          COUNT=$(node -e "const j=JSON.parse(require('fs').readFileSync('static/data/nyc-window-signs.json','utf8')); console.log(j.signCount||0);")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add static/data/nyc-window-signs.json scripts/data/window-signs-state.json
+          git commit -m "Monthly Street View window-sign diff: ${COUNT} active signs"
+          git push origin main

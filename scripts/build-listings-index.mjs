@@ -67,17 +67,21 @@ const DIR_PAGES_ARG = process.argv.find((a) => a.startsWith('--dir-pages='));
 const DIR_PAGES = DIR_PAGES_ARG ? Math.max(0, parseInt(DIR_PAGES_ARG.split('=')[1], 10) || 0) : 60;
 const ZIP_SWEEP_ARG = process.argv.find((a) => a.startsWith('--zip-sweep='));
 const ZIP_SWEEP = ZIP_SWEEP_ARG ? ZIP_SWEEP_ARG.split('=')[1].toLowerCase() : 'off';
+const QUERY_SHARD_ARG = process.argv.find((a) => a.startsWith('--query-shard='));
+const QUERY_SHARD = QUERY_SHARD_ARG ? QUERY_SHARD_ARG.split('=')[1].toLowerCase() : 'all';
 const INCLUDE_RESTAURANTS = process.argv.includes('--restaurants') || ZIP_SWEEP !== 'off';
+const INCLUDE_SHOPPING_CENTERS = process.argv.includes('--shopping-centers') || ZIP_SWEEP !== 'off';
 const RIPCO_LIMIT_ARG = process.argv.find((a) => a.startsWith('--ripco-limit='));
 const RIPCO_LIMIT = RIPCO_LIMIT_ARG ? Math.max(0, parseInt(RIPCO_LIMIT_ARG.split('=')[1], 10) || 0) : 400;
 const MAX_QUERIES_ARG = process.argv.find((a) => a.startsWith('--max-queries='));
-const MAX_QUERIES = MAX_QUERIES_ARG ? Math.max(0, parseInt(MAX_QUERIES_ARG.split('=')[1], 10) || 0) : 50;
+const MAX_QUERIES = MAX_QUERIES_ARG ? Math.max(0, parseInt(MAX_QUERIES_ARG.split('=')[1], 10) || 0) : 65;
 const VACANT_LIMIT_ARG = process.argv.find((a) => a.startsWith('--vacant-limit='));
-const VACANT_LIMIT = VACANT_LIMIT_ARG ? Math.max(0, parseInt(VACANT_LIMIT_ARG.split('=')[1], 10) || 0) : 60;
+const VACANT_LIMIT = VACANT_LIMIT_ARG ? Math.max(0, parseInt(VACANT_LIMIT_ARG.split('=')[1], 10) || 0) : 20;
 const SCRAPE_LIMIT_ARG = process.argv.find((a) => a.startsWith('--scrape-limit='));
-const SCRAPE_LIMIT = SCRAPE_LIMIT_ARG ? Math.max(0, parseInt(SCRAPE_LIMIT_ARG.split('=')[1], 10) || 0) : 80;
+const SCRAPE_LIMIT = SCRAPE_LIMIT_ARG ? Math.max(0, parseInt(SCRAPE_LIMIT_ARG.split('=')[1], 10) || 0) : 60;
 const CONCURRENCY = 6;
-const MAX_ENTRY_AGE_MS = 1000 * 60 * 60 * 24 * 7; // expire listings not re-observed within 7 days (~2 missed twice-weekly runs)
+const MAX_ENTRY_AGE_MS = 1000 * 60 * 60 * 24 * 10; // expire listings not re-observed within 10 days (safely spans weekly rotating halves)
+const REVERIFY_AGE_MS = 1000 * 60 * 60 * 24 * 12; // re-verify older scraped listings in Phase 3 to catch quiet removals
 const SWEEP_COOLDOWN_MS = 1000 * 60 * 60 * 24 * 21; // avoid re-sweeping same vacant BBL within 21 days
 
 const BORO_CODE_TO_NAME = {
@@ -161,6 +165,9 @@ const KNOWN_BROKERS = [
 	{ hostRe: /(?:^|\.)tri-?statecr\.com$/i, label: 'Tri State Commercial' },
 	{ hostRe: /(?:^|\.)verada(?:retail)?\.com$/i, label: 'Verada Retail' },
 	{ hostRe: /(?:^|\.)commercialacq\.com$/i, label: 'Commercial Acquisitions' },
+	{ hostRe: /(?:^|\.)retailbymona\.com$/i, label: 'Retail by MONA' },
+	{ hostRe: /(?:^|\.)katzretail\.com$/i, label: 'Katz & Associates' },
+	{ hostRe: /(?:^|\.)schuckmanrealty\.com$/i, label: 'Schuckman Realty' },
 	{ hostRe: /(?:^|\.)wonica\.com$/i, label: 'Wonica' },
 	{ hostRe: /(?:^|\.)iprg\.com$/i, label: 'IPRG' },
 	{ hostRe: /(?:^|\.)thorequities\.com$/i, label: 'Thor Equities' },
@@ -705,80 +712,142 @@ function getNycLoopNetZipTargets(mode) {
 			(z) => ({ slug: `staten-island-ny-${z}`, boro: '5', zip: z, core: ['10301','10304','10305','10306','10310','10314'].includes(z) })
 		)
 	];
-	return mode === 'core' ? all.filter((x) => x.core) : all;
+	if (mode === 'core') return all.filter((x) => x.core);
+	if (mode === 'rotating' || mode === 'half0' || mode === 'half1') {
+		// Split all 156 ZIPs cleanly across Monday (shard 0) and Thursday (shard 1) so every NYC ZIP refreshes every 7 days!
+		const shard = mode === 'half0' ? 0 : mode === 'half1' ? 1 : new Date().getUTCDay() >= 4 ? 1 : 0;
+		return all.filter((_, idx) => idx % 2 === shard);
+	}
+	return all;
 }
 
 function buildSupplyQueries() {
 	const queries = [];
 	const add = (query, boro = null, tag = '') => queries.push({ query, boro, tag });
 
-	// Expanded non-LoopNet commercial portals (Crexi, CommercialSearch, CommercialCafe, Showcase, CityFeet)
-	const crexiMnHoods = [
-		'SoHo OR Tribeca OR NoHo',
-		'Chelsea OR Flatiron OR NoMad',
-		'"West Village" OR "East Village" OR "Lower East Side"',
-		'Midtown OR "Herald Square" OR "Garment District"',
-		'"Upper East Side" OR "Upper West Side"',
-		'Harlem OR "Washington Heights" OR "Hell\'s Kitchen"',
-		'"Financial District" OR Chinatown OR Gramercy OR "Murray Hill"'
+	// Granular 5-borough Crexi saturation (high-yield non-CoStar NYC retail portal; rotates across Mon/Thu)
+	const crexiMnQueries = [
+		'site:crexi.com/lease/properties "New York, NY" ("SoHo" OR "NoHo") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Tribeca" OR "Civic Center") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Chelsea" OR "Hudson Yards") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Flatiron" OR "NoMad" OR "Union Square") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("West Village" OR "Greenwich Village") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("East Village" OR "Alphabet City") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Lower East Side" OR "Chinatown" OR "Two Bridges") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Financial District" OR "FiDi" OR "Seaport") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Midtown" OR "Times Square") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Herald Square" OR "Garment District" OR "Koreatown") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Midtown East" OR "Plaza District" OR "Turtle Bay") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Gramercy" OR "Murray Hill" OR "Kips Bay") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Hell\'s Kitchen" OR "Midtown West") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Upper East Side" OR "Yorkville" OR "Lenox Hill") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Upper West Side" OR "Lincoln Square" OR "Manhattan Valley") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Harlem" OR "East Harlem" OR "Morningside Heights") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("Washington Heights" OR "Inwood" OR "Hamilton Heights") retail',
+		'site:crexi.com/lease/properties "New York, NY" storefront "ground floor"',
+		'site:crexi.com/lease/properties "New York, NY" restaurant OR cafe OR bar retail',
+		'site:crexi.com/lease/properties "New York, NY" "vented" OR "turnkey" retail',
+		'site:crexi.com/lease/properties "New York, NY" "corner retail" OR "flagship"',
+		'site:crexi.com/lease/properties "New York, NY" ("10001" OR "10002" OR "10003" OR "10009") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("10011" OR "10012" OR "10013" OR "10014") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("10016" OR "10017" OR "10018" OR "10019") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("10021" OR "10022" OR "10023" OR "10024") retail',
+		'site:crexi.com/lease/properties "New York, NY" ("10025" OR "10027" OR "10028" OR "10029") retail'
 	];
-	for (const h of crexiMnHoods) {
-		add(`site:crexi.com/lease/properties "New York, NY" (${h}) retail`, '1', `crexi:MN`);
-	}
-	add('site:crexi.com/lease/properties "New York, NY" storefront OR "ground floor"', '1', 'crexi:MN_GF');
-	add('site:crexi.com/lease/properties "New York, NY" restaurant OR cafe retail', '1', 'crexi:MN_FOOD');
+	for (const q of crexiMnQueries) add(q, '1', 'crexi:MN');
 
-	const crexiBkHoods = [
-		'Williamsburg OR Greenpoint OR Bushwick',
-		'"Park Slope" OR "Brooklyn Heights" OR "Downtown Brooklyn" OR DUMBO',
-		'"Bed-Stuy" OR "Crown Heights" OR "Fort Greene" OR "Clinton Hill"',
-		'"Bay Ridge" OR "Sunset Park" OR Flatbush OR "Cobble Hill"'
+	const crexiBkQueries = [
+		'site:crexi.com/lease/properties "Brooklyn, NY" "Williamsburg" retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Greenpoint" OR "East Williamsburg") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" "Bushwick" retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Park Slope" OR "Gowanus" OR "South Slope") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Downtown Brooklyn" OR "Brooklyn Heights" OR "DUMBO") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Cobble Hill" OR "Carroll Gardens" OR "Boerum Hill" OR "Red Hook") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Bed-Stuy" OR "Bedford-Stuyvesant") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Crown Heights" OR "Prospect Heights") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Fort Greene" OR "Clinton Hill") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Bay Ridge" OR "Dyker Heights" OR "Bensonhurst") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Sunset Park" OR "Borough Park") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Flatbush" OR "Ditmas Park" OR "Midwood") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Sheepshead Bay" OR "Brighton Beach" OR "Coney Island") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("Canarsie" OR "East New York" OR "Brownsville" OR "Cypress Hills") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" storefront OR "ground floor"',
+		'site:crexi.com/lease/properties "Brooklyn, NY" restaurant OR cafe retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("11201" OR "11211" OR "11215" OR "11217") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("11206" OR "11216" OR "11221" OR "11237") retail',
+		'site:crexi.com/lease/properties "Brooklyn, NY" ("11209" OR "11220" OR "11226" OR "11238") retail'
 	];
-	for (const h of crexiBkHoods) {
-		add(`site:crexi.com/lease/properties "Brooklyn, NY" (${h}) retail`, '3', `crexi:BK`);
-	}
-	add('site:crexi.com/lease/properties "Brooklyn, NY" storefront OR "ground floor"', '3', 'crexi:BK_GF');
+	for (const q of crexiBkQueries) add(q, '3', 'crexi:BK');
 
-	add('site:crexi.com/lease/properties ("Astoria" OR "Long Island City" OR "Sunnyside" OR "Woodside") NY retail', '4', 'crexi:QN1');
-	add('site:crexi.com/lease/properties ("Flushing" OR "Jackson Heights" OR "Elmhurst" OR "Corona") NY retail', '4', 'crexi:QN2');
-	add('site:crexi.com/lease/properties ("Jamaica" OR "Forest Hills" OR "Ridgewood" OR "Rego Park") NY retail', '4', 'crexi:QN3');
-	add('site:crexi.com/lease/properties "Bronx, NY" retail OR storefront', '2', 'crexi:BX1');
-	add('site:crexi.com/lease/properties "Bronx, NY" "ground floor" OR restaurant', '2', 'crexi:BX2');
-	add('site:crexi.com/lease/properties "Staten Island, NY" retail', '5', 'crexi:SI');
+	const crexiQnQueries = [
+		'site:crexi.com/lease/properties ("Astoria" OR "Ditmars") NY retail',
+		'site:crexi.com/lease/properties ("Long Island City" OR "LIC") NY retail',
+		'site:crexi.com/lease/properties ("Sunnyside" OR "Woodside" OR "Maspeth") NY retail',
+		'site:crexi.com/lease/properties "Flushing" NY retail',
+		'site:crexi.com/lease/properties ("Jackson Heights" OR "East Elmhurst") NY retail',
+		'site:crexi.com/lease/properties ("Elmhurst" OR "Corona") NY retail',
+		'site:crexi.com/lease/properties ("Forest Hills" OR "Rego Park" OR "Kew Gardens") NY retail',
+		'site:crexi.com/lease/properties ("Ridgewood" OR "Glendale" OR "Middle Village") NY retail',
+		'site:crexi.com/lease/properties ("Jamaica" OR "Briarwood" OR "Hollis") NY retail',
+		'site:crexi.com/lease/properties ("Bayside" OR "Whitestone" OR "College Point" OR "Fresh Meadows") NY retail',
+		'site:crexi.com/lease/properties ("Ozone Park" OR "Richmond Hill" OR "Woodhaven" OR "Howard Beach") NY retail',
+		'site:crexi.com/lease/properties ("Far Rockaway" OR "Rockaway" OR "Queens Village") NY retail',
+		'site:crexi.com/lease/properties "Queens, NY" storefront OR restaurant OR "ground floor"'
+	];
+	for (const q of crexiQnQueries) add(q, '4', 'crexi:QN');
 
-	add('site:commercialsearch.com "New York" "Retail for Lease"', '1', 'commsearch:MN1');
-	add('site:commercialsearch.com "New York" storefront OR "ground floor" retail', '1', 'commsearch:MN2');
-	add('site:commercialsearch.com "Brooklyn" "Retail for Lease"', '3', 'commsearch:BK');
-	add('site:commercialsearch.com "Queens" OR "Astoria" OR "Flushing" "Retail for Lease"', '4', 'commsearch:QN');
-	add('site:commercialsearch.com "Bronx" OR "Staten Island" "Retail for Lease"', null, 'commsearch:BXSI');
+	const crexiBxSiQueries = [
+		['site:crexi.com/lease/properties "Bronx, NY" ("Mott Haven" OR "Melrose" OR "South Bronx" OR "Concourse") retail', '2', 'crexi:BX'],
+		['site:crexi.com/lease/properties "Bronx, NY" ("Fordham" OR "Belmont" OR "Tremont" OR "University Heights") retail', '2', 'crexi:BX'],
+		['site:crexi.com/lease/properties "Bronx, NY" ("Riverdale" OR "Kingsbridge" OR "Norwood" OR "Pelham") retail', '2', 'crexi:BX'],
+		['site:crexi.com/lease/properties "Bronx, NY" ("Parkchester" OR "Morris Park" OR "Throgs Neck" OR "Westchester Square") retail', '2', 'crexi:BX'],
+		['site:crexi.com/lease/properties "Bronx, NY" storefront OR "ground floor" OR restaurant', '2', 'crexi:BX'],
+		['site:crexi.com/lease/properties "Bronx, NY" ("10451" OR "10454" OR "10455" OR "10458" OR "10461") retail', '2', 'crexi:BX'],
+		['site:crexi.com/lease/properties "Staten Island, NY" retail', '5', 'crexi:SI'],
+		['site:crexi.com/lease/properties "Staten Island, NY" storefront OR restaurant OR "shopping center"', '5', 'crexi:SI'],
+		['site:crexi.com/lease/properties "Staten Island, NY" ("10301" OR "10304" OR "10305" OR "10306" OR "10314") retail', '5', 'crexi:SI']
+	];
+	for (const [q, b, t] of crexiBxSiQueries) add(q, b, t);
 
-	add('site:commercialcafe.com "New York" "Retail for Lease"', '1', 'commcafe:MN1');
-	add('site:commercialcafe.com "New York" storefront OR restaurant', '1', 'commcafe:MN2');
-	add('site:commercialcafe.com "Brooklyn" "Retail for Lease"', '3', 'commcafe:BK');
-	add('site:commercialcafe.com "Queens" OR "Astoria" OR "Flushing" "Retail for Lease"', '4', 'commcafe:QN');
-	add('site:commercialcafe.com "Bronx" OR "Staten Island" "Retail for Lease"', null, 'commcafe:BXSI');
+	// Yardi network: CommercialSearch + CommercialCafe across all 5 boroughs
+	const yardiQueries = [
+		['site:commercialsearch.com "New York" ("SoHo" OR "Chelsea" OR "Flatiron" OR "Midtown") "Retail for Lease"', '1', 'commsearch:MN'],
+		['site:commercialsearch.com "New York" ("Village" OR "Lower East Side" OR "Upper East" OR "Upper West" OR "Harlem") "Retail for Lease"', '1', 'commsearch:MN'],
+		['site:commercialsearch.com "New York" storefront OR "ground floor" retail', '1', 'commsearch:MN'],
+		['site:commercialsearch.com "Brooklyn" ("Williamsburg" OR "Bushwick" OR "Park Slope" OR "Downtown") "Retail for Lease"', '3', 'commsearch:BK'],
+		['site:commercialsearch.com "Brooklyn" "Retail for Lease"', '3', 'commsearch:BK'],
+		['site:commercialsearch.com ("Queens" OR "Astoria" OR "Flushing" OR "Long Island City" OR "Jamaica") "Retail for Lease"', '4', 'commsearch:QN'],
+		['site:commercialsearch.com "Bronx" "Retail for Lease"', '2', 'commsearch:BX'],
+		['site:commercialsearch.com "Staten Island" "Retail for Lease"', '5', 'commsearch:SI'],
+		['site:commercialcafe.com "New York" ("Midtown" OR "SoHo" OR "Chelsea" OR "Village") "Retail for Lease"', '1', 'commcafe:MN'],
+		['site:commercialcafe.com "New York" ("Upper East" OR "Upper West" OR "Harlem" OR "Financial District") "Retail for Lease"', '1', 'commcafe:MN'],
+		['site:commercialcafe.com "New York" storefront OR restaurant', '1', 'commcafe:MN'],
+		['site:commercialcafe.com "Brooklyn" "Retail for Lease"', '3', 'commcafe:BK'],
+		['site:commercialcafe.com ("Queens" OR "Astoria" OR "Flushing" OR "Ridgewood") "Retail for Lease"', '4', 'commcafe:QN'],
+		['site:commercialcafe.com "Bronx" OR "Staten Island" "Retail for Lease"', null, 'commcafe:BXSI'],
+		['site:showcase.com "new-york-ny" "Retail - For Rent"', '1', 'showcase:MN'],
+		['site:showcase.com "brooklyn-ny" "Retail - For Rent"', '3', 'showcase:BK'],
+		['site:showcase.com ("queens" OR "astoria" OR "flushing") "Retail - For Rent"', '4', 'showcase:QN'],
+		['site:showcase.com ("bronx-ny" OR "staten-island-ny") "Retail - For Rent"', null, 'showcase:BXSI'],
+		['site:cityfeet.com "new-york-ny" retail "for lease"', '1', 'cityfeet:MN'],
+		['site:cityfeet.com "brooklyn-ny" retail "for lease"', '3', 'cityfeet:BK']
+	];
+	for (const [q, b, t] of yardiQueries) add(q, b, t);
 
-	add('site:showcase.com "new-york-ny" "Retail - For Rent"', '1', 'showcase:MN');
-	add('site:showcase.com "brooklyn-ny" "Retail - For Rent"', '3', 'showcase:BK');
-	add('site:showcase.com "queens" OR "astoria" OR "flushing" "Retail - For Rent"', '4', 'showcase:QN');
-	add('site:cityfeet.com "new-york-ny" retail "for lease"', '1', 'cityfeet:MN');
-	add('site:cityfeet.com "brooklyn-ny" retail "for lease"', '3', 'cityfeet:BK');
-
-	// Direct NYC retail brokerages (RIPCO, Friedland, CommercialAcq, Verada, Thor, ESRT are harvested free via sitemaps in Phase 1B)
+	// Direct NYC retail brokerages whose sites block direct sitemap fetch (Cloudflare / JS SPA)
+	// (RIPCO, Friedland, CommercialAcq, Verada, ESRT Retail, Tri State Commercial, Retail by MONA, Katz are harvested free via sitemaps in Phase 1B!)
 	const brokerSites = [
 		{ site: 'meridiancapital.com', q: 'retail lease "New York" OR "Manhattan"', boro: '1' },
 		{ site: 'meridiancapital.com', q: 'retail lease "Brooklyn" OR "Queens" OR "Bronx"', boro: null },
 		{ site: 'ksrny.com', q: 'retail "for lease" OR "ground floor" "New York" OR "Manhattan"', boro: '1' },
 		{ site: 'ksrny.com', q: 'retail "Brooklyn" OR "Queens" OR "Bronx"', boro: null },
+		{ site: 'schuckmanrealty.com', q: 'retail "for lease" "Brooklyn" OR "Queens" OR "Bronx" OR "New York"', boro: null },
 		{ site: 'winick.com', q: 'retail "ground floor" OR "storefront" "New York"', boro: '1' },
-		{ site: 'tristatecr.com', q: 'retail "Brooklyn" "for lease"', boro: '3' },
-		{ site: 'tristatecr.com', q: 'retail "Queens" OR "Bronx" OR "Manhattan" "for lease"', boro: null },
 		{ site: 'okadaco.com', q: 'retail "New York" "for lease"', boro: '1' },
 		{ site: 'corbettdullea.com', q: 'retail "New York" OR "Brooklyn" lease', boro: null },
 		{ site: 'highcapgroup.com', q: 'retail "New York" lease', boro: '1' },
 		{ site: 'lee-associates.com', q: 'retail "New York" "for lease"', boro: '1' },
 		{ site: 'absre.com', q: 'retail "New York" "ground floor" OR "storefront"', boro: '1' },
-		{ site: 'retailbymona.com', q: 'retail "New York" OR "Brooklyn"', boro: null },
 		{ site: 'cbre.com', q: 'retail "for lease" "New York, NY" OR "Brooklyn, NY"', boro: null },
 		{ site: 'jll.com', q: 'retail "for lease" "New York" OR "Brooklyn"', boro: null },
 		{ site: 'nmrk.com', q: 'retail "for lease" "New York" OR "Brooklyn"', boro: null },
@@ -1667,7 +1736,7 @@ async function main() {
 	}
 
 	// Phase 1A-ZIP: Exhaustive NYC ZIP-code LoopNet sweep — shatters LoopNet's 20-page/800-listing borough cap!
-	if (ZIP_SWEEP === 'full' || ZIP_SWEEP === 'core') {
+	if (ZIP_SWEEP === 'full' || ZIP_SWEEP === 'core' || ZIP_SWEEP === 'rotating' || ZIP_SWEEP === 'half0' || ZIP_SWEEP === 'half1') {
 		const zipTargets = getNycLoopNetZipTargets(ZIP_SWEEP);
 		console.log(
 			`Phase 1A-ZIP (${ZIP_SWEEP}): Sweeping ${zipTargets.length} NYC commercial ZIP codes on LoopNet (0 LLM credits)...`
@@ -1729,6 +1798,39 @@ async function main() {
 		});
 		console.log(
 			`Phase 1A-Restaurants complete (${restPages} pages, ${creditsByPhase.rest} credits): +${restNewCards} new restaurant cards`
+		);
+	}
+
+	// Phase 1A-ShoppingCenters: LoopNet 5-borough shopping-center & retail-strip directory
+	if (INCLUDE_SHOPPING_CENTERS) {
+		const scBoros = [
+			{ slug: 'manhattan', boro: '1', maxPages: 2 },
+			{ slug: 'brooklyn', boro: '3', maxPages: 3 },
+			{ slug: 'queens', boro: '4', maxPages: 3 },
+			{ slug: 'bronx', boro: '2', maxPages: 2 },
+			{ slug: 'staten-island', boro: '5', maxPages: 2 }
+		];
+		console.log('Phase 1A-ShoppingCenters: Crawling LoopNet 5-borough shopping-center retail directories...');
+		let scPages = 0;
+		let scNewCards = 0;
+		await runPool(scBoros, 5, async (cfg) => {
+			for (let page = 1; page <= cfg.maxPages; page++) {
+				const url = `https://www.loopnet.com/search/shopping-centers/${cfg.slug}-ny/for-lease/${page === 1 ? '' : `${page}/`}`;
+				const resp = await runContextScrape(url, { htmlOnly: true });
+				scPages++;
+				totalCredits += resp.credits || 0;
+				creditsByPhase.rest += resp.credits || 0;
+				if (resp.creditsRemaining != null) lastCreditsRemaining = resp.creditsRemaining;
+				if (!resp.ok || !resp.html) break;
+
+				const cards = parseLoopNetDirectoryHtml(resp.html, cfg.boro);
+				const { newCards } = ingestLoopNetCards(cards, cfg.boro, loopNetGeoPending);
+				scNewCards += newCards;
+				if (cards.length < 5 || newCards === 0) break;
+			}
+		});
+		console.log(
+			`Phase 1A-ShoppingCenters complete (${scPages} pages): +${scNewCards} new shopping-center retail cards`
 		);
 	}
 
@@ -1857,6 +1959,31 @@ async function main() {
 				urlFilter: (u) => /esrtreit\.com\/properties\/retail\//i.test(u),
 				defaultBoro: '1',
 				limit: 50
+			},
+			{
+				name: 'Tri State Commercial',
+				sitemapUrl: 'https://tristatecr.com/sitemap.xml',
+				urlFilter: (u) => /tristatecr\.com\/properties\/.+/i.test(u),
+				defaultBoro: '3',
+				limit: 220
+			},
+			{
+				name: 'Retail by MONA',
+				sitemapUrl: 'https://retailbymona.com/availability-sitemap.xml',
+				urlFilter: (u) => /retailbymona\.com\/availability\/.+/i.test(u),
+				defaultBoro: '1',
+				limit: 60
+			},
+			{
+				name: 'Katz & Associates',
+				sitemapUrl: 'https://katzretail.com/sitemaps-1-section-listing-1-sitemap.xml',
+				urlFilter: (u) =>
+					/katzretail\.com\/listings\//i.test(u) &&
+					/(?:new-york|manhattan|brooklyn|queens|bronx|staten-island|astoria|flushing|jamaica|ridgewood|lic|williamsburg|bushwick|flatbush|fordham|harlem|soho|chelsea|midtown|broadway|ave|st\b|blvd)/i.test(
+						u
+					),
+				defaultBoro: '1',
+				limit: 40
 			}
 		];
 
@@ -1899,7 +2026,15 @@ async function main() {
 	}
 
 	// Phase 1C: Targeted non-LoopNet commercial portals & NYC brokerage search queries (with free GeoSearch fallback!)
-	const supplyQueries = buildSupplyQueries().slice(0, MAX_QUERIES);
+	const allSupplyQueries = buildSupplyQueries();
+	const shardedSupplyQueries =
+		QUERY_SHARD === 'auto' || QUERY_SHARD === '0' || QUERY_SHARD === '1'
+			? (() => {
+					const s = QUERY_SHARD === '0' ? 0 : QUERY_SHARD === '1' ? 1 : new Date().getUTCDay() >= 4 ? 1 : 0;
+					return allSupplyQueries.filter((_, idx) => idx % 2 === s);
+				})()
+			: allSupplyQueries;
+	const supplyQueries = shardedSupplyQueries.slice(0, MAX_QUERIES);
 	if (supplyQueries.length > 0) {
 		console.log(`Phase 1C: Running ${supplyQueries.length} non-LoopNet portal & brokerage search queries...`);
 		let rawCount = 0;
@@ -2080,7 +2215,10 @@ async function main() {
 			.filter(([, bucket]) => {
 				if (!bucket.best.url) return false;
 				if (RE_ENRICH) return true;
-				return !bucket.best.specs || !bucket.best.specs.summary;
+				if (!bucket.best.specs || !bucket.best.specs.summary) return true;
+				// Re-verify existing scraped listings older than 12 days to purge quietly leased 404s
+				const age = nowMs - (Date.parse(bucket.best.discoveredAt || '') || 0);
+				return age >= REVERIFY_AGE_MS;
 			})
 			.map(([bbl, bucket]) => {
 				const bRec = lookupIndex.buildingsByBbl.get(bbl);

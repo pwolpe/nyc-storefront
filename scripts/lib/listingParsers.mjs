@@ -374,10 +374,18 @@ export function parseDirectBrokerListingHtml(html, url, brokerLabel) {
 	const headText = `${url} ${title} ${h1} ${metaDesc}`;
 	const sampleText = `${headText} ${bodyText.slice(0, 3500)}`;
 
-	// Reject leased, sold, off-market, industrial-only, multifamily-only, or pure upper-floor office pages
+	// Reject leased, sold, off-market, for-sale / development sites, industrial-only, multifamily-only, or pure office/upper-floor pages
 	if (
-		/\b(?:100%\s+leased|fully\s+leased|recently\s+leased|no\s+longer\s+available|off[- ]market|for\s+sale\s+only|sold\b)\b/i.test(headText) ||
+		/\b(?:100%\s+leased|fully\s+leased|recently\s+leased|no\s+longer\s+available|off[- ]market|for\s+sale\b|development\s+site|investment\s+sale|building\s+for\s+sale|sold\b)\b/i.test(headText) ||
 		/(?:[-—–|]\s*leased\b|\bstatus\s*:\s*leased\b|\bleased\s+to\b)/i.test(sampleText)
+	) {
+		return null;
+	}
+	if (
+		/\b(?:office\s+space\s+for\s+lease|community\s+facility\s*\/?\s*office|medical\s+office\s+for\s+lease|warehouse\s+for\s+lease|industrial\s+space|second\s*(?:&|and)\s*third\s+floor|(?:2nd|3rd|4th|5th)\s+floor\s+(?:office|retail|space))\b/i.test(
+			`${title} ${h1}`
+		) &&
+		!/\b(?:ground\s*floor|storefront)\b/i.test(`${title} ${h1}`)
 	) {
 		return null;
 	}

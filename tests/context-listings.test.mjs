@@ -1015,6 +1015,18 @@ test('parseDirectBrokerListingHtml accepts NYC ground-floor retail and rejects n
 		parseDirectBrokerListingHtml(alreadyLeased, 'https://veradaretail.com/listings/55-mercer-st/', 'Verada Retail'),
 		null
 	);
+
+	const devSiteForSale = `<html><head><title>172 East 122nd Street | Development Site for Sale in Harlem</title></head><body><h1>172 East 122nd Street | Development Site for Sale</h1><p>Manhattan NY 10035 retail zoning development site for sale.</p></body></html>`;
+	assert.equal(
+		parseDirectBrokerListingHtml(devSiteForSale, 'https://tristatecr.com/properties/172-e-122nd/', 'Tri State Commercial'),
+		null
+	);
+
+	const officeForLease = `<html><head><title>1,250 SF | Move-In Ready Office Space For Lease</title></head><body><h1>71 Saint Nicholas Ave | Move-In Ready Office Space For Lease</h1><p>New York, NY 10026 near retail corridor.</p></body></html>`;
+	assert.equal(
+		parseDirectBrokerListingHtml(officeForLease, 'https://tristatecr.com/properties/71-st-nicholas/', 'Tri State Commercial'),
+		null
+	);
 });
 
 test('orderListingPhotosForHero prioritizes exterior shots and pushes floorplans/maps to back', () => {
