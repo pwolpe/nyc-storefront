@@ -197,11 +197,11 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		name: 'Commercial Retail Lease Listings',
 		shortName: 'Broker Listings',
 		agency: 'Commercial Brokerages & Flyers',
-		cadence: 'On-demand live lookup (cached 72h)',
+		cadence: 'Twice-weekly NYC pre-scan + on-demand live lookup (cached 72h)',
 		trustTier: 'live_signal',
-		caveat: 'On-demand commercial brokerage listing search and flyer spec extraction.',
+		caveat: 'Pre-scanned active retail listings across NYC broker portals paired with on-demand flyer extraction, corridor rent comps, and Street View window-sign reads.',
 		aboutGroup: 'vacancy',
-		aboutLabel: 'Commercial Retail Lease Listings & Flyers (on-demand)'
+		aboutLabel: 'Pre-Scanned & Live Commercial Retail Lease Listings, Flyers & Corridor Comps'
 	},
 
 	// ── Blocks, Transit & Safety ─────────────────────────────────────────

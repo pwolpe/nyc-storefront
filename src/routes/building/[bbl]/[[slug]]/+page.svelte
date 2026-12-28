@@ -207,21 +207,68 @@
 	let vacancyDiagnosis = $state<VacancyDiagnosisResult | null>(null);
 	let vacancyDiagnosisLoading = $state(false);
 
-	// 🏷️ On-demand Commercial Lease & Asking-Rent Card (strictly opt-in, 2-stage progressive load + session cache)
+	// 🏷️ Commercial Lease & Asking-Rent Card (passive pre-scan/cache peek + 2-stage progressive live lookup)
 	let contextListing = $state<LeaseXrayData | null>(null);
 	let contextListingLoading = $state(false);
 	let contextListingEnriching = $state(false);
 	let contextListingError = $state<string | null>(null);
+	let nearbyListingComps = $state<import('$lib/types').NearbyListingComp[]>([]);
+	let corridorMedianPsf = $state<number | null>(null);
+	let corridorListingCount = $state(0);
 
 	$effect(() => {
 		const targetBbl = dossierBbl;
+		const d = dossier;
+		const cid = cluster.id;
 		if (untrack(() => contextListing?.bbl !== targetBbl)) {
 			const cached = targetBbl ? leaseXrayClientCache.get(targetBbl) : null;
 			contextListing = cached ?? null;
 			contextListingError = null;
 			contextListingLoading = false;
 			contextListingEnriching = false;
+			nearbyListingComps = cached?.nearbyComps ?? [];
+			corridorMedianPsf = cached?.corridorMedianPsf ?? null;
+			corridorListingCount = cached?.corridorListingCount ?? 0;
 		}
+		if (!targetBbl || !d || isResidentialOnly || isCivicBuilding) return;
+
+		// Zero-credit passive peek: auto-surfaces pre-scanned NYC retail listings, server-cached hits,
+		// and nearby corridor asking-rent comps without spending any external API credits.
+		const controller = new AbortController();
+		const params = new URLSearchParams({
+			bbl: targetBbl,
+			address: d.address,
+			borough: d.borough || '',
+			clusterId: cid || ''
+		});
+		if (d.lat != null && d.lng != null) {
+			params.set('lat', String(d.lat));
+			params.set('lng', String(d.lng));
+		}
+		fetch(`/api/storefront-listing?${params.toString()}`, {
+			signal: controller.signal,
+			priority: 'low' as RequestPriority
+		})
+			.then((r) => (r.ok ? r.json() : null))
+			.then((peek) => {
+				if (controller.signal.aborted || dossier?.bbl !== targetBbl || !peek) return;
+				if (Array.isArray(peek.nearbyComps)) nearbyListingComps = peek.nearbyComps;
+				if (typeof peek.corridorMedianPsf === 'number') corridorMedianPsf = peek.corridorMedianPsf;
+				if (typeof peek.corridorListingCount === 'number') corridorListingCount = peek.corridorListingCount;
+				if (peek.found && peek.listing && !contextListingLoading && !contextListingEnriching) {
+					const existing = contextListing?.bbl === targetBbl ? contextListing : null;
+					// Never overwrite an already deep-scraped result with an unscraped pre-scan preview
+					if (!existing || (!existing.deepScraped && (peek.listing.deepScraped || existing.status !== 'for_lease'))) {
+						const parsed = parseLeasePayload(peek.listing, targetBbl, d.address, d.borough);
+						contextListing = parsed;
+						if (parsed.deepScraped || parsed.status === 'off_market') {
+							leaseXrayClientCache.set(targetBbl, parsed);
+						}
+					}
+				}
+			})
+			.catch(() => {});
+		return () => controller.abort();
 	});
 
 	const activeListing = $derived.by((): BuildingListingSignal | null => {
@@ -284,8 +331,88 @@
 			candidates: Array.isArray(payload.candidates) ? (payload.candidates as LeaseXrayData['candidates']) : [],
 			deepScraped: Boolean(payload.deepScraped),
 			fallbackSearched: Boolean(payload.fallbackSearched),
+			source:
+				payload.source === 'prescan' || payload.source === 'live' || payload.source === 'cache'
+					? payload.source
+					: undefined,
+			nearbyComps: Array.isArray(payload.nearbyComps)
+				? (payload.nearbyComps as import('$lib/types').NearbyListingComp[])
+				: undefined,
+			corridorMedianPsf: typeof payload.corridorMedianPsf === 'number' ? payload.corridorMedianPsf : null,
+			corridorListingCount: typeof payload.corridorListingCount === 'number' ? payload.corridorListingCount : undefined,
 			message: typeof payload.message === 'string' ? payload.message : undefined
 		};
+	}
+
+	function collectBuildingLeaseAddresses(d: BuildingDossier): {
+		vacantAddresses: string[];
+		alternateAddresses: string[];
+	} {
+		const units = d.dofHistory[0]?.units || [];
+		const vacantSet = new Set<string>();
+		const altSet = new Set<string>();
+		const primaryLower = d.address.trim().toLowerCase();
+		for (const u of units) {
+			const addr = (u.address || '').trim();
+			if (addr.length < 4) continue;
+			if (u.vacant) vacantSet.add(addr);
+			if (addr.toLowerCase() !== primaryLower) altSet.add(addr);
+		}
+		return {
+			vacantAddresses: [...vacantSet].slice(0, 4),
+			alternateAddresses: [...altSet].slice(0, 6)
+		};
+	}
+
+	async function runStage2Enrich(stage1Data: LeaseXrayData) {
+		if (!dossier || !stage1Data.url || contextListingEnriching) return;
+		const targetBbl = dossier.bbl;
+		const targetAddress = dossier.address;
+		const targetBorough = dossier.borough;
+		const { vacantAddresses, alternateAddresses } = collectBuildingLeaseAddresses(dossier);
+		const managingAgent = residentialProfile?.managingAgent?.name ?? null;
+		const ownerName = dossier.ownerName ?? null;
+
+		contextListingEnriching = true;
+		try {
+			const res2 = await fetch('/api/storefront-listing', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					bbl: targetBbl,
+					address: targetAddress,
+					borough: targetBorough,
+					clusterId: cluster.id,
+					lat: dossier.lat,
+					lng: dossier.lng,
+					vacantAddresses,
+					alternateAddresses,
+					managingAgent,
+					ownerName,
+					listingUrl: stage1Data.url,
+					candidateUrls: stage1Data.candidates.map((c) => c.url),
+					deepScrape: true
+				})
+			});
+			const payload2 = await res2.json().catch(() => null);
+			if (!res2.ok || !payload2) return;
+			const stage2Data = parseLeasePayload(payload2, targetBbl, targetAddress, targetBorough);
+			if (stage2Data.status === 'for_lease' && stage2Data.candidates.length === 0) {
+				const deadPrimary =
+					stage1Data.url && stage2Data.url && stage1Data.url !== stage2Data.url ? stage1Data.url : null;
+				stage2Data.candidates = stage1Data.candidates.filter((c) => !deadPrimary || c.url !== deadPrimary);
+			}
+			leaseXrayClientCache.set(targetBbl, stage2Data);
+			if (dossier?.bbl === targetBbl) {
+				contextListing = stage2Data;
+			}
+		} catch {
+			// Keep Stage 1 / pre-scan result on screen
+		} finally {
+			if (dossier?.bbl === targetBbl) {
+				contextListingEnriching = false;
+			}
+		}
 	}
 
 	async function checkStorefrontListing() {
@@ -295,16 +422,13 @@
 		const targetBorough = dossier.borough;
 
 		const cached = leaseXrayClientCache.get(targetBbl);
-		if (cached) {
+		if (cached && (cached.deepScraped || cached.status === 'off_market')) {
 			contextListing = cached;
 			contextListingError = null;
 			return;
 		}
 
-		const alternateAddresses = (dossier.dofHistory[0]?.units || [])
-			.map((u) => (u.address || '').trim())
-			.filter((a) => a.length >= 4 && a.toLowerCase() !== targetAddress.toLowerCase());
-		const uniqueAlts = [...new Set(alternateAddresses)].slice(0, 3);
+		const { vacantAddresses, alternateAddresses } = collectBuildingLeaseAddresses(dossier);
 		const managingAgent = residentialProfile?.managingAgent?.name ?? null;
 		const ownerName = dossier.ownerName ?? null;
 
@@ -314,7 +438,7 @@
 
 		let stage1Data: LeaseXrayData | null = null;
 		try {
-			// Stage 1: fast broker search (~1.5s, or <5ms if server already cached Stage 2)
+			// Stage 1: fast broker search (~1.5s, or <5ms if server already cached or pre-scanned)
 			const res = await fetch('/api/storefront-listing', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -322,7 +446,11 @@
 					bbl: targetBbl,
 					address: targetAddress,
 					borough: targetBorough,
-					alternateAddresses: uniqueAlts,
+					clusterId: cluster.id,
+					lat: dossier.lat,
+					lng: dossier.lng,
+					vacantAddresses,
+					alternateAddresses,
 					managingAgent,
 					ownerName,
 					deepScrape: false
@@ -356,45 +484,8 @@
 		}
 
 		// Stage 2: hydrate full specs, lease terms, broker phone/email & interior photos inline
-		if (!stage1Data || !stage1Data.url) return;
-		contextListingEnriching = true;
-		try {
-			const res2 = await fetch('/api/storefront-listing', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({
-					bbl: targetBbl,
-					address: targetAddress,
-					borough: targetBorough,
-					alternateAddresses: uniqueAlts,
-					managingAgent,
-					ownerName,
-					listingUrl: stage1Data.url,
-					candidateUrls: stage1Data.candidates.map((c) => c.url),
-					deepScrape: true
-				})
-			});
-			const payload2 = await res2.json().catch(() => null);
-			if (!res2.ok || !payload2) {
-				// Keep Stage 1 listing visible rather than discarding it on a transient scrape error
-				return;
-			}
-			const stage2Data = parseLeasePayload(payload2, targetBbl, targetAddress, targetBorough);
-			if (stage2Data.status === 'for_lease' && stage2Data.candidates.length === 0) {
-				const deadPrimary =
-					stage1Data.url && stage2Data.url && stage1Data.url !== stage2Data.url ? stage1Data.url : null;
-				stage2Data.candidates = stage1Data.candidates.filter((c) => !deadPrimary || c.url !== deadPrimary);
-			}
-			leaseXrayClientCache.set(targetBbl, stage2Data);
-			if (dossier?.bbl === targetBbl) {
-				contextListing = stage2Data;
-			}
-		} catch {
-			// Keep Stage 1 result on screen
-		} finally {
-			if (dossier?.bbl === targetBbl) {
-				contextListingEnriching = false;
-			}
+		if (stage1Data && stage1Data.url) {
+			await runStage2Enrich(stage1Data);
 		}
 	}
 
@@ -3012,8 +3103,17 @@
 				? { kind: clSig.kind, label: clSig.label, detail: clSig.detail, date: clSig.date }
 				: null,
 			listing: listing
-				? { status: listing.status, askingRent: listing.askingRent, broker: listing.broker }
+				? {
+						status: listing.status,
+						askingRent: listing.askingRent,
+						broker: listing.broker,
+						annualPerSqftUsd:
+							contextListing?.bbl === targetBbl ? contextListing.annualPerSqftUsd : null,
+						daysOnMarket: listing.specs?.daysOnMarket ?? null
+					}
 				: null,
+			corridorMedianPsf,
+			streetViewSignText: visionAudit?.bbl === targetBbl ? (visionAudit.signageText ?? null) : null,
 			landlordPortfolio:
 				xr && xr.totalBuildings >= 2
 					? {
@@ -5150,14 +5250,39 @@
 						</div>
 					{/if}
 
-					<!-- Inline Commercial Leases Card (replaces itself in place when clicked) -->
+					<!-- Inline Commercial Leases Card (auto-shows pre-scanned/cached hits + nearby corridor comps) -->
 					{#if !isResidentialOnly && !isCivicBuilding && !isTenantScopedView}
+						{@const leaseVacantUnits = dossier.dofHistory[0]?.units?.filter((u) => u.vacant) ?? []}
+						{@const leaseVacantLabel = leaseVacantUnits[0]?.address || null}
+						{@const svForLease = Boolean(
+							visionAudit?.bbl === dossier.bbl &&
+								(visionAudit.signals.some((s) => /for\s+lease/i.test(s)) || Boolean(visionAudit.signageText))
+						)}
+						{@const acrisLease = acrisData?.bbl === dossier.bbl
+							? acrisData.items.find((it) => it.kind === 'lease')
+							: null}
+						{@const recordedLeaseHint = latestCommercialLease
+							? `DOF: ${latestCommercialLease.label}`
+							: acrisLease
+								? `ACRIS ${acrisLease.label} (${acrisLease.date.slice(0, 4)})`
+								: null}
 						<LeaseMarketXray
 							data={contextListing?.bbl === dossier.bbl ? contextListing : null}
 							loading={contextListingLoading}
 							enriching={contextListingEnriching}
 							error={contextListingError}
 							address={dossier.address}
+							borough={dossier.borough}
+							vacantUnitCount={leaseVacantUnits.length + (closingSignal ? 1 : 0)}
+							vacantAddressLabel={leaseVacantLabel}
+							isReopenedPostDof={Boolean(liveReconciliation?.status === 'reopened')}
+							retailAreaSqft={dossier.retailAreaSqft ?? null}
+							nearbyComps={nearbyListingComps}
+							{corridorMedianPsf}
+							{corridorListingCount}
+							streetViewForLeaseSign={svForLease}
+							streetViewSignText={visionAudit?.bbl === dossier.bbl ? (visionAudit.signageText ?? null) : null}
+							{recordedLeaseHint}
 							managingAgentName={residentialProfile?.managingAgent?.name ?? null}
 							managingAgentHref={residentialProfile?.managingAgent?.name
 								? managingAgentHref(residentialProfile.managingAgent.name, {
@@ -5168,6 +5293,9 @@
 							ownerName={dossier.ownerName ?? null}
 							{offMarketHints}
 							onRun={() => checkStorefrontListing()}
+							onEnrich={contextListing?.bbl === dossier.bbl && contextListing.url
+								? () => contextListing && runStage2Enrich(contextListing)
+								: undefined}
 						/>
 					{/if}
 

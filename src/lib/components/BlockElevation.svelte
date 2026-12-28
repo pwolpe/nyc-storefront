@@ -13,6 +13,7 @@
 		ClustersFile,
 		LiveReconciliation,
 		OpeningSignal,
+		PrebakedListingSignal,
 		SafetyHotspot,
 		SegmentDetail,
 		SegmentSummary,
@@ -45,6 +46,7 @@
 		tenantsByBbl?: Record<string, BlockTenantInfo>;
 		openingsByBbl?: Record<string, OpeningSignal>;
 		closingsByBbl?: Record<string, ClosingSignal>;
+		listingsByBbl?: Record<string, PrebakedListingSignal>;
 		liveByBbl?: Record<string, LiveReconciliation>;
 		dofYear?: number;
 		availableYears?: number[];
@@ -70,6 +72,7 @@
 		tenantsByBbl = {},
 		openingsByBbl = {},
 		closingsByBbl = {},
+		listingsByBbl = {},
 		liveByBbl = {},
 		dofYear = 2025,
 		availableYears = [],
@@ -644,6 +647,25 @@
 		return getLotAdj(lot)?.closingSignal ?? null;
 	}
 
+	function getLotListing(lot: BlockLot): PrebakedListingSignal | null {
+		if (!isViewingNow) return null;
+		const bbls = [lot.bbl, ...(lot.storefronts?.map((s) => s.bbl) ?? [])];
+		for (const raw of bbls) {
+			const clean = (raw || '').split('.')[0].trim();
+			if (clean && listingsByBbl[clean]) return listingsByBbl[clean];
+		}
+		return null;
+	}
+
+	function formatListingShort(ls: PrebakedListingSignal): string {
+		if (ls.monthlyRentUsd) {
+			return `$${Math.round(ls.monthlyRentUsd).toLocaleString('en-US')}/mo`;
+		}
+		if (ls.annualPerSqftUsd) return `$${Math.round(ls.annualPerSqftUsd)}/SF`;
+		if (ls.askingRent) return ls.askingRent;
+		return ls.broker || 'For Lease';
+	}
+
 	function openingShortTag(sig: OpeningSignal): string {
 		if (sig.kind === 'reopened') return 'OPEN';
 		if (sig.kind === 'demolished') return 'DEMO';
@@ -989,6 +1011,7 @@
 			{@const activeSfCat = classifyLotStorefront(activeLot, ctx)}
 			{@const activeOpening = getLotOpening(activeLot)}
 			{@const activeClosing = getLotClosing(activeLot)}
+			{@const activeListing = getLotListing(activeLot)}
 			{@const dofShort = String(dofYear).slice(-2)}
 			{@const streak = activeLot.vacantCount > 0 && !activeClosing ? vacancyStreakLabel(ctx) : null}
 			<div class="rb-left">
@@ -1006,6 +1029,11 @@
 					<span class="rb-badge kind-redev">Redevelopment</span>
 				{:else}
 					<span class="rb-badge kind-{activeSfCat === 'dining' ? 'dining' : activeLot.kind}">{kindBadge(activeLot, activeSfCat)}</span>
+				{/if}
+				{#if activeListing}
+					<span class="rb-badge kind-lease" title="Active public retail lease listing ({activeListing.broker || 'Broker'})">
+						For lease · {formatListingShort(activeListing)}
+					</span>
 				{/if}
 				{#if activeLot.isCorner}
 					<span class="rb-tag">Corner</span>
@@ -1148,6 +1176,7 @@
 							{@const topTenant = lotCtx.tenants[0] ?? null}
 							{@const lotOpening = getLotOpening(lot)}
 							{@const lotClosing = getLotClosing(lot)}
+							{@const lotListing = getLotListing(lot)}
 							{@const isReopened = lotOpening?.kind === 'reopened'}
 							{@const isClosedLive = Boolean(lotClosing)}
 							{@const isRedev = isRedevOpening(lotOpening)}
@@ -1194,6 +1223,10 @@
 									{:else if lens === 'storefronts' && lotOpening && widthPct >= 3.6}
 										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
 											{openingShortTag(lotOpening)}
+										</span>
+									{:else if lens === 'storefronts' && lotListing && widthPct >= 3.6}
+										<span class="filing-badge lease" title="Active retail lease: {formatListingShort(lotListing)} ({lotListing.broker || 'Public broker listing'})">
+											LEASE
 										</span>
 									{:else if lens === 'storefronts' && isChronic && widthPct >= 2.2}
 										<span class="age-pill" title="Empty {yrStreak} consecutive years">{yrStreak}y</span>
@@ -1337,6 +1370,7 @@
 							{@const topTenant = lotCtx.tenants[0] ?? null}
 							{@const lotOpening = getLotOpening(lot)}
 							{@const lotClosing = getLotClosing(lot)}
+							{@const lotListing = getLotListing(lot)}
 							{@const isReopened = lotOpening?.kind === 'reopened'}
 							{@const isClosedLive = Boolean(lotClosing)}
 							{@const isRedev = isRedevOpening(lotOpening)}
@@ -1402,6 +1436,10 @@
 									{:else if lens === 'storefronts' && lotOpening && widthPct >= 3.6}
 										<span class="filing-badge" class:reopened={isReopened} class:redev={isRedev} title="{isReopened ? 'Verified open' : isRedev ? lotOpening.detail : lotOpening.sources.join(' + ')}: {lotOpening.label}">
 											{openingShortTag(lotOpening)}
+										</span>
+									{:else if lens === 'storefronts' && lotListing && widthPct >= 3.6}
+										<span class="filing-badge lease" title="Active retail lease: {formatListingShort(lotListing)} ({lotListing.broker || 'Public broker listing'})">
+											LEASE
 										</span>
 									{:else if lens === 'storefronts' && isChronic && widthPct >= 2.2}
 										<span class="age-pill" title="Empty {yrStreak} consecutive years">{yrStreak}y</span>
@@ -2584,6 +2622,11 @@
 		color: #ffffff;
 	}
 
+	.filing-badge.lease {
+		background: #b45309;
+		color: #ffffff;
+	}
+
 	.lot-bldg.is-closed-live {
 		background: #fff5f5;
 		border-color: #c4281c;
@@ -2657,6 +2700,12 @@
 		background: #eef3f8;
 		color: #354f69;
 		border: 1px solid #bfd0e0;
+	}
+
+	.rb-badge.kind-lease {
+		background: #fffbeb;
+		color: #92400e;
+		border: 1px solid rgba(180, 83, 9, 0.38);
 	}
 
 	.sf-chip.redev {

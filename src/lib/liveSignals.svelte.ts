@@ -1,11 +1,16 @@
 import { browser } from '$app/environment';
-import type { ClosingsIndexFile, LiveReconciliation, OpeningsIndexFile } from '$lib/types';
+import type {
+	ClosingsIndexFile,
+	ListingsIndexFile,
+	LiveReconciliation,
+	OpeningsIndexFile
+} from '$lib/types';
 import type { LivePulseResponse } from '$lib/server/pulseIndex';
 
 /**
  * Shared non-blocking client store for post-DOF openings/closings filings, live
- * verified reconciliations (reopened / demolished / redevelopment / closed), and
- * the citywide `/api/live-pulse` rollup.
+ * verified reconciliations (reopened / demolished / redevelopment / closed),
+ * pre-scanned NYC retail lease listings, and the citywide `/api/live-pulse` rollup.
  *
  * Loading these lazily off the root +layout.ts critical path keeps first paint fast
  * while keeping every page (City Map, Cluster, Block, Building, Pulse, Trends)
@@ -14,15 +19,18 @@ import type { LivePulseResponse } from '$lib/server/pulseIndex';
 class LiveSignalsStore {
 	openings = $state<OpeningsIndexFile | null>(null);
 	closings = $state<ClosingsIndexFile | null>(null);
+	listings = $state<ListingsIndexFile | null>(null);
 	liveReconciliations = $state<Record<string, LiveReconciliation>>({});
 	livePulse = $state<LivePulseResponse | null>(null);
 	loadedOpenings = $state(false);
 	loadedClosings = $state(false);
+	loadedListings = $state(false);
 	loadedLive = $state(false);
 	loadedPulse = $state(false);
 
 	private openingsPromise: Promise<void> | null = null;
 	private closingsPromise: Promise<void> | null = null;
+	private listingsPromise: Promise<void> | null = null;
 	private livePromise: Promise<void> | null = null;
 	private pulsePromise: Promise<void> | null = null;
 	private liveFetchedAt = 0;
@@ -141,10 +149,34 @@ class LiveSignalsStore {
 		return this.pulsePromise;
 	}
 
+	ensureListings(fetchFn: typeof fetch = fetch): Promise<void> {
+		if (!browser) return Promise.resolve();
+		if (this.loadedListings) return Promise.resolve();
+		if (this.listingsPromise) return this.listingsPromise;
+
+		this.listingsPromise = fetchFn('/data/nyc-listings-index.json', {
+			priority: 'low' as RequestPriority
+		})
+			.then((r) => (r.ok ? (r.json() as Promise<ListingsIndexFile>) : null))
+			.then((data) => {
+				if (data) this.listings = data;
+				this.loadedListings = true;
+			})
+			.catch(() => {
+				this.loadedListings = true;
+			})
+			.finally(() => {
+				this.listingsPromise = null;
+			});
+
+		return this.listingsPromise;
+	}
+
 	ensureAll(fetchFn: typeof fetch = fetch): void {
 		if (!browser) return;
 		void this.ensureOpenings(fetchFn);
 		void this.ensureClosings(fetchFn);
+		void this.ensureListings(fetchFn);
 		void this.ensureLiveReconciliations(fetchFn);
 		void this.ensurePulse(fetchFn);
 	}

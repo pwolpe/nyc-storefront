@@ -130,6 +130,69 @@ export interface ClosingsIndexFile {
 	byBbl: Record<string, ClosingSignal>;
 }
 
+export interface PrebakedListingAlt {
+	url: string;
+	broker: string | null;
+	askingRent: string | null;
+	isPdf?: boolean;
+}
+
+export interface PrebakedListingSignal {
+	bbl: string;
+	address: string;
+	borough: string | null;
+	clusterId: string | null;
+	lat: number | null;
+	lng: number | null;
+	url: string;
+	title: string;
+	broker: string | null;
+	askingRent: string | null;
+	sqft: number | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
+	snippet: string;
+	isPdf: boolean;
+	publishedAt: string | null;
+	costarId: string | null;
+	discoveredAt: string;
+	photoUrl?: string | null;
+	ventedForFood?: boolean | null;
+	specs?: BuildingListingSpecs | null;
+	altUrls?: PrebakedListingAlt[];
+}
+
+export interface ListingsClusterStat {
+	count: number;
+	withRentCount: number;
+	medianPsf: number | null;
+	medianMonthly: number | null;
+}
+
+export interface ListingsIndexFile {
+	generatedAt: string;
+	count: number;
+	withRentCount: number;
+	byBbl: Record<string, PrebakedListingSignal>;
+	clusterStats?: Record<string, ListingsClusterStat>;
+}
+
+export interface NearbyListingComp {
+	bbl: string;
+	address: string;
+	borough: string | null;
+	clusterId: string | null;
+	askingRent: string | null;
+	monthlyRentUsd: number | null;
+	annualPerSqftUsd: number | null;
+	sqft: number | null;
+	broker: string | null;
+	url: string;
+	distanceMeters: number | null;
+	sameCluster: boolean;
+	sameTaxBlock?: boolean;
+}
+
 export interface ClustersFile {
 	syncedAt: string;
 	meta: {
@@ -1008,6 +1071,7 @@ export interface LeaseXrayCandidate {
 	askingRent: string | null;
 	sqft: number | null;
 	isPdf: boolean;
+	snippet?: string;
 }
 
 export interface LeaseXrayData {
@@ -1024,6 +1088,10 @@ export interface LeaseXrayData {
 	candidates: LeaseXrayCandidate[];
 	deepScraped: boolean;
 	fallbackSearched?: boolean;
+	source?: 'prescan' | 'live' | 'cache';
+	nearbyComps?: NearbyListingComp[];
+	corridorMedianPsf?: number | null;
+	corridorListingCount?: number;
 	message?: string;
 }
 

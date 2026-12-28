@@ -45,15 +45,18 @@
 	let recentChanges = $state<VerifiedChangeEvent[]>([]);
 	let loading = $derived(!liveSignals.loadedPulse);
 
-	type ViewMode = 'all' | 'dining';
+	type ViewMode = 'all' | 'dining' | 'leases';
 	type DiningLane = 'just_opened' | 'liquor_pending' | 'honors' | 'buildout' | 'all_radar';
 	type KindFilter = 'all' | 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
 	type DateFilter = 'all' | '30d' | '90d';
 	type CorridorMode = 'active' | 'up' | 'down';
 
+	type LeaseFilter = 'all' | 'priced' | 'vented' | 'under10k';
+
 	let viewMode = $state<ViewMode>('all');
 	let diningLane = $state<DiningLane>('just_opened');
 	let onlyWithHistory = $state(false);
+	let leaseFilter = $state<LeaseFilter>('all');
 	let diningData = $state<DiningRadarApiResponse | null>(null);
 	let diningLoading = $state(false);
 	let diningError = $state('');
@@ -80,16 +83,36 @@
 		}
 	}
 
+	function syncLeaseUrlParams() {
+		if (typeof window === 'undefined' || viewMode !== 'leases') return;
+		const u = new URL(window.location.href);
+		u.searchParams.set('view', 'leases');
+		if (leaseFilter !== 'all') u.searchParams.set('filter', leaseFilter);
+		else u.searchParams.delete('filter');
+		if (boroFilter !== 'All') u.searchParams.set('borough', boroFilter);
+		else u.searchParams.delete('borough');
+		if (search.trim()) u.searchParams.set('q', search.trim());
+		else u.searchParams.delete('q');
+		replaceState(u, $page.state);
+	}
+
 	function setViewMode(next: ViewMode) {
 		viewMode = next;
 		showCount = 40;
 		if (next === 'dining') {
 			untrack(() => ensureDiningRadar());
+		} else if (next === 'leases') {
+			untrack(() => liveSignals.ensureListings());
 		}
 		if (typeof window !== 'undefined') {
 			const u = new URL(window.location.href);
-			if (next === 'dining') u.searchParams.set('view', 'dining');
+			if (next === 'dining' || next === 'leases') u.searchParams.set('view', next);
 			else u.searchParams.delete('view');
+			if (next !== 'leases') {
+				u.searchParams.delete('filter');
+				u.searchParams.delete('borough');
+				u.searchParams.delete('q');
+			}
 			replaceState(u, $page.state);
 		}
 	}
@@ -168,19 +191,103 @@
 				diningLane = qLane;
 			}
 			untrack(() => ensureDiningRadar());
+		} else if (qView === 'leases') {
+			viewMode = 'leases';
+			const qFilter = $page.url.searchParams.get('filter');
+			if (qFilter === 'priced' || qFilter === 'vented' || qFilter === 'under10k' || qFilter === 'all') {
+				leaseFilter = qFilter;
+			}
+			const qBoro = $page.url.searchParams.get('borough');
+			if (qBoro && BOROUGHS.includes(qBoro)) {
+				boroFilter = qBoro;
+			}
+			const qSearch = $page.url.searchParams.get('q');
+			if (qSearch !== null && qSearch !== untrack(() => search)) {
+				search = qSearch;
+			}
+			untrack(() => liveSignals.ensureListings());
 		} else {
 			viewMode = 'all';
 		}
 	});
 
 	onMount(async () => {
-		const [, changesRes] = await Promise.all([
+		const [, , changesRes] = await Promise.all([
 			liveSignals.ensurePulse(),
+			liveSignals.ensureListings(),
 			fetch('/api/daily-changes?hours=720')
 				.then((r) => (r.ok ? (r.json() as Promise<{ events?: VerifiedChangeEvent[] }>) : null))
 				.catch(() => null)
 		]);
 		recentChanges = changesRes?.events ?? [];
+	});
+
+	const allPreScannedLeases = $derived.by(() => {
+		const byBbl = liveSignals.listings?.byBbl ?? {};
+		return Object.values(byBbl).sort((a, b) => {
+			const pa = a.monthlyRentUsd || a.annualPerSqftUsd || a.askingRent ? 2 : a.photoUrl ? 1 : 0;
+			const pb = b.monthlyRentUsd || b.annualPerSqftUsd || b.askingRent ? 2 : b.photoUrl ? 1 : 0;
+			if (pb !== pa) return pb - pa;
+			return (b.discoveredAt || '').localeCompare(a.discoveredAt || '');
+		});
+	});
+
+	// Base borough + search filter (so filter pill counts update dynamically!)
+	const baseFilteredLeases = $derived.by(() => {
+		const q = search.trim().toLowerCase();
+		return allPreScannedLeases.filter((ls) => {
+			if (boroFilter !== 'All' && ls.borough !== boroFilter) return false;
+			if (q) {
+				const cName = ls.clusterId ? clusterById.get(ls.clusterId)?.name || '' : '';
+				const hay = `${ls.address} ${ls.borough || ''} ${cName} ${ls.broker || ''} ${ls.askingRent || ''} ${ls.snippet}`.toLowerCase();
+				if (!hay.includes(q)) return false;
+			}
+			return true;
+		});
+	});
+
+	const leaseFilterCounts = $derived.by(() => {
+		let priced = 0;
+		let vented = 0;
+		let under10k = 0;
+		for (const ls of baseFilteredLeases) {
+			if (ls.askingRent || ls.monthlyRentUsd || ls.annualPerSqftUsd) priced++;
+			if (ls.ventedForFood === true) vented++;
+			if (ls.monthlyRentUsd && ls.monthlyRentUsd <= 10000) under10k++;
+		}
+		return { all: baseFilteredLeases.length, priced, vented, under10k };
+	});
+
+	const filteredLeases = $derived.by(() => {
+		return baseFilteredLeases.filter((ls) => {
+			if (leaseFilter === 'priced') {
+				return Boolean(ls.askingRent || ls.monthlyRentUsd || ls.annualPerSqftUsd);
+			}
+			if (leaseFilter === 'vented') {
+				return ls.ventedForFood === true;
+			}
+			if (leaseFilter === 'under10k') {
+				return Boolean(ls.monthlyRentUsd && ls.monthlyRentUsd <= 10000);
+			}
+			return true;
+		});
+	});
+
+	const topLeaseCorridors = $derived.by(() => {
+		const stats = liveSignals.listings?.clusterStats ?? {};
+		return Object.entries(stats)
+			.map(([cid, st]) => ({
+				cid,
+				cluster: clusterById.get(cid),
+				...st
+			}))
+			.filter((x) => {
+				if (!x.cluster || x.count <= 0) return false;
+				if (boroFilter !== 'All' && x.cluster.borough !== boroFilter) return false;
+				return true;
+			})
+			.sort((a, b) => b.count - a.count || (b.medianPsf ?? 0) - (a.medianPsf ?? 0))
+			.slice(0, 12);
 	});
 
 	const filteredDiningRadar = $derived.by<DiningRadarItem[]>(() => {
@@ -326,6 +433,8 @@
 					<span class="kicker">
 						{#if viewMode === 'dining'}
 							NYC Dining Radar · Public Municipal Permits &amp; Honors
+						{:else if viewMode === 'leases'}
+							NYC Retail Leases · Pre-Scanned Commercial Broker Portals
 						{:else}
 							NYC Live Pulse · Since DOF {dofYear}{updatedLabel ? ` · Updated ${updatedLabel}` : ''}
 						{/if}
@@ -333,6 +442,8 @@
 					<h1>
 						{#if viewMode === 'dining'}
 							Restaurants opening soon, just opened &amp; honored
+						{:else if viewMode === 'leases'}
+							Active NYC retail storefronts for lease right now
 						{:else}
 							What’s opening, closing &amp; redeveloping right now
 						{/if}
@@ -342,6 +453,10 @@
 							Early restaurant openings tracked from NYC DOHMH permits and NYS liquor license filings —
 							paired with what used to be in each room, plus official Michelin Guide NYC &amp; James Beard
 							winners.
+						{:else if viewMode === 'leases'}
+							Pre-scanned ground-floor retail lease listings matched directly to NYC tax lots —
+							click any storefront to inspect asking rent, interior photos, broker contacts, and
+							full DOF vacancy history.
 						{:else}
 							Post-{dofYear} storefront turnover across NYC’s commercial corridors — verified reopenings,
 							City Marshal commercial evictions, restaurant &amp; bar closures, opening filings, and
@@ -368,10 +483,37 @@
 					>
 						★ Dining Radar
 					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={viewMode === 'leases'}
+						class:active={viewMode === 'leases'}
+						onclick={() => setViewMode('leases')}
+					>
+						For Lease{#if allPreScannedLeases.length > 0}{' '}({numFmt(allPreScannedLeases.length)}){/if}
+					</button>
 				</div>
 			</div>
 
-			{#if viewMode === 'dining'}
+			{#if viewMode === 'leases'}
+				<div class="dining-kpi-strip">
+					<div class="dk-card active" data-cite="context_listings" data-cite-field="Pre-scanned NYC retail broker listings">
+						<span class="ib-kicker">Matched Retail Leases</span>
+						<strong>{numFmt(allPreScannedLeases.length)}</strong>
+						<small>Mapped to NYC commercial BBLs</small>
+					</div>
+					<div class="dk-card">
+						<span class="ib-kicker">With Asking Rent</span>
+						<strong class="reopened">{numFmt(liveSignals.listings?.withRentCount ?? 0)}</strong>
+						<small>Monthly rent or $/SF/yr stated</small>
+					</div>
+					<div class="dk-card">
+						<span class="ib-kicker">Corridors Covered</span>
+						<strong>{numFmt(Object.keys(liveSignals.listings?.clusterStats ?? {}).length)}</strong>
+						<small>Across NYC commercial clusters</small>
+					</div>
+				</div>
+			{:else if viewMode === 'dining'}
 				{#if diningData}
 					<div class="dining-kpi-strip">
 						<button
@@ -509,7 +651,206 @@
 			</section>
 		{/if}
 
-		{#if viewMode === 'dining'}
+		{#if viewMode === 'leases'}
+			<div class="pulse-grid">
+				<section class="feed-card surface">
+					<div class="filters">
+						<div class="pill-group" role="tablist" aria-label="Filter retail leases">
+							<button
+								type="button"
+								role="tab"
+								aria-selected={leaseFilter === 'all'}
+								class="fpill"
+								class:active={leaseFilter === 'all'}
+								onclick={() => {
+									leaseFilter = 'all';
+									showCount = 40;
+									syncLeaseUrlParams();
+								}}
+							>
+								All ({numFmt(leaseFilterCounts.all)})
+							</button>
+							<button
+								type="button"
+								role="tab"
+								aria-selected={leaseFilter === 'priced'}
+								class="fpill"
+								class:active={leaseFilter === 'priced'}
+								onclick={() => {
+									leaseFilter = 'priced';
+									showCount = 40;
+									syncLeaseUrlParams();
+								}}
+							>
+								Asking rent ({numFmt(leaseFilterCounts.priced)})
+							</button>
+							{#if leaseFilterCounts.under10k > 0}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={leaseFilter === 'under10k'}
+									class="fpill"
+									class:active={leaseFilter === 'under10k'}
+									onclick={() => {
+										leaseFilter = 'under10k';
+										showCount = 40;
+										syncLeaseUrlParams();
+									}}
+								>
+									Under $10k/mo ({numFmt(leaseFilterCounts.under10k)})
+								</button>
+							{/if}
+							{#if leaseFilterCounts.vented > 0}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={leaseFilter === 'vented'}
+									class="fpill"
+									class:active={leaseFilter === 'vented'}
+									onclick={() => {
+										leaseFilter = 'vented';
+										showCount = 40;
+										syncLeaseUrlParams();
+									}}
+								>
+									Vented kitchen ({numFmt(leaseFilterCounts.vented)})
+								</button>
+							{/if}
+						</div>
+						<div class="filter-right">
+							<select
+								aria-label="Filter by borough"
+								bind:value={boroFilter}
+								onchange={() => {
+									showCount = 40;
+									syncLeaseUrlParams();
+								}}
+							>
+								{#each BOROUGHS as b}
+									<option value={b}>{b === 'All' ? 'All boroughs' : b}</option>
+								{/each}
+							</select>
+							<input
+								type="search"
+								placeholder="Search address, corridor, broker…"
+								bind:value={search}
+								oninput={() => {
+									showCount = 40;
+									syncLeaseUrlParams();
+								}}
+							/>
+						</div>
+					</div>
+
+					{#if !liveSignals.loadedListings}
+						<p class="empty">Loading pre-scanned NYC retail leases…</p>
+					{:else if filteredLeases.length === 0}
+						<p class="empty">No matching active retail lease listings for these filters.</p>
+					{:else}
+						<div class="site-list">
+							{#each filteredLeases.slice(0, showCount) as ls (ls.bbl)}
+								{@const cl = ls.clusterId ? clusterById.get(ls.clusterId) : null}
+								<div class="site-row lease-row">
+									<div class="sr-left-col">
+										{#if ls.photoUrl}
+											<a
+												href={buildingHref(ls.bbl, { address: ls.address })}
+												class="sr-thumb"
+												tabindex="-1"
+												aria-hidden="true"
+											>
+												<img
+													src={ls.photoUrl}
+													alt=""
+													loading="lazy"
+													referrerpolicy="no-referrer"
+													onerror={(e) => {
+														const el = e.currentTarget as HTMLImageElement;
+														if (el.parentElement) el.parentElement.style.display = 'none';
+													}}
+												/>
+											</a>
+										{/if}
+										<span class="badge kind-for_lease">
+											{#if ls.monthlyRentUsd}
+												${numFmt(Math.round(ls.monthlyRentUsd))}/mo
+											{:else if ls.annualPerSqftUsd}
+												${numFmt(Math.round(ls.annualPerSqftUsd))}/SF
+											{:else if ls.askingRent}
+												{ls.askingRent}
+											{:else}
+												For Lease
+											{/if}
+										</span>
+									</div>
+									<div class="sr-main">
+										<a
+											href={buildingHref(ls.bbl, { address: ls.address })}
+											class="sr-title"
+											onmouseenter={() => {
+												warmBuilding(ls.bbl);
+												warmResidential(ls.bbl);
+											}}
+										>
+											{ls.address}
+										</a>
+										<span class="sr-meta">
+											{ls.borough || 'NYC'}{#if cl} · {cl.name}{/if}{#if ls.sqft} · {numFmt(Math.round(ls.sqft))} SF{/if}{#if ls.annualPerSqftUsd && ls.monthlyRentUsd} · ${numFmt(Math.round(ls.annualPerSqftUsd))}/SF/yr{/if}{#if ls.ventedForFood === true} · <strong class="vented-tag">Vented</strong>{/if}
+										</span>
+										{#if ls.snippet}
+											<span class="sr-detail">{ls.snippet}</span>
+										{/if}
+									</div>
+									<div class="sr-actions">
+										<a
+											href={ls.url}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="sr-ext-link"
+										>
+											{ls.broker || 'Listing'} ↗
+										</a>
+									</div>
+								</div>
+							{/each}
+						</div>
+						{#if filteredLeases.length > showCount}
+							<button type="button" class="load-more" onclick={() => (showCount += 40)}>
+								Show more listings ({numFmt(filteredLeases.length - showCount)} remaining)
+							</button>
+						{/if}
+					{/if}
+				</section>
+
+				<aside class="side-card surface">
+					<span class="kicker">Most Active Leasing Corridors</span>
+					<p class="side-sub">
+						Commercial clusters with the most pre-scanned ground-floor retail listings and
+						median asking $/SF/yr.
+					</p>
+					<div class="corr-list">
+						{#each topLeaseCorridors as c (c.cid)}
+							<a
+								href={clusterUrlForId(c.cid, c.cluster?.name)}
+								class="corr-row"
+								onmouseenter={() => warmClusterShard(c.cid)}
+							>
+								<div class="cr-copy">
+									<strong>{c.cluster?.name}</strong>
+									<span>
+										{c.cluster?.borough}{#if c.medianPsf} · median ${numFmt(c.medianPsf)}/SF/yr{/if}
+									</span>
+								</div>
+								<div class="cr-stat">
+									<b>{c.count}</b>
+									<small>{c.count === 1 ? 'lease' : 'leases'}</small>
+								</div>
+							</a>
+						{/each}
+					</div>
+				</aside>
+			</div>
+		{:else if viewMode === 'dining'}
 			<div class="pulse-grid">
 				<section class="feed-card surface">
 					<div class="filters">
@@ -1402,6 +1743,30 @@
 		border: 1px solid rgba(180, 83, 9, 0.24);
 	}
 
+	.sr-actions {
+		display: flex;
+		align-items: center;
+		flex-shrink: 0;
+	}
+
+	.sr-ext-link {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 4px 8px;
+		border-radius: 5px;
+		border: 1px solid var(--rule);
+		color: #92400e;
+		background: #fffbeb;
+		text-decoration: none;
+		white-space: nowrap;
+	}
+
+	.sr-ext-link:hover {
+		border-color: #b45309;
+		background: #fef3c7;
+	}
+
 	.sr-main {
 		flex: 1;
 		min-width: 0;
@@ -1612,12 +1977,13 @@
 
 	.view-switch {
 		display: inline-flex;
+		flex-wrap: wrap;
 		gap: 4px;
 		padding: 3px;
 		border-radius: 7px;
 		border: 1px solid var(--rule);
 		background: var(--page);
-		flex: none;
+		max-width: 100%;
 	}
 
 	.view-switch button {
@@ -1767,13 +2133,56 @@
 		font-size: 10px;
 	}
 
+	.sr-left-col {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		align-items: flex-start;
+	}
+
+	.sr-thumb {
+		display: block;
+		width: 88px;
+		height: 58px;
+		border-radius: 5px;
+		overflow: hidden;
+		border: 1px solid var(--rule);
+		background: var(--quiet, #f3f2ee);
+	}
+
+	.sr-thumb img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+	}
+
+	.vented-tag {
+		color: #166534;
+		font-weight: 650;
+	}
+
+	.site-row.lease-row {
+		grid-template-columns: 98px minmax(0, 1fr) auto;
+	}
+
 	@media (max-width: 900px) {
 		.dining-kpi-strip {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
-		.site-row.dining-row {
+		.site-row.dining-row,
+		.site-row.lease-row {
 			grid-template-columns: 1fr;
-			gap: 6px;
+			gap: 8px;
+		}
+		.sr-left-col {
+			flex-direction: row;
+			align-items: center;
+			gap: 8px;
+		}
+		.sr-thumb {
+			width: 68px;
+			height: 46px;
 		}
 	}
 </style>

@@ -486,7 +486,20 @@
 
 	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
 	const closingsByBbl = $derived(liveSignals.closings?.byBbl ?? {});
+	const listingsByBbl = $derived(liveSignals.listings?.byBbl ?? {});
 	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
+
+	const clusterListings = $derived.by(() => {
+		const cid = cluster.id;
+		const all = Object.values(listingsByBbl).filter((l) => l.clusterId === cid);
+		return all.sort((a, b) => {
+			const pa = a.monthlyRentUsd || a.annualPerSqftUsd || a.askingRent ? 1 : 0;
+			const pb = b.monthlyRentUsd || b.annualPerSqftUsd || b.askingRent ? 1 : 0;
+			if (pb !== pa) return pb - pa;
+			return (b.annualPerSqftUsd ?? 0) - (a.annualPerSqftUsd ?? 0);
+		});
+	});
+	const clusterListingStat = $derived(liveSignals.listings?.clusterStats?.[cluster.id] ?? null);
 
 	const adjustedBySegId = $derived.by(() => {
 		const map = new Map<string, AdjustedSegmentResult>();
@@ -1145,6 +1158,21 @@
 					</button>
 				{/if}
 
+				{#if clusterListings.length > 0}
+					<button
+						type="button"
+						class="live-math-row is-lease"
+						onclick={() => (sidebarTab = 'context')}
+						title="Pre-scanned active retail lease listings in this corridor"
+					>
+						<i class="lm-dot lease" aria-hidden="true"></i>
+						<span class="lm-text">
+							<strong>{clusterListings.length} active retail {clusterListings.length === 1 ? 'lease' : 'leases'}</strong>{#if clusterListingStat?.medianPsf}{' · '}median ${numFmt(clusterListingStat.medianPsf)}/SF/yr{/if}
+						</span>
+						<span class="lm-go" aria-hidden="true">→</span>
+					</button>
+				{/if}
+
 				{#if contextSummaryBits.length > 0}
 					<button
 						type="button"
@@ -1413,6 +1441,47 @@
 								<button type="button" class="cc-link-btn" onclick={showLiveActivity}>
 									Inspect {filingBlocks.length} active {filingBlocks.length === 1 ? 'block' : 'blocks'} →
 								</button>
+							</div>
+						{/if}
+
+						{#if clusterListings.length > 0}
+							<div class="ctx-card lease-ctx">
+								<div class="cc-head">
+									<span class="cc-kicker is-lease">Active Retail Leases · Pre-Scanned</span>
+									{#if clusterListingStat?.medianPsf}
+										<span class="cc-badge lease">Median ${numFmt(clusterListingStat.medianPsf)}/SF/yr</span>
+									{/if}
+								</div>
+								<div class="cc-metric">
+									<strong>{clusterListings.length} active {clusterListings.length === 1 ? 'listing' : 'listings'}</strong>
+									{#if clusterListingStat && clusterListingStat.withRentCount > 0}
+										<span class="cc-sep">·</span>
+										<span>{clusterListingStat.withRentCount} with asking rent</span>
+									{/if}
+								</div>
+								<div class="lease-mini-list">
+									{#each clusterListings.slice(0, 6) as ls (ls.bbl)}
+										<a
+											href={buildingHref(ls.bbl, { address: ls.address })}
+											class="lease-mini-row"
+										>
+											<span class="lmr-addr">{ls.address}</span>
+											<span class="lmr-meta">
+												{#if ls.monthlyRentUsd}
+													${numFmt(Math.round(ls.monthlyRentUsd))}/mo
+												{:else if ls.annualPerSqftUsd}
+													${numFmt(Math.round(ls.annualPerSqftUsd))}/SF
+												{:else if ls.askingRent}
+													{ls.askingRent}
+												{:else if ls.sqft}
+													{numFmt(Math.round(ls.sqft))} SF
+												{:else}
+													{ls.broker || 'Listing'}
+												{/if}
+											</span>
+										</a>
+									{/each}
+								</div>
 							</div>
 						{/if}
 
@@ -1724,6 +1793,72 @@
 
 	.live-math-row.is-worse .lm-dot {
 		background: #c4281c;
+	}
+
+	.live-math-row.is-lease {
+		border-color: rgba(180, 83, 9, 0.28);
+		background: #fffbeb;
+		color: #92400e;
+	}
+
+	.live-math-row.is-lease:hover {
+		border-color: #b45309;
+		background: #fef3c7;
+	}
+
+	.lm-dot.lease {
+		background: #b45309;
+	}
+
+	.cc-kicker.is-lease {
+		color: #92400e;
+	}
+
+	.cc-badge.lease {
+		background: #fffbeb;
+		color: #92400e;
+		border: 1px solid rgba(180, 83, 9, 0.3);
+	}
+
+	.lease-mini-list {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		margin-top: 6px;
+	}
+
+	.lease-mini-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 5px 8px;
+		border-radius: 5px;
+		background: var(--surface, #fff);
+		border: 1px solid var(--rule);
+		text-decoration: none;
+		color: var(--ink);
+		font-size: 12px;
+	}
+
+	.lease-mini-row:hover {
+		border-color: #b45309;
+	}
+
+	.lmr-addr {
+		font-weight: 600;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.lmr-meta {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		color: #92400e;
+		flex-shrink: 0;
 	}
 
 	.lm-text {

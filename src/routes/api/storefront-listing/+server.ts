@@ -16,13 +16,187 @@ import {
 	type MarkdownSpecsExtractor,
 	type StorefrontListingLookupResult
 } from '$lib/server/contextListings';
+import {
+	findNearbyListingComps,
+	lookupPrebakedListing,
+	recordLiveListingHit
+} from '$lib/server/listingsIndex';
 import { callOpenRouter, getFastModel, getOpenRouterKey } from '$lib/server/openrouter';
+import type { PrebakedListingSignal } from '$lib/types';
 
 const listingCache = new PersistentCache<StorefrontListingLookupResult>(
-	'context-storefront-listing-v6',
+	'context-storefront-listing-v8',
 	1000 * 60 * 60 * 72, // 72h fresh per storefront
-	1200
+	2000
 );
+
+const PEEK_CACHE_HEADERS = {
+	'Cache-Control': 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400'
+};
+
+function prescanToLookupResult(hit: PrebakedListingSignal): StorefrontListingLookupResult {
+	const hasPreScrapedSpecs = Boolean(hit.specs);
+	const primaryCandidate = {
+		url: hit.url,
+		title: hit.title,
+		broker: hit.broker,
+		askingRent: hit.askingRent,
+		sqft: hit.sqft,
+		monthlyRentUsd: hit.monthlyRentUsd,
+		annualPerSqftUsd: hit.annualPerSqftUsd,
+		snippet: hit.snippet,
+		isPdf: hit.isPdf,
+		isKnownBroker: Boolean(hit.broker),
+		publishedAt: hit.publishedAt,
+		costarId: hit.costarId,
+		score: 80
+	};
+	const altCandidates = (hit.altUrls ?? []).map((alt) => ({
+		url: alt.url,
+		title: alt.broker || alt.url,
+		broker: alt.broker,
+		askingRent: alt.askingRent,
+		sqft: null,
+		monthlyRentUsd: null,
+		annualPerSqftUsd: null,
+		snippet: '',
+		isPdf: Boolean(alt.isPdf),
+		isKnownBroker: Boolean(alt.broker),
+		publishedAt: null,
+		costarId: null,
+		score: 60
+	}));
+	return {
+		configured: true,
+		status: 'for_lease',
+		address: hit.address,
+		borough: hit.borough,
+		bbl: hit.bbl,
+		askingRent: hit.specs?.askingRent ?? hit.askingRent,
+		monthlyRentUsd: hit.specs?.monthlyRentUsd ?? hit.monthlyRentUsd,
+		annualPerSqftUsd: hit.specs?.annualPerSqftUsd ?? hit.annualPerSqftUsd,
+		broker: hit.specs?.brokerage ?? hit.broker,
+		url: hit.url,
+		specs: (hit.specs as StorefrontListingLookupResult['specs']) ?? null,
+		candidates: [primaryCandidate, ...altCandidates],
+		deepScraped: hasPreScrapedSpecs,
+		fallbackSearched: false,
+		scrapeSkippedReason: null,
+		query: '',
+		requestIds: [],
+		creditsConsumed: 0,
+		checkedAt: Date.parse(hit.discoveredAt) || Date.now()
+	};
+}
+
+/**
+ * Zero-credit passive peek: checks our persistent server cache and pre-scanned NYC listings index
+ * for a BBL, plus returns nearest active retail rent comps in the same corridor.
+ */
+export const GET: RequestHandler = async ({ url }) => {
+	const rawBbl = (url.searchParams.get('bbl') || '').replace(/\D/g, '').slice(0, 10);
+	const bbl = /^[1-5]\d{9}$/.test(rawBbl) ? rawBbl : '';
+	const borough = (url.searchParams.get('borough') || '').trim();
+	const address = (url.searchParams.get('address') || '').trim();
+	const clusterId = (url.searchParams.get('clusterId') || '').trim() || null;
+	const latRaw = Number(url.searchParams.get('lat'));
+	const lngRaw = Number(url.searchParams.get('lng'));
+	const lat = Number.isFinite(latRaw) && latRaw !== 0 ? latRaw : null;
+	const lng = Number.isFinite(lngRaw) && lngRaw !== 0 ? lngRaw : null;
+
+	if (!bbl && !address) {
+		return json({ found: false, listing: null, nearbyComps: [], corridorMedianPsf: null, corridorListingCount: 0 });
+	}
+
+	const baseKey = `${bbl || address.toLowerCase()}:${borough || ''}`;
+	const fullCacheKey = `${baseKey}:full`;
+	const searchCacheKey = `${baseKey}:search`;
+
+	const compsInfo = findNearbyListingComps({
+		bbl: bbl || address,
+		clusterId,
+		lat,
+		lng,
+		limit: 3
+	});
+
+	const cachedFull = listingCache.get(fullCacheKey);
+	if (cachedFull) {
+		return json(
+			{
+				found: true,
+				source: 'cache',
+				listing: {
+					...cachedFull,
+					source: 'cache',
+					nearbyComps: compsInfo.comps,
+					corridorMedianPsf: compsInfo.corridorMedianPsf,
+					corridorListingCount: compsInfo.corridorListingCount
+				},
+				nearbyComps: compsInfo.comps,
+				corridorMedianPsf: compsInfo.corridorMedianPsf,
+				corridorListingCount: compsInfo.corridorListingCount
+			},
+			{ headers: PEEK_CACHE_HEADERS }
+		);
+	}
+
+	const cachedSearch = listingCache.get(searchCacheKey);
+	if (cachedSearch && cachedSearch.status === 'for_lease') {
+		return json(
+			{
+				found: true,
+				source: 'cache',
+				listing: {
+					...cachedSearch,
+					source: 'cache',
+					nearbyComps: compsInfo.comps,
+					corridorMedianPsf: compsInfo.corridorMedianPsf,
+					corridorListingCount: compsInfo.corridorListingCount
+				},
+				nearbyComps: compsInfo.comps,
+				corridorMedianPsf: compsInfo.corridorMedianPsf,
+				corridorListingCount: compsInfo.corridorListingCount
+			},
+			{ headers: PEEK_CACHE_HEADERS }
+		);
+	}
+
+	if (bbl) {
+		const prescan = lookupPrebakedListing(bbl);
+		if (prescan) {
+			return json(
+				{
+					found: true,
+					source: 'prescan',
+					listing: {
+						...prescanToLookupResult(prescan),
+						source: 'prescan',
+						nearbyComps: compsInfo.comps,
+						corridorMedianPsf: compsInfo.corridorMedianPsf,
+						corridorListingCount: compsInfo.corridorListingCount
+					},
+					nearbyComps: compsInfo.comps,
+					corridorMedianPsf: compsInfo.corridorMedianPsf,
+					corridorListingCount: compsInfo.corridorListingCount
+				},
+				{ headers: PEEK_CACHE_HEADERS }
+			);
+		}
+	}
+
+	return json(
+		{
+			found: false,
+			source: null,
+			listing: null,
+			nearbyComps: compsInfo.comps,
+			corridorMedianPsf: compsInfo.corridorMedianPsf,
+			corridorListingCount: compsInfo.corridorListingCount
+		},
+		{ headers: PEEK_CACHE_HEADERS }
+	);
+};
 
 function getContextDevApiKey(platform?: App.Platform): string {
 	return (
@@ -119,12 +293,23 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 		borough,
 		bbl,
 		alternateAddresses,
+		vacantAddresses,
 		managingAgent,
 		ownerName,
 		listingUrl,
 		candidateUrls,
 		deepScrape
 	} = validated.value;
+	const clusterId = typeof rawBody?.clusterId === 'string' ? rawBody.clusterId.trim() || null : null;
+	const lat = typeof rawBody?.lat === 'number' && Number.isFinite(rawBody.lat) ? rawBody.lat : null;
+	const lng = typeof rawBody?.lng === 'number' && Number.isFinite(rawBody.lng) ? rawBody.lng : null;
+	const compsInfo = findNearbyListingComps({
+		bbl: bbl || address,
+		clusterId,
+		lat,
+		lng,
+		limit: 3
+	});
 	const baseKey = `${bbl || address.toLowerCase()}:${borough || ''}`;
 	const fullCacheKey = `${baseKey}:full`;
 	const searchCacheKey = `${baseKey}:search`;
@@ -138,12 +323,40 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 		if (!deepScrape || !listingUrl) {
 			const cachedFull = listingCache.get(fullCacheKey);
 			if (cachedFull) {
-				return json({ ...cachedFull, cached: true });
+				return json({
+					...cachedFull,
+					source: 'cache',
+					nearbyComps: compsInfo.comps,
+					corridorMedianPsf: compsInfo.corridorMedianPsf,
+					corridorListingCount: compsInfo.corridorListingCount,
+					cached: true
+				});
 			}
 		}
 		const cached = listingCache.get(cacheKey);
 		if (cached) {
-			return json({ ...cached, cached: true });
+			return json({
+				...cached,
+				source: 'cache',
+				nearbyComps: compsInfo.comps,
+				corridorMedianPsf: compsInfo.corridorMedianPsf,
+				corridorListingCount: compsInfo.corridorListingCount,
+				cached: true
+			});
+		}
+		// On Stage 1, if our pre-scan index already has a live listing for this BBL, serve it instantly (0 credits)
+		if (!deepScrape && bbl) {
+			const prescan = lookupPrebakedListing(bbl);
+			if (prescan) {
+				return json({
+					...prescanToLookupResult(prescan),
+					source: 'prescan',
+					nearbyComps: compsInfo.comps,
+					corridorMedianPsf: compsInfo.corridorMedianPsf,
+					corridorListingCount: compsInfo.corridorListingCount,
+					cached: true
+				});
+			}
 		}
 	}
 
@@ -168,6 +381,7 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 					borough,
 					bbl,
 					alternateAddresses,
+					vacantAddresses,
 					managingAgent,
 					ownerName,
 					listingUrl,
@@ -188,6 +402,16 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 					...result,
 					candidates: stage1.candidates.filter((c) => !deadPrimary || c.url !== deadPrimary)
 				};
+			} else if (bbl) {
+				const prescan = lookupPrebakedListing(bbl);
+				if (prescan) {
+					const preCands = prescanToLookupResult(prescan).candidates;
+					const deadPrimary = listingUrl && result.url && listingUrl !== result.url ? listingUrl : null;
+					result = {
+						...result,
+						candidates: preCands.filter((c) => !deadPrimary || c.url !== deadPrimary)
+					};
+				}
 			}
 		}
 
@@ -197,7 +421,37 @@ export const POST: RequestHandler = async ({ request, url, platform, getClientAd
 		if (deepScrape || result.status === 'off_market') {
 			listingCache.set(fullCacheKey, result);
 		}
-		return json({ ...result, cached: false });
+		// Feed live confirmed listings into the runtime overlay so nearby buildings get fresh comps immediately
+		if (result.status === 'for_lease' && result.url && bbl) {
+			recordLiveListingHit({
+				bbl,
+				address: result.address,
+				borough: result.borough,
+				clusterId,
+				lat,
+				lng,
+				url: result.url,
+				title: result.candidates[0]?.title || `${result.address} Retail Lease`,
+				broker: result.broker,
+				askingRent: result.askingRent,
+				sqft: result.specs?.groundSqft ?? result.candidates[0]?.sqft ?? null,
+				monthlyRentUsd: result.monthlyRentUsd,
+				annualPerSqftUsd: result.annualPerSqftUsd,
+				snippet: result.specs?.summary || result.candidates[0]?.snippet || '',
+				isPdf: /\.pdf(?:$|\?)/i.test(result.url),
+				publishedAt: result.specs?.listingDate ?? result.candidates[0]?.publishedAt ?? null,
+				costarId: result.candidates[0]?.costarId ?? null,
+				discoveredAt: new Date().toISOString()
+			});
+		}
+		return json({
+			...result,
+			source: 'live',
+			nearbyComps: compsInfo.comps,
+			corridorMedianPsf: compsInfo.corridorMedianPsf,
+			corridorListingCount: compsInfo.corridorListingCount,
+			cached: false
+		});
 	} catch (err) {
 		if (err instanceof ContextDevApiError) {
 			const safeStatus =

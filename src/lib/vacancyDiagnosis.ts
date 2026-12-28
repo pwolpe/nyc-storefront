@@ -30,7 +30,15 @@ export interface VacancyDiagnosisInput {
 	evictionCount: number;
 	openingSignal: { kind: string; label: string; detail?: string; date?: string } | null;
 	closingSignal: { kind: string; label: string; detail?: string; date?: string } | null;
-	listing: { status: string; askingRent?: string | null; broker?: string | null } | null;
+	listing: {
+		status: string;
+		askingRent?: string | null;
+		broker?: string | null;
+		annualPerSqftUsd?: number | null;
+		daysOnMarket?: number | null;
+	} | null;
+	corridorMedianPsf?: number | null;
+	streetViewSignText?: string | null;
 	landlordPortfolio: {
 		entityName: string;
 		totalBuildings: number;
@@ -171,9 +179,25 @@ export function classifyVacancyDeterministic(input: VacancyDiagnosisInput): Vaca
 		evidence.push(`Landmark / historic review (${input.historicDistrict || input.landmarkName})`);
 	}
 	if (input.listing?.status === 'for_lease') {
+		const spreadPct =
+			input.listing.annualPerSqftUsd &&
+			input.corridorMedianPsf &&
+			input.corridorMedianPsf >= 20
+				? Math.round(((input.listing.annualPerSqftUsd - input.corridorMedianPsf) / input.corridorMedianPsf) * 100)
+				: null;
+		const spreadNote =
+			spreadPct !== null && Math.abs(spreadPct) >= 12
+				? ` (${spreadPct > 0 ? '+' : ''}${spreadPct}% vs corridor median $${input.corridorMedianPsf}/SF)`
+				: '';
+		const domNote =
+			input.listing.daysOnMarket != null && input.listing.daysOnMarket >= 45
+				? `, ${input.listing.daysOnMarket}d on market`
+				: '';
 		evidence.push(
-			`Actively marketed${input.listing.askingRent ? ` (${input.listing.askingRent})` : ''}${input.listing.broker ? ` via ${input.listing.broker}` : ''}`
+			`Actively marketed${input.listing.askingRent ? ` at ${input.listing.askingRent}` : ''}${spreadNote}${domNote}${input.listing.broker ? ` via ${input.listing.broker}` : ''}`
 		);
+	} else if (input.streetViewSignText) {
+		evidence.push(`Street View For Lease sign (${input.streetViewSignText})`);
 	}
 	if (input.retailAreaSqft && input.retailAreaSqft >= 5000) {
 		evidence.push(`Large ${input.retailAreaSqft.toLocaleString()} sq ft retail footprint`);

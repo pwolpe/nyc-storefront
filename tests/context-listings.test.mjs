@@ -6,10 +6,12 @@ import {
 	buildListingSearchQuery,
 	computeDaysOnMarket,
 	dedupeListingCandidates,
+	deriveAddressRangeFromFrontages,
 	extractAskingRentFromText,
 	extractCostarListingId,
 	extractFlyerPdfUrlFromMarkdown,
 	extractListingPhotos,
+	extractNycAddressesFromText,
 	extractSearchableOperatorName,
 	extractSpecsDeterministicFromMarkdown,
 	extractSqftFromText,
@@ -20,6 +22,7 @@ import {
 	textMatchesAddress,
 	validateListingLookupInput
 } from '../src/lib/server/contextListings.ts';
+import { computeNearbyListingComps } from '../src/lib/server/listingsIndex.ts';
 
 function mockJsonResponse(body, status = 200) {
 	return new Response(JSON.stringify(body), {
@@ -474,4 +477,200 @@ test('parseRentEconomics, computeDaysOnMarket, and operator extractor work accur
 	assert.equal(extractSearchableOperatorName('A.J. Clarke Real Estate Corp.', '163 W 17TH ST LLC'), 'A.J. Clarke Real Estate');
 	assert.equal(extractSearchableOperatorName(null, '147 8TH AVE LLC'), null);
 	assert.equal(dedupeListingCandidates([]).length, 0);
+});
+
+test('hyphenated NYC address ranges match interior same-side doors and preserve Queens house numbers', () => {
+	// 115-125 W 30th St matches 115, 117, 125 (all odd inside 115..125)
+	assert.equal(textMatchesAddress('115-125 West 30th Street Ground Floor Retail For Lease', ['115 W 30th St']), true);
+	assert.equal(textMatchesAddress('115-125 W 30th St Retail Storefront', ['117 W 30th St']), true);
+	assert.equal(textMatchesAddress('115–125 W 30th St Retail Storefront', ['125 W 30th St']), true);
+	// Rejects opposite side of street (even) and out-of-range numbers
+	assert.equal(textMatchesAddress('115-125 W 30th St Retail Storefront', ['116 W 30th St']), false);
+	assert.equal(textMatchesAddress('115-125 W 30th St Retail Storefront', ['127 W 30th St']), false);
+	// Reverse direction: target is a range, text has a single door inside it
+	assert.equal(textMatchesAddress('117 W 30th St Retail For Lease', ['115-125 W 30th St']), true);
+	// Queens hyphenated house numbers match exact only (lo > hi does not act as a span)
+	assert.equal(textMatchesAddress('41-15 Main St Flushing Retail For Lease', ['41-15 Main St']), true);
+	assert.equal(textMatchesAddress('41-15 Main St Flushing Retail For Lease', ['41 Main St']), false);
+
+	assert.equal(
+		deriveAddressRangeFromFrontages(['115 W 30th St', '117 W 30th St', '125 W 30th St']),
+		'115-125 W 30th St'
+	);
+	assert.equal(deriveAddressRangeFromFrontages(['100 W 33rd St', '901 6th Ave']), null);
+
+	const q = buildListingSearchQuery('115 W 30th St', 'Manhattan', ['117 W 30th St', '115-125 W 30th St']);
+	assert.match(q, /"117 W 30th St"/);
+	assert.match(q, /"115-125 W 30th St"/);
+	assert.match(q, /"115 W 30th St"/);
+});
+
+test('extractAskingRentFromText handles LoopNet truncated SF.$price and Showcase USD formats, and drops building-for-sale noise', () => {
+	assert.equal(
+		extractAskingRentFromText('42-46 Avenue A New York, NY 10009 Retail for Lease 1,200 SF. $210.00 ...'),
+		'$210/SF'
+	);
+	assert.equal(
+		extractAskingRentFromText('55-61 Delancey St New York, NY 10002 Retail for Lease 783 SF. $136.00 ...'),
+		'$136/SF'
+	);
+	assert.equal(
+		extractAskingRentFromText('1807 Coney Island Ave. $72.00 USD /SF/yr. Retail - For Rent.'),
+		'$72.00/SF'
+	);
+
+	const filtered = scoreAndFilterSearchResults(
+		[
+			{
+				url: 'https://www.loopnet.com/Listing/49-Essex-St-New-York-NY/31694706/',
+				title: '49 Essex St, New York, NY 10002 - Lower East Side',
+				description: 'Lower East Side Multifamily + 2 Ground Retail 49 Essex St Multifamily for Sale 17 Units.',
+				highlights: ['For Lease; Building or Condo ... Multifamily for Sale 17 Units']
+			},
+			{
+				url: 'https://www.loopnet.com/Listing/49-Essex-St-New-York-NY/99999999/',
+				title: '49 Essex St, New York, NY 10002 - Retail for Lease',
+				description: '49 Essex St New York, NY 10002 Retail for Lease 950 SF. $145.00 ...',
+				highlights: ['49 Essex St Retail for Lease 950 SF. $145.00']
+			}
+		],
+		['49 Essex St']
+	);
+	assert.equal(filtered.length, 1);
+	assert.equal(filtered[0].askingRent, '$145/SF');
+	assert.equal(filtered[0].annualPerSqftUsd, 145);
+	assert.equal(filtered[0].sqft, 950);
+
+	const addrs = extractNycAddressesFromText('42-46 Avenue A, New York, NY - Retail for Lease near 115-125 W 30th St');
+	assert.equal(addrs.some((a) => /42-46\s+Avenue\s+A/i.test(a)), true);
+	assert.equal(addrs.some((a) => /115-125\s+W\s+30th\s+St/i.test(a)), true);
+});
+
+test('computeNearbyListingComps ranks same-corridor priced comps and computes corridor median $/SF/yr', () => {
+	const listings = [
+		{
+			bbl: '1008060026',
+			address: '115 W 30th St',
+			borough: 'Manhattan',
+			clusterId: 'c-61',
+			lat: 40.74786,
+			lng: -73.99051,
+			url: 'https://example.com/self',
+			title: 'Self',
+			broker: 'LoopNet',
+			askingRent: '$120/SF',
+			sqft: 1000,
+			monthlyRentUsd: 10000,
+			annualPerSqftUsd: 120,
+			snippet: '',
+			isPdf: false,
+			publishedAt: null,
+			costarId: null,
+			discoveredAt: '2026-12-27T00:00:00Z'
+		},
+		{
+			bbl: '1008080040',
+			address: '100 W 33rd',
+			borough: 'Manhattan',
+			clusterId: 'c-61',
+			lat: 40.74915,
+			lng: -73.98926,
+			url: 'https://www.loopnet.com/Listing/100-W-33rd/1/',
+			title: '100 W 33rd Retail',
+			broker: 'LoopNet',
+			askingRent: '$180/SF',
+			sqft: 1500,
+			monthlyRentUsd: 22500,
+			annualPerSqftUsd: 180,
+			snippet: '',
+			isPdf: false,
+			publishedAt: null,
+			costarId: null,
+			discoveredAt: '2026-12-27T00:00:00Z'
+		},
+		{
+			bbl: '1008050011',
+			address: '128 W 29th St',
+			borough: 'Manhattan',
+			clusterId: 'c-61',
+			lat: 40.7471,
+			lng: -73.9909,
+			url: 'https://www.crexi.com/lease/properties/2/',
+			title: '128 W 29th Retail',
+			broker: 'Crexi',
+			askingRent: '$140/SF',
+			sqft: 1200,
+			monthlyRentUsd: 14000,
+			annualPerSqftUsd: 140,
+			snippet: '',
+			isPdf: false,
+			publishedAt: null,
+			costarId: null,
+			discoveredAt: '2026-12-27T00:00:00Z'
+		},
+		{
+			bbl: '3023450001',
+			address: '200 Bedford Ave',
+			borough: 'Brooklyn',
+			clusterId: 'c-99',
+			lat: 40.717,
+			lng: -73.957,
+			url: 'https://www.loopnet.com/Listing/200-Bedford/3/',
+			title: '200 Bedford Ave',
+			broker: 'LoopNet',
+			askingRent: '$95/SF',
+			sqft: 900,
+			monthlyRentUsd: 7125,
+			annualPerSqftUsd: 95,
+			snippet: '',
+			isPdf: false,
+			publishedAt: null,
+			costarId: null,
+			discoveredAt: '2026-12-27T00:00:00Z'
+		}
+	];
+
+	const res = computeNearbyListingComps(listings, {
+		bbl: '1008060026',
+		clusterId: 'c-61',
+		lat: 40.74786,
+		lng: -73.99051,
+		limit: 3
+	});
+	assert.equal(res.comps.length, 2);
+	assert.equal(res.comps[0].bbl, '1008050011'); // closer in same cluster
+	assert.equal(res.comps[0].sameTaxBlock, false);
+	assert.equal(res.comps[1].bbl, '1008080040');
+	assert.equal(res.corridorListingCount, 3);
+	assert.equal(res.corridorMedianPsf, 140);
+});
+
+test('filters OCR junk, residential consumer apartments, and dedupes LoopNet .co.uk Image 1 hero duplicates', () => {
+	const junk = scoreAndFilterSearchResults(
+		[
+			{
+				url: 'https://archive.org/stream/old-ad/115-w-30th-st.pdf',
+				title: '115 W 30th St retail space',
+				description: 'NO PREVIOUS TECHNICAL TRAINING NEEDED PRINTED CIRCUIT AD 115 W 30th St',
+				highlights: ['NO PREVIOUS TECHNICAL TRAINING NEEDED PRINTED CIRCUIT']
+			},
+			{
+				url: 'https://streeteasy.com/building/777-6-avenue-new_york/17g',
+				title: '777 Sixth Ave Apt 17-G - $10,857',
+				description: 'Luxury apartments at 777 Sixth Ave with ground floor retail in the building. Apt 17-G.',
+				highlights: ['777 Sixth Ave Apt 17-G W/C Pets']
+			}
+		],
+		['115 W 30th St', '777 6th Ave']
+	);
+	assert.equal(junk.length, 0);
+
+	const dedupedPhotos = extractListingPhotos([
+		{ url: 'https://images.loopnet.co.uk/i2/aaa111/112/image.jpg', alt: '55 Delancey St for Lease - Image 1' },
+		{ url: 'https://images.loopnet.co.uk/i2/bbb222/112/image.jpg', alt: '55 Delancey St for Lease - Image 1 of 5' },
+		{ url: 'https://images1.loopnet.com/i2/bbb222/116/image.jpg', alt: '55 Delancey St for Lease - Image 1 of 5' },
+		{ url: 'https://images.loopnet.co.uk/i2/ccc333/112/image.jpg', alt: '55 Delancey St for Lease - Image 2 of 5' }
+	]);
+	assert.equal(dedupedPhotos.length, 2);
+	assert.equal(dedupedPhotos[0].url, 'https://images.loopnet.co.uk/i2/bbb222/112/image.jpg');
 });

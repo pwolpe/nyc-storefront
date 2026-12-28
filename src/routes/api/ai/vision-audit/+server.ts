@@ -11,15 +11,17 @@ import {
 import { PersistentCache } from '$lib/server/cache';
 import { formatStreetViewAddress, VALID_STREET_VIEW_PANO_RE } from '$lib/streetView';
 import {
+	callOpenRouter,
 	callOpenRouterDecision,
 	getDecisionModel,
+	getFastModel,
 	getOpenRouterKey,
 	type DecisionChoiceAnswer,
 	type DecisionNoulAnswer
 } from '$lib/server/openrouter';
 
 const auditCache = new PersistentCache<StreetViewAuditResult>(
-	'ai-vision-audit-d2-v2',
+	'ai-vision-audit-d2-v3',
 	1000 * 60 * 60 * 24 * 14, // 14 days fresh (Street View imagery changes rarely)
 	1500
 );
@@ -312,12 +314,46 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				);
 			}
 
+			// When a ground-floor "For Lease" / "For Rent" sign is spotted, read ONLY legible broker name / phone / website
+			let signageText: string | null = null;
+			if ((leaseAns?.noul ?? 0) >= 0.72) {
+				try {
+					const ocr = await callOpenRouter({
+						apiKey: orKey,
+						model: getFastModel(platform),
+						imageDataUrl: dataUrl,
+						system:
+							'You transcribe ONLY legible commercial "For Lease" / "For Rent" / "Space Available" sign details from a street-level photo. Return ONE plain line with brokerage/owner name, phone number, and/or website if clearly readable (max 90 chars). Never guess blurry digits or invent names. If the sign text is unreadable or blurry, reply exactly NONE.',
+						user: `Transcribe any clearly readable brokerage name, phone number, or URL from the ground-floor For Lease / For Rent sign at ${location}.`,
+						temperature: 0,
+						maxTokens: 70,
+						timeoutMs: 6500,
+						injectTemporalContext: false,
+						signal: request.signal
+					});
+					const cleaned = (ocr.text || '')
+						.replace(/^["'`\s]+|["'`\s]+$/g, '')
+						.replace(/\s+/g, ' ')
+						.trim();
+					if (
+						cleaned &&
+						cleaned.length >= 4 &&
+						cleaned.length <= 110 &&
+						!/^(?:none|n\/a|unreadable|not\s+readable|cannot\s+read|no\s+sign)/i.test(cleaned)
+					) {
+						signageText = cleaned;
+					}
+				} catch {
+					// Best-effort sign transcription
+				}
+			}
+
 			const out: StreetViewAuditResult = {
 				configured: true,
 				bbl,
 				visualStatus,
 				confidence,
-				signageText: null,
+				signageText,
 				signals,
 				summary: summaryParts.join(' · '),
 				discrepancy,

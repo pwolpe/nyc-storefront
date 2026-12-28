@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { cite } from '$lib/cite';
 	import { numFmt } from '$lib/format';
-	import type { LeaseXrayCandidate, LeaseXrayData } from '$lib/types';
+	import { buildingHref } from '$lib/urls';
+	import type { LeaseXrayCandidate, LeaseXrayData, NearbyListingComp } from '$lib/types';
 
 	interface Props {
 		data: LeaseXrayData | null;
@@ -9,11 +10,23 @@
 		enriching?: boolean;
 		error: string | null;
 		address: string;
+		borough?: string | null;
+		vacantUnitCount?: number;
+		vacantAddressLabel?: string | null;
+		isReopenedPostDof?: boolean;
+		retailAreaSqft?: number | null;
+		nearbyComps?: NearbyListingComp[];
+		corridorMedianPsf?: number | null;
+		corridorListingCount?: number;
+		streetViewForLeaseSign?: boolean;
+		streetViewSignText?: string | null;
+		recordedLeaseHint?: string | null;
 		managingAgentName?: string | null;
 		managingAgentHref?: string | null;
 		ownerName?: string | null;
 		offMarketHints?: string[];
 		onRun: () => void;
+		onEnrich?: () => void;
 	}
 
 	let {
@@ -22,11 +35,23 @@
 		enriching = false,
 		error,
 		address,
+		borough = null,
+		vacantUnitCount = 0,
+		vacantAddressLabel = null,
+		isReopenedPostDof = false,
+		retailAreaSqft = null,
+		nearbyComps = [],
+		corridorMedianPsf = null,
+		corridorListingCount = 0,
+		streetViewForLeaseSign = false,
+		streetViewSignText = null,
+		recordedLeaseHint = null,
 		managingAgentName = null,
 		managingAgentHref = null,
 		ownerName = null,
 		offMarketHints = [],
-		onRun
+		onRun,
+		onEnrich
 	}: Props = $props();
 
 	let collapsed = $state(false);
@@ -215,6 +240,86 @@
 	const formattedListingDate = $derived(formatListingDateShort(data?.specs?.listingDate));
 	const primaryLinkLabel = $derived(portalLabelFromUrl(data?.url));
 
+	const effectiveComps = $derived.by(() => {
+		const list = data?.nearbyComps?.length ? data.nearbyComps : nearbyComps;
+		return list.slice(0, 3);
+	});
+
+	const effectiveCorridorPsf = $derived(data?.corridorMedianPsf ?? corridorMedianPsf ?? null);
+	const effectiveCorridorCount = $derived(data?.corridorListingCount ?? corridorListingCount ?? 0);
+
+	// Price spread vs corridor median $/SF/yr (e.g. "+37% vs. corridor median ($99/SF)")
+	const priceSpreadVsCorridor = $derived.by(() => {
+		const askPsf = data?.annualPerSqftUsd ?? null;
+		const medPsf = effectiveCorridorPsf;
+		if (!askPsf || !medPsf || medPsf < 20) return null;
+		const pctDiff = Math.round(((askPsf - medPsf) / medPsf) * 100);
+		if (Math.abs(pctDiff) < 5) {
+			return { label: `Near corridor median ($${numFmt(medPsf)}/SF)`, tone: 'neutral' as const };
+		}
+		return {
+			label: `${pctDiff > 0 ? '+' : ''}${pctDiff}% vs. corridor median ($${numFmt(medPsf)}/SF)`,
+			tone: pctDiff >= 15 ? ('high' as const) : pctDiff <= -15 ? ('low' as const) : ('neutral' as const)
+		};
+	});
+
+	// Suppress premature "Active Retail Listing" flash when Stage 2 is verifying a low-confidence unknown-broker match
+	const isVerifyingUnconfirmed = $derived(
+		Boolean(enriching && data?.status === 'for_lease' && !data.deepScraped && !data.broker)
+	);
+
+	const estimatedCorridorMonthly = $derived.by(() => {
+		if (!effectiveCorridorPsf || !retailAreaSqft) return null;
+		if (retailAreaSqft < 200 || retailAreaSqft > 25000) return null;
+		return Math.round((effectiveCorridorPsf * retailAreaSqft) / 12 / 100) * 100;
+	});
+
+	const showPreScanEnrichBtn = $derived(
+		Boolean(data?.status === 'for_lease' && !data.deepScraped && !enriching && data.url && onEnrich)
+	);
+
+	const compsCountLabel = $derived.by(() => {
+		if (effectiveCorridorCount >= effectiveComps.length && effectiveCorridorCount > 0) {
+			return `${effectiveCorridorCount} in corridor`;
+		}
+		if (effectiveComps.length > 0) return `${effectiveComps.length} nearby`;
+		return '';
+	});
+
+	const idleSubtitle = $derived.by(() => {
+		if (streetViewForLeaseSign) {
+			return streetViewSignText
+				? `For Lease sign spotted in Street View (${streetViewSignText})`
+				: 'For Lease sign spotted in Street View — check public broker portals';
+		}
+		if (isReopenedPostDof) {
+			return 'Reopened post-DOF — check for additional retail availability';
+		}
+		if (vacantUnitCount <= 0) {
+			return 'All registered storefronts reported occupied — check for upcoming leases';
+		}
+		if (vacantAddressLabel && vacantAddressLabel.toLowerCase() !== address.toLowerCase()) {
+			return `Search broker portals for ${vacantAddressLabel} & lot frontages`;
+		}
+		return 'Search public broker portals & flyers for active retail leases';
+	});
+
+	const externalSearchHref = $derived.by(() => {
+		const target = vacantAddressLabel || address;
+		const loc = borough ? `${borough} NY` : 'NYC';
+		const q = `"${target}" ${loc} retail OR storefront "for lease" OR brochure`;
+		return `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+	});
+
+	function formatDistShort(comp: NearbyListingComp): string {
+		if (comp.sameTaxBlock) return 'Same block';
+		const meters = comp.distanceMeters;
+		if (meters == null || !Number.isFinite(meters)) return 'Same corridor';
+		const mi = meters / 1609.34;
+		if (mi < 0.05) return '<0.1 mi';
+		return `${mi.toFixed(1)} mi`;
+	}
+
 	function stepLightbox(delta: number) {
 		if (lightboxIdx === null || visiblePhotos.length === 0) return;
 		lightboxIdx = (lightboxIdx + delta + visiblePhotos.length) % visiblePhotos.length;
@@ -230,21 +335,69 @@
 	{#if !data && !loading && !error}
 		<div class="lx-idle-row">
 			<div class="lx-idle-copy">
-				<span
-					class="lx-kicker"
-					use:cite={{
-						source: 'context_listings',
-						detail: 'On-demand commercial brokerage listing search and flyer spec extraction'
-					}}
-				>
-					LEASES
-				</span>
-				<span class="lx-idle-sub">Search public broker listings for active leases</span>
+				<div class="lx-idle-krow">
+					<span
+						class="lx-kicker"
+						use:cite={{
+							source: 'context_listings',
+							detail: 'Pre-scanned NYC retail broker listings plus on-demand flyer search and spec extraction'
+						}}
+					>
+						LEASES
+					</span>
+					{#if streetViewForLeaseSign}
+						<span class="lx-signal-pill">For Lease sign in Street View</span>
+					{:else if vacantUnitCount <= 0 && !isReopenedPostDof}
+						<span class="lx-muted-pill">Occupied in DOF</span>
+					{/if}
+				</div>
+				<span class="lx-idle-sub">{idleSubtitle}</span>
 			</div>
-			<button type="button" class="lx-run-btn" onclick={onRun}>
-				Check leases →
+			<button
+				type="button"
+				class="lx-run-btn"
+				class:is-subtle={vacantUnitCount <= 0 && !streetViewForLeaseSign}
+				onclick={onRun}
+			>
+				{vacantUnitCount <= 0 && !streetViewForLeaseSign ? 'Check anyway →' : 'Check leases →'}
 			</button>
 		</div>
+
+		{#if vacantUnitCount > 0 && !isReopenedPostDof && (effectiveComps.length > 0 || effectiveCorridorPsf)}
+			<div class="lx-comps-box">
+				<div class="lx-comps-head">
+					<span class="lx-sub-k">NEARBY ACTIVE RETAIL LEASES</span>
+					{#if effectiveCorridorPsf}
+						<span class="lx-comp-median">
+							Corridor median: {fmtDollars(effectiveCorridorPsf)}/SF/yr{#if estimatedCorridorMonthly && retailAreaSqft}{' · '}~{fmtDollars(estimatedCorridorMonthly)}/mo for {numFmt(Math.round(retailAreaSqft))} SF{/if}
+						</span>
+					{/if}
+				</div>
+				{#if effectiveComps.length > 0}
+					<div class="lx-comps-list">
+						{#each effectiveComps as comp (comp.bbl)}
+							<a
+								href={buildingHref(comp.bbl, { address: comp.address })}
+								class="lx-comp-chip"
+								title="{comp.address}{comp.broker ? ` via ${comp.broker}` : ''}"
+							>
+								<strong>{comp.address}</strong>
+								{#if comp.monthlyRentUsd}
+									<span class="lx-comp-rent">{fmtDollars(comp.monthlyRentUsd)}/mo</span>
+								{:else if comp.annualPerSqftUsd}
+									<span class="lx-comp-rent">{fmtDollars(comp.annualPerSqftUsd)}/SF</span>
+								{:else if comp.askingRent}
+									<span class="lx-comp-rent">{comp.askingRent}</span>
+								{:else if comp.sqft}
+									<span class="lx-comp-rent">{numFmt(Math.round(comp.sqft))} SF</span>
+								{/if}
+								<span class="lx-comp-dist">{formatDistShort(comp)}</span>
+							</a>
+						{/each}
+					</div>
+				{/if}
+			</div>
+		{/if}
 	{:else}
 		<div class="lx-head">
 			<div class="lx-head-left">
@@ -257,11 +410,16 @@
 				>
 					LEASES
 				</span>
-				{#if loading}
-					<strong class="lx-title">Searching commercial lease listings…</strong>
+				{#if loading || isVerifyingUnconfirmed}
+					<strong class="lx-title">
+						{isVerifyingUnconfirmed ? 'Verifying matched listing…' : 'Searching commercial lease listings…'}
+					</strong>
 				{:else if data?.status === 'for_lease'}
 					<div class="lx-title-row">
 						<strong class="lx-title">{listingTypeLabel}</strong>
+						{#if data.source === 'prescan' && !data.deepScraped}
+							<span class="lx-prescan-pill">Pre-scanned match</span>
+						{/if}
 						{#if formattedListingDate}
 							<span class="lx-date">
 								Listed {formattedListingDate}{#if data.specs?.daysOnMarket != null}{' · '}{data.specs.daysOnMarket}d{/if}
@@ -289,10 +447,14 @@
 			{/if}
 		</div>
 
-		{#if loading}
+		{#if loading || isVerifyingUnconfirmed}
 			<div class="lx-loading">
 				<div class="lx-bar"><div class="lx-bar-fill"></div></div>
-				<p class="lx-note">Searching public broker portals for {address}…</p>
+				<p class="lx-note">
+					{isVerifyingUnconfirmed
+						? `Verifying matched page for ${vacantAddressLabel || address}…`
+						: `Searching public broker portals for ${vacantAddressLabel || address}…`}
+				</p>
 			</div>
 		{:else if !collapsed}
 			{#if error}
@@ -310,6 +472,11 @@
 								{#if data.annualPerSqftUsd}
 									<span class="lx-price-sub">{fmtDollars(data.annualPerSqftUsd)}/SF/yr</span>
 								{/if}
+								{#if priceSpreadVsCorridor}
+									<span class="lx-spread-pill tone-{priceSpreadVsCorridor.tone}">
+										{priceSpreadVsCorridor.label}
+									</span>
+								{/if}
 								{#if sp?.keyMoney}
 									<span class="lx-price-sub">
 										{keyMoneyIsUponRequest ? 'Key money upon request' : `Key money: ${sp.keyMoney}`}
@@ -317,6 +484,11 @@
 								{/if}
 							{:else if data.askingRent}
 								<strong class="lx-price-big">{data.askingRent}</strong>
+								{#if priceSpreadVsCorridor}
+									<span class="lx-spread-pill tone-{priceSpreadVsCorridor.tone}">
+										{priceSpreadVsCorridor.label}
+									</span>
+								{/if}
 								{#if sp?.keyMoney}
 									<span class="lx-price-sub">
 										{keyMoneyIsUponRequest ? 'Key money upon request' : `Key money: ${sp.keyMoney}`}
@@ -341,6 +513,11 @@
 							{/if}
 						</div>
 						<div class="lx-actions">
+							{#if showPreScanEnrichBtn}
+								<button type="button" class="lx-secondary-btn lx-btn-action" onclick={onEnrich}>
+									Load specs &amp; photos →
+								</button>
+							{/if}
 							{#if sp?.flyerPdfUrl && sp.flyerPdfUrl !== data.url}
 								<a
 									href={sp.flyerPdfUrl}
@@ -373,28 +550,32 @@
 
 					{#if sp?.summary}
 						<p class="lx-summary">{sp.summary}</p>
+					{:else if data.candidates?.[0]?.snippet}
+						<p class="lx-summary">{data.candidates[0].snippet}</p>
 					{/if}
 
 					{#if visiblePhotos.length > 0}
-						<div class="lx-photos" role="list" aria-label="Listing interior and storefront photos">
-							{#each visiblePhotos as photo, idx (photo.url)}
-								<button
-									type="button"
-									class="lx-photo-btn"
-									onclick={() => (lightboxIdx = idx)}
-									title={photo.alt || `Listing photo ${idx + 1}`}
-								>
-									<img
-										src={photo.url}
-										alt={photo.alt || `${address} space photo ${idx + 1}`}
-										loading="lazy"
-										referrerpolicy="no-referrer"
-										onerror={() => {
-											brokenPhotoUrls = { ...brokenPhotoUrls, [photo.url]: true };
-										}}
-									/>
-								</button>
-							{/each}
+						<div class="lx-photos-wrap" class:has-scroll={visiblePhotos.length > 4}>
+							<div class="lx-photos" role="list" aria-label="Listing interior and storefront photos">
+								{#each visiblePhotos as photo, idx (photo.url)}
+									<button
+										type="button"
+										class="lx-photo-btn"
+										onclick={() => (lightboxIdx = idx)}
+										title={photo.alt || `Listing photo ${idx + 1}`}
+									>
+										<img
+											src={photo.url}
+											alt={photo.alt || `${address} space photo ${idx + 1}`}
+											loading="lazy"
+											referrerpolicy="no-referrer"
+											onerror={() => {
+												brokenPhotoUrls = { ...brokenPhotoUrls, [photo.url]: true };
+											}}
+										/>
+									</button>
+								{/each}
+							</div>
 						</div>
 					{/if}
 
@@ -483,25 +664,81 @@
 						{/if}
 					</p>
 
-					{#if offMarketHints.length > 0}
+					{#if streetViewForLeaseSign}
+						<div class="lx-sign-banner">
+							<strong>Street View window sign:</strong>
+							<span>
+								{streetViewSignText || 'For Lease sign visible on storefront glass (likely pocket-listed or direct by owner).'}
+							</span>
+						</div>
+					{/if}
+
+					{#if offMarketHints.length > 0 || recordedLeaseHint}
 						<div class="lx-hints">
+							{#if recordedLeaseHint}
+								<span class="lx-hint-chip">{recordedLeaseHint}</span>
+							{/if}
 							{#each offMarketHints as h}
 								<span class="lx-hint-chip">{h}</span>
 							{/each}
 						</div>
 					{/if}
 
-					{#if (managingAgentName && managingAgentHref) || ownerName}
-						<div class="lx-outreach">
-							{#if managingAgentName && managingAgentHref}
-								<a href={managingAgentHref} class="lx-out-link primary">
-									Manager: {managingAgentName} →
-								</a>
-							{:else if ownerName}
-								<span class="lx-out-owner">Recorded owner: {ownerName}</span>
+					{#if effectiveComps.length > 0 || effectiveCorridorPsf}
+						<div class="lx-comps-box">
+							<div class="lx-comps-head">
+								<span class="lx-sub-k">
+									NEARBY CORRIDOR COMPS{compsCountLabel ? ` (${compsCountLabel})` : ''}
+								</span>
+								{#if effectiveCorridorPsf}
+									<span class="lx-comp-median">
+										Median {fmtDollars(effectiveCorridorPsf)}/SF/yr{#if estimatedCorridorMonthly && retailAreaSqft}{' · '}Est. ~{fmtDollars(estimatedCorridorMonthly)}/mo ({numFmt(Math.round(retailAreaSqft))} SF){/if}
+									</span>
+								{/if}
+							</div>
+							{#if effectiveComps.length > 0}
+								<div class="lx-comps-list">
+									{#each effectiveComps as comp (comp.bbl)}
+										<a
+											href={buildingHref(comp.bbl, { address: comp.address })}
+											class="lx-comp-chip"
+											title="{comp.address}{comp.broker ? ` via ${comp.broker}` : ''}"
+										>
+											<strong>{comp.address}</strong>
+											{#if comp.monthlyRentUsd}
+												<span class="lx-comp-rent">{fmtDollars(comp.monthlyRentUsd)}/mo</span>
+											{:else if comp.annualPerSqftUsd}
+												<span class="lx-comp-rent">{fmtDollars(comp.annualPerSqftUsd)}/SF</span>
+											{:else if comp.askingRent}
+												<span class="lx-comp-rent">{comp.askingRent}</span>
+											{:else if comp.sqft}
+												<span class="lx-comp-rent">{numFmt(Math.round(comp.sqft))} SF</span>
+											{/if}
+											<span class="lx-comp-dist">{formatDistShort(comp)}</span>
+										</a>
+									{/each}
+								</div>
 							{/if}
 						</div>
 					{/if}
+
+					<div class="lx-outreach">
+						{#if managingAgentName && managingAgentHref}
+							<a href={managingAgentHref} class="lx-out-link primary">
+								Manager: {managingAgentName} →
+							</a>
+						{:else if ownerName}
+							<span class="lx-out-owner">Recorded owner: {ownerName}</span>
+						{/if}
+						<a
+							href={externalSearchHref}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="lx-out-link"
+						>
+							Search web flyers ↗
+						</a>
+					</div>
 				{/if}
 			{/if}
 		{/if}
@@ -838,11 +1075,49 @@
 		border: 1px solid rgba(180, 83, 9, 0.35);
 	}
 
+	.lx-photos-wrap {
+		position: relative;
+	}
+
+	.lx-photos-wrap.has-scroll::after {
+		content: '';
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 2px;
+		width: 28px;
+		pointer-events: none;
+		background: linear-gradient(to right, rgba(253, 252, 249, 0), rgba(253, 252, 249, 0.92));
+	}
+
 	.lx-photos {
 		display: flex;
 		gap: 6px;
 		overflow-x: auto;
 		padding-bottom: 2px;
+	}
+
+	.lx-spread-pill {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		padding: 1px 6px;
+		border-radius: 4px;
+	}
+
+	.lx-spread-pill.tone-high {
+		background: #fee2e2;
+		color: #991b1b;
+	}
+
+	.lx-spread-pill.tone-low {
+		background: #dcfce7;
+		color: #166534;
+	}
+
+	.lx-spread-pill.tone-neutral {
+		background: var(--quiet, #f3f2ee);
+		color: var(--ink-soft);
 	}
 
 	.lx-photo-btn {
@@ -1055,6 +1330,142 @@
 
 	.lx-out-link:hover {
 		border-color: var(--ink);
+	}
+
+	.lx-idle-krow {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+
+	.lx-signal-pill,
+	.lx-prescan-pill,
+	.lx-muted-pill {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		font-weight: 600;
+		padding: 1px 6px;
+		border-radius: 999px;
+		line-height: 1.4;
+	}
+
+	.lx-signal-pill {
+		background: #fef3c7;
+		color: #92400e;
+		border: 1px solid rgba(180, 83, 9, 0.32);
+	}
+
+	.lx-prescan-pill {
+		background: rgba(22, 121, 75, 0.1);
+		color: #166534;
+		border: 1px solid rgba(22, 121, 75, 0.28);
+	}
+
+	.lx-muted-pill {
+		background: var(--quiet, #f3f2ee);
+		color: var(--muted);
+		border: 1px solid var(--rule);
+	}
+
+	.lx-run-btn.is-subtle {
+		background: var(--quiet, #f3f2ee);
+		color: var(--ink-soft);
+		border-color: var(--rule);
+	}
+
+	.lx-run-btn.is-subtle:hover {
+		background: #fff;
+		color: var(--ink);
+		border-color: var(--ink);
+	}
+
+	.lx-btn-action {
+		cursor: pointer;
+	}
+
+	.lx-btn-action:hover {
+		background: #fef3c7;
+		border-color: #b45309;
+	}
+
+	.lx-sign-banner {
+		padding: 7px 10px;
+		border-radius: 6px;
+		background: #fffbeb;
+		border: 1px solid rgba(180, 83, 9, 0.28);
+		font-size: 12px;
+		color: #78350f;
+		display: flex;
+		gap: 6px;
+		flex-wrap: wrap;
+		line-height: 1.45;
+	}
+
+	.lx-comps-box {
+		padding: 8px 10px;
+		border-radius: 6px;
+		background: var(--page, #f7f6f2);
+		border: 1px solid var(--rule);
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.lx-comps-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
+	.lx-comp-median {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: #92400e;
+		font-weight: 600;
+	}
+
+	.lx-comps-list {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.lx-comp-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 4px 8px;
+		border-radius: 5px;
+		background: #fff;
+		border: 1px solid var(--rule);
+		text-decoration: none;
+		color: var(--ink);
+		font-size: 11.5px;
+		transition: border-color 0.12s ease;
+	}
+
+	.lx-comp-chip:hover {
+		border-color: #b45309;
+	}
+
+	.lx-comp-chip strong {
+		font-weight: 600;
+	}
+
+	.lx-comp-rent {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		color: #92400e;
+	}
+
+	.lx-comp-dist {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted);
 	}
 
 	.lx-lightbox {

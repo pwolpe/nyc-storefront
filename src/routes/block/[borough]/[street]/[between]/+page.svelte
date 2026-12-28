@@ -178,6 +178,7 @@
 	const liveLabels = $derived(getLivePeriodLabels(dofYear));
 	const openingsByBbl = $derived(liveSignals.openings?.byBbl ?? {});
 	const closingsByBbl = $derived(liveSignals.closings?.byBbl ?? {});
+	const listingsByBbl = $derived(liveSignals.listings?.byBbl ?? {});
 	const liveByBbl = $derived(getMergedLiveReconciliations(liveSignals.liveReconciliations));
 
 	const blockCurrentStats = $derived.by(() => {
@@ -1027,6 +1028,7 @@
 			{tenantsByBbl}
 			{openingsByBbl}
 			{closingsByBbl}
+			{listingsByBbl}
 			{liveByBbl}
 			{dofYear}
 			{availableYears}
