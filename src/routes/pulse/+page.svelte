@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/stores';
-	import { goto, replaceState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import type { PageData } from './$types';
 	import type {
 		ClusterProps,
@@ -94,7 +94,7 @@
 		else u.searchParams.delete('borough');
 		if (search.trim()) u.searchParams.set('q', search.trim());
 		else u.searchParams.delete('q');
-		replaceState(u, $page.state);
+		void goto(u, { replaceState: true, keepFocus: true, noScroll: true });
 	}
 
 	function setViewMode(next: ViewMode) {
@@ -114,7 +114,7 @@
 				u.searchParams.delete('borough');
 				u.searchParams.delete('q');
 			}
-			replaceState(u, $page.state);
+			void goto(u, { replaceState: true, keepFocus: true, noScroll: true });
 		}
 	}
 
