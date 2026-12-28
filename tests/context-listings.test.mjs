@@ -38,7 +38,11 @@ import {
 	recordWindowSignSighting,
 	upsertListingSighting
 } from '../src/lib/server/listingsDb.ts';
-import { cachedListingPhotoSrc, isAllowedListingPhotoUrl } from '../src/lib/listingPhotoUrl.ts';
+import {
+	cachedListingPhotoSrc,
+	isAllowedListingPhotoUrl,
+	orderListingPhotosForHero
+} from '../src/lib/listingPhotoUrl.ts';
 import {
 	buildListingsHistoryUpdate,
 	parseDirectBrokerListingHtml,
@@ -1011,4 +1015,22 @@ test('parseDirectBrokerListingHtml accepts NYC ground-floor retail and rejects n
 		parseDirectBrokerListingHtml(alreadyLeased, 'https://veradaretail.com/listings/55-mercer-st/', 'Verada Retail'),
 		null
 	);
+});
+
+test('orderListingPhotosForHero prioritizes exterior shots and pushes floorplans/maps to back', () => {
+	const mixed = orderListingPhotosForHero([
+		{ url: 'https://images.loopnet.co.uk/i2/A/117/image.jpg', alt: '100 Main St - Floor Plan' },
+		{ url: 'https://images.loopnet.co.uk/i2/B/117/image.jpg', alt: '100 Main St - Interior' },
+		{ url: 'https://images.loopnet.co.uk/i2/C/117/image.jpg', alt: '100 Main St - Building Photo' }
+	]);
+	assert.equal(mixed.hasSuitableHero, true);
+	assert.equal(mixed.ordered[0].alt, '100 Main St - Building Photo');
+	assert.equal(mixed.ordered[1].alt, '100 Main St - Interior');
+	assert.equal(mixed.ordered[2].alt, '100 Main St - Floor Plan');
+
+	const schematicOnly = orderListingPhotosForHero([
+		{ url: 'https://images.loopnet.co.uk/i2/A/117/image.jpg', alt: 'Retail Location Map' },
+		{ url: 'https://images.loopnet.co.uk/i2/B/117/image.jpg', alt: 'Ground Floor Plan' }
+	]);
+	assert.equal(schematicOnly.hasSuitableHero, false);
 });

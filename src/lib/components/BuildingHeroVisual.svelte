@@ -26,7 +26,7 @@
 	} from '$lib/tenantStatus';
 	import { formatStreetViewAddress } from '$lib/streetView';
 	import { streetViewUrl } from '$lib/format';
-	import { cachedListingPhotoSrc } from '$lib/listingPhotoUrl';
+	import { cachedListingPhotoSrc, orderListingPhotosForHero } from '$lib/listingPhotoUrl';
 	import { BASEMAP_STYLE } from '$lib/mapStyle';
 	import { cite } from '$lib/cite';
 
@@ -66,12 +66,33 @@
 
 	let listingPhotoIdx = $state(0);
 	let brokenListingPhotoUrls = $state<Record<string, boolean>>({});
-	const visibleListingPhotos = $derived.by(() =>
-		(listingPhotos ?? []).filter((p) => p?.url && !brokenListingPhotoUrls[p.url])
+	const orderedListingMedia = $derived.by(() =>
+		orderListingPhotosForHero(
+			(listingPhotos ?? []).filter((p) => p?.url && !brokenListingPhotoUrls[p.url])
+		)
 	);
+	const visibleListingPhotos = $derived(orderedListingMedia.ordered);
 	const activeListingPhoto = $derived(
 		visibleListingPhotos[listingPhotoIdx] ?? visibleListingPhotos[0] ?? null
 	);
+
+	const hasVacantStorefront = $derived(
+		(dossier.dofHistory[0]?.vacant ?? 0) > 0 ||
+			liveReconciliation?.status === 'vacant' ||
+			liveReconciliation?.status === 'closed'
+	);
+
+	// Option A: Default hero to crisp exterior-first broker listing photos on vacant / listed buildings
+	// (when not focused on a specific open co-tenant and not an occupied business with a live storefront photo).
+	const shouldDefaultToListing = $derived.by(() => {
+		if (!orderedListingMedia.hasSuitableHero || visibleListingPhotos.length === 0) return false;
+		if (focusedTenant) return false;
+		if (liveReconciliation?.status === 'reopened' || liveReconciliation?.status === 'demolished') {
+			return false;
+		}
+		if (!hasVacantStorefront && Boolean(primaryLivePlace?.photoName)) return false;
+		return true;
+	});
 
 	$effect(() => {
 		const _bbl = dossier.bbl;
@@ -88,12 +109,32 @@
 		}
 	});
 
+	$effect(() => {
+		if (shouldDefaultToListing && !userPickedMode && mode !== 'listing') {
+			mode = 'listing';
+			heroHoldActive = false;
+		}
+	});
+
 	function stepListingPhoto(delta: number) {
 		if (visibleListingPhotos.length <= 1) return;
 		listingPhotoIdx = (listingPhotoIdx + delta + visibleListingPhotos.length) % visibleListingPhotos.length;
 	}
 
-	let mode = $state<ViewMode>('street');
+	let mode = $state<ViewMode>(
+		untrack(() =>
+			orderListingPhotosForHero(listingPhotos ?? []).hasSuitableHero &&
+			!focusedTenant &&
+			liveReconciliation?.status !== 'reopened' &&
+			liveReconciliation?.status !== 'demolished' &&
+			((dossier.dofHistory[0]?.vacant ?? 0) > 0 ||
+				liveReconciliation?.status === 'vacant' ||
+				liveReconciliation?.status === 'closed' ||
+				livePlaces.every((p) => !p.photoName))
+				? 'listing'
+				: 'street'
+		)
+	);
 	let userPickedMode = $state(false);
 	let imgFailed = $state(false);
 	let placeImgFailed = $state(false);
@@ -380,7 +421,9 @@
 			heroHoldActive = false;
 			crossfadeUnderlaySrc = null;
 			altIndex = -1;
-			mode = dossier.streetViewAvailable ? 'street' : 'parcel';
+			mode = untrack(() =>
+				shouldDefaultToListing ? 'listing' : dossier.streetViewAvailable ? 'street' : 'parcel'
+			);
 		}
 		lastFocusScopeKey = scopeKey;
 	});
@@ -429,6 +472,11 @@
 			return;
 		}
 		if (dossier.lat === null && dossier.lng === null) {
+			heroHoldActive = false;
+			return;
+		}
+		// Skip the AI hero-photo lookup while defaulting to broker listing photos (runs immediately if user switches to Street View / Live Photo)
+		if (mode === 'listing') {
 			heroHoldActive = false;
 			return;
 		}
@@ -1052,6 +1100,24 @@
 		<!-- Sleek Mode Switcher -->
 		<div class="hv-controls">
 			<div class="hv-tabs" role="tablist" aria-label="Building visual mode">
+				{#if visibleListingPhotos.length > 0 && shouldDefaultToListing}
+					<button
+						type="button"
+						role="tab"
+						aria-selected={mode === 'listing'}
+						class="hv-tab listing-tab"
+						class:active={mode === 'listing'}
+						onclick={() => selectMode('listing')}
+						use:cite={{
+							source: 'context_listings',
+							detail: `${visibleListingPhotos.length} storefront & interior ${visibleListingPhotos.length === 1 ? 'photo' : 'photos'}${listingBroker ? ` via ${listingBroker}` : ''}`,
+							href: listingUrl ?? undefined,
+							hrefLabel: listingBroker ? `Open on ${listingBroker} ↗` : 'Open listing ↗'
+						}}
+					>
+						Listing ({visibleListingPhotos.length})
+					</button>
+				{/if}
 				{#if hasStreetTab}
 					<button
 						type="button"
@@ -1067,7 +1133,7 @@
 									: (activeAlt?.provider ?? effectiveAiSv?.provider) === 'kartaview'
 										? 'kartaview'
 										: 'google_street_view',
-							detail: shortCaptureDate ? `Captured ${shortCaptureDate}` : 'Parcel-targeted street facade view'
+							detail: shortCaptureDate ? `Captured ${shortCaptureDate}` : 'Street facade view'
 						}}
 					>
 						Street View
@@ -1093,7 +1159,7 @@
 						Live Photo
 					</button>
 				{/if}
-				{#if visibleListingPhotos.length > 0}
+				{#if visibleListingPhotos.length > 0 && !shouldDefaultToListing}
 					<button
 						type="button"
 						role="tab"
@@ -1103,7 +1169,7 @@
 						onclick={() => selectMode('listing')}
 						use:cite={{
 							source: 'context_listings',
-							detail: `${visibleListingPhotos.length} cached interior & storefront listing ${visibleListingPhotos.length === 1 ? 'photo' : 'photos'}${listingBroker ? ` via ${listingBroker}` : ''}`,
+							detail: `${visibleListingPhotos.length} storefront & interior ${visibleListingPhotos.length === 1 ? 'photo' : 'photos'}${listingBroker ? ` via ${listingBroker}` : ''}`,
 							href: listingUrl ?? undefined,
 							hrefLabel: listingBroker ? `Open on ${listingBroker} ↗` : 'Open listing ↗'
 						}}

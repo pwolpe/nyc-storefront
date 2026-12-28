@@ -185,23 +185,23 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		name: 'Google Places',
 		shortName: 'Google Maps',
 		agency: 'Google Maps Platform',
-		cadence: 'Live lookup (cached up to 48h)',
+		cadence: 'Updated regularly',
 		trustTier: 'live_signal',
 		url: 'https://developers.google.com/maps/documentation/places/web-service/overview',
-		caveat: 'Ratings, review counts, open/closed status, and Vision AI-screened exterior storefront photos reflect live Google Maps listings.',
+		caveat: 'Ratings, review counts, open/closed status, and storefront photos reflect live Google Maps listings.',
 		aboutGroup: 'vacancy',
-		aboutLabel: 'Google Places Live Status, Websites & Vision AI-Selected Storefront Photos'
+		aboutLabel: 'Google Places Live Status, Websites & Storefront Photos'
 	},
 	context_listings: {
 		id: 'context_listings',
 		name: 'Commercial Retail Lease Listings',
 		shortName: 'Broker Listings',
-		agency: 'Commercial Brokerages & Flyers',
-		cadence: 'Twice-weekly 5-borough refresh + live lookup',
+		agency: 'Commercial Brokerages & Portals',
+		cadence: 'Updated twice weekly',
 		trustTier: 'live_signal',
-		caveat: 'Active 5-borough retail listings across LoopNet, RIPCO, Friedland, Commercial Acquisitions, Verada Retail, ESRT Retail, Crexi, Tri State Commercial, KSR, and Meridian, matched to NYC tax lots with price-cut tracking, past listings, real-time off-market removals, landlord portfolio clues, pre-vacancy evictions/permits, corridor rent comps, and dated Street View window-sign OCR.',
+		caveat: 'Active NYC retail lease listings, broker photos, asking rents, rent history, and corridor comps from commercial brokerages and listing portals.',
 		aboutGroup: 'vacancy',
-		aboutLabel: '5-Borough Retail Lease Listings, Price-Drop History, Flyers & Corridor Comps'
+		aboutLabel: '5-Borough Retail Lease Listings, Asking-Rent History & Corridor Comps'
 	},
 
 	// ── Blocks, Transit & Safety ─────────────────────────────────────────
@@ -662,7 +662,7 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		trustTier: 'live_signal',
 		url: 'https://www.google.com/streetview/',
 		aboutGroup: 'imagery',
-		aboutLabel: 'Google Street View (doorway-targeted & Vision AI-screened)'
+		aboutLabel: 'Google Street View'
 	},
 	mapillary: {
 		id: 'mapillary',
@@ -724,7 +724,7 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		name: 'AI Field Note (Records + Live Web)',
 		shortName: 'AI Synthesis',
 		agency: 'Synthesized from NYC records & web search',
-		cadence: 'Cached 24–72h',
+		cadence: 'Updated regularly',
 		trustTier: 'ai_synthesis',
 		caveat: 'Written by an LLM grounded in the building’s public records, Google Places, and live web citations.'
 	},

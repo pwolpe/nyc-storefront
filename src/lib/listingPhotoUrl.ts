@@ -33,3 +33,33 @@ export function cachedListingPhotoSrc(rawUrl: string | null | undefined): string
 	if (!isAllowedListingPhotoUrl(rawUrl)) return rawUrl;
 	return `/api/listing-photo?url=${encodeURIComponent(rawUrl)}`;
 }
+
+const NON_HERO_SCHEMATIC_RE =
+	/\b(?:floor\s*plan|site\s*plan|location\s*map|aerial\s*map|area\s*map|neighborhood\s*map|retail\s*map|transit\s*map|demographics|traffic\s*count|plat\s*map|survey|schematic)\b/i;
+
+const EXTERIOR_HERO_RE =
+	/\b(?:building\s*photo|exterior|storefront|facade|street\s*view|streetfront|frontage|primary\s*photo|outside)\b/i;
+
+/**
+ * Ranks broker listing photos for hero display:
+ * - Exterior/building/storefront photos float to the front.
+ * - Normal unlabelled broker photos preserve original broker order (brokers put their hero shot first).
+ * - Floorplans, area maps, and demographic charts are pushed to the back and never chosen as the default hero.
+ */
+export function orderListingPhotosForHero<T extends { url: string; alt?: string | null }>(
+	photos: T[]
+): { ordered: T[]; hasSuitableHero: boolean } {
+	if (!Array.isArray(photos) || photos.length === 0) {
+		return { ordered: [], hasSuitableHero: false };
+	}
+	const scored = photos.map((photo, idx) => {
+		const hay = `${photo.alt || ''} ${photo.url || ''}`;
+		let score = 0;
+		if (NON_HERO_SCHEMATIC_RE.test(hay)) score = -10;
+		else if (EXTERIOR_HERO_RE.test(photo.alt || '')) score = 5;
+		return { photo, idx, score };
+	});
+	scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+	const hasSuitableHero = scored.some((s) => s.score >= 0);
+	return { ordered: scored.map((s) => s.photo), hasSuitableHero };
+}
