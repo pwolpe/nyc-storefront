@@ -4466,15 +4466,20 @@
 	});
 
 	const activeStorefrontWork = $derived.by(() => {
-		if (!dossier || isResidentialOnly || isCivicBuilding || isTenantScopedView) return null;
-		if (!isSpaceScopedView) return wholeBuildingActiveWork;
-		const scopeAddr = focusedFrontage?.fullDisplay ?? focusedFrontage?.display ?? null;
-		return selectActiveStorefrontWork(
-			dossier.permits,
-			residentialProfile?.lpcPermits ?? null,
-			new Date(),
-			scopeAddr
-		);
+		if (!dossier || isResidentialOnly || isCivicBuilding) return null;
+		// When a specific doorway bay on a multi-bay lot is selected (including clicking a named tenant
+		// tile like "79 Grand · Uniform Object · $60k buildout"), always show permits scoped to that doorway!
+		if (focusedFrontage && spaceLedger?.isMultiSpace) {
+			const scopeAddr = focusedFrontage.fullDisplay ?? focusedFrontage.display ?? null;
+			return selectActiveStorefrontWork(
+				dossier.permits,
+				residentialProfile?.lpcPermits ?? null,
+				new Date(),
+				scopeAddr
+			);
+		}
+		if (isTenantScopedView) return null;
+		return wholeBuildingActiveWork;
 	});
 
 	const frontageBayMapModel = $derived.by(() => {
