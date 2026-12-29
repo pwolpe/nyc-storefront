@@ -1873,6 +1873,11 @@
 		text-overflow: ellipsis;
 	}
 
+	/* When all 5 visual modes are present at laptop height, hide subtitle so title never collides with Viewing badge */
+	.hv-rail:has(> .hv-rail-card:nth-child(5)) .hv-rail-sub {
+		display: none;
+	}
+
 	.hv-aerial-wrap {
 		position: relative;
 		width: 100%;

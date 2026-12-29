@@ -1294,8 +1294,34 @@
 
 	.kpi-strip {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 		gap: 8px;
+	}
+
+	/* Keep 5-card strips on one balanced row rather than 4+1 */
+	.kpi-strip:has(> .kpi-cell:nth-child(5):last-child) {
+		grid-template-columns: repeat(5, minmax(0, 1fr));
+	}
+
+	/* Standard 6-card condo/co-op summaries: clean 3×2 grid instead of a 5+1 orphan */
+	.kpi-strip:has(> .kpi-cell:nth-child(6):last-child) {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+
+	/* 7- and 8-card strips: balanced 4+3 / 4×2 grids */
+	.kpi-strip:has(> .kpi-cell:nth-child(7):last-child),
+	.kpi-strip:has(> .kpi-cell:nth-child(8):last-child) {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+
+	@media (max-width: 680px) {
+		.kpi-strip,
+		.kpi-strip:has(> .kpi-cell:nth-child(5):last-child),
+		.kpi-strip:has(> .kpi-cell:nth-child(6):last-child),
+		.kpi-strip:has(> .kpi-cell:nth-child(7):last-child),
+		.kpi-strip:has(> .kpi-cell:nth-child(8):last-child) {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
 	}
 
 	.kpi-cell {
@@ -2294,8 +2320,20 @@
 
 	.comps-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
 		gap: 8px;
+	}
+
+	/* Keep 4-comp blocks as a balanced 2×2 grid instead of a 3+1 orphan */
+	.comps-grid:has(> .comp-card:nth-child(4):last-child) {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	@media (max-width: 640px) {
+		.comps-grid,
+		.comps-grid:has(> .comp-card:nth-child(4):last-child) {
+			grid-template-columns: 1fr;
+		}
 	}
 
 	.comp-card {

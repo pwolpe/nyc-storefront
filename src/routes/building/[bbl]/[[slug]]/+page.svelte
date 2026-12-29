@@ -8214,7 +8214,7 @@
 	.sb-occ-strip {
 		display: grid;
 		grid-template-columns: repeat(var(--occ-cols, 7), minmax(0, 1fr));
-		gap: 4px;
+		gap: 3px;
 	}
 
 	.sb-yr-col {
@@ -8222,7 +8222,7 @@
 		flex-direction: column;
 		align-items: center;
 		gap: 3px;
-		padding: 5px 2px 4px;
+		padding: 5px 1px 4px;
 		border-radius: 6px;
 		border: 1px solid var(--rule);
 		background: var(--page);
@@ -8306,8 +8306,10 @@
 
 	.sb-yr-val {
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 8.5px;
 		font-weight: 600;
+		letter-spacing: -0.02em;
+		white-space: nowrap;
 		color: var(--muted);
 		line-height: 1;
 	}
@@ -10592,6 +10594,9 @@
 			display: grid;
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 			gap: 12px;
+		}
+		.sidebar-records {
+			grid-column: 1 / -1;
 		}
 		.ev-row {
 			flex-direction: column;
