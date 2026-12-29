@@ -7239,11 +7239,11 @@
 	}
 
 	.bldg-body {
-		padding-top: 14px;
+		padding-top: 10px;
 		padding-bottom: 40px;
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
+		gap: 10px;
 	}
 
 	/* Top Nav Strip: Back to Block + Door-to-Door Sidewalk Stepper */
@@ -8100,7 +8100,7 @@
 	.bldg-header {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 6px;
 		min-width: 0;
 	}
 
@@ -8438,12 +8438,12 @@
 	.storefront-switcher {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
-		padding: 8px 10px;
+		gap: 4px;
+		padding: 6px 9px;
 		border-radius: 9px;
 		background: var(--quiet);
 		border: 1px solid var(--rule);
-		margin-top: 2px;
+		margin-top: 0;
 	}
 
 	.ss-head {
@@ -8483,7 +8483,7 @@
 		flex-direction: column;
 		align-items: flex-start;
 		gap: 1px;
-		padding: 6px 11px;
+		padding: 4px 10px;
 		border-radius: 7px;
 		border: 1px solid rgba(17, 17, 17, 0.1);
 		background: rgba(255, 255, 255, 0.65);

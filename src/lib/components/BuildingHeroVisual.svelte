@@ -1740,7 +1740,7 @@
 	.hv-frame {
 		position: relative;
 		width: 100%;
-		height: 412px;
+		height: clamp(292px, 38vh, 356px);
 		background: #eaeae5;
 		overflow: hidden;
 		flex: none;
@@ -1749,9 +1749,9 @@
 	.hv-rail {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
-		padding: 6px;
-		height: 412px;
+		gap: 5px;
+		padding: 5px;
+		height: clamp(292px, 38vh, 356px);
 		background: var(--page);
 		border-left: 1px solid var(--rule);
 	}
@@ -1820,15 +1820,15 @@
 
 	.hv-rail-active-pill {
 		position: absolute;
-		top: 6px;
-		right: 6px;
+		top: 5px;
+		right: 5px;
 		z-index: 3;
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 8.5px;
 		font-weight: 700;
 		letter-spacing: 0.06em;
 		text-transform: uppercase;
-		padding: 2px 6px;
+		padding: 1.5px 5px;
 		border-radius: 4px;
 		background: var(--ink);
 		color: #ffffff;
@@ -1837,9 +1837,9 @@
 
 	.hv-rail-meta {
 		position: absolute;
-		left: 8px;
-		right: 8px;
-		bottom: 6px;
+		left: 7px;
+		right: 7px;
+		bottom: 5px;
 		z-index: 3;
 		display: flex;
 		flex-direction: column;
@@ -1852,10 +1852,10 @@
 		align-items: center;
 		gap: 5px;
 		font-family: var(--font-mono);
-		font-size: 11px;
+		font-size: 10.5px;
 		font-weight: 700;
 		color: #ffffff;
-		line-height: 1.25;
+		line-height: 1.2;
 		text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
 		white-space: nowrap;
 		overflow: hidden;
@@ -1863,10 +1863,10 @@
 	}
 
 	.hv-rail-sub {
-		font-size: 10.5px;
+		font-size: 10px;
 		font-weight: 500;
 		color: rgba(255, 255, 255, 0.84);
-		line-height: 1.2;
+		line-height: 1.15;
 		text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
 		white-space: nowrap;
 		overflow: hidden;
