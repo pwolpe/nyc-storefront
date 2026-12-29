@@ -179,8 +179,9 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 	const akaFirst = s.split(/\s+\b(?:A\/K\/A|AKA)\b\s+/i)[0]?.trim();
 	if (akaFirst) s = akaFirst;
 
-	// Fix typos, compound NYC street spacing & missing spaces ("W15th" -> "W 15th", "ST REET" -> "STREET")
+	// Preserve NYC fractional house numbers ("31 1/2 Greene St", "31½ Greene St") before stripping punctuation
 	s = s
+		.replace(/^(\d{1,4})\s*(?:1\/2|½)(?=\s)/i, '$1HALF')
 		.replace(/\([^)]*\)/g, ' ')
 		.replace(/\bST\s+REET\b/gi, 'STREET')
 		.replace(/\bAVE\s+NUE\b/gi, 'AVENUE')
@@ -195,14 +196,17 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 		.trim();
 
 	// Strip trailing directional/bay qualifiers AFTER a street suffix (e.g. "79 81 MacDougal St South",
-	// "79 81 MacDougal St N", "100 8th Ave Rear") so SLA/OATH bay descriptors never spawn phantom frontages.
-	s = s
-		.replace(
-			/\b(ST|STR|STREET|AVE|AV|AVENUE|BLVD|BOULEVARD|PL|PLACE|RD|ROAD|PKWY|LN|DR|SQ|BROADWAY|BWAY)\b\.?\s+(?:NORTH|SOUTH|EAST|WEST|N|S|E|W|REAR|FRONT|CORNER|LEFT|RIGHT|MIDDLE|CENTER|UPPER|LOWER)\b.*$/i,
-			'$1'
-		)
-		.replace(/\s+/g, ' ')
-		.trim();
+	// "79 81 MacDougal St N", "100 8th Ave Rear") so SLA/OATH bay descriptors never spawn phantom frontages,
+	// while preserving official NYC street names like "7 Avenue South" / "7th Ave South" and "Park Ave South".
+	if (!/\b(?:7(?:TH)?|SEVENTH|PARK)\s+(?:AVE|AV|AVENUE)\s+(?:SOUTH|S)\b/i.test(s)) {
+		s = s
+			.replace(
+				/\b(ST|STR|STREET|AVE|AV|AVENUE|BLVD|BOULEVARD|PL|PLACE|RD|ROAD|PKWY|LN|DR|SQ|BROADWAY|BWAY)\b\.?\s+(?:NORTH|SOUTH|EAST|WEST|N|S|E|W|REAR|FRONT|CORNER|LEFT|RIGHT|MIDDLE|CENTER|UPPER|LOWER)\b.*$/i,
+				'$1'
+			)
+			.replace(/\s+/g, ' ')
+			.trim();
+	}
 
 	// Collapse space-separated NYC house-number ranges ("54 56 GANSEVOORT ST" -> "54-56 GANSEVOORT ST",
 	// "54 56th Gansevoort St" -> "54-56 Gansevoort St", "79 81 MACDOUGAL ST" -> "79-81 MACDOUGAL ST")
@@ -221,11 +225,13 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 		}
 	}
 
-	// Must begin with a house number (e.g. "262", "89A", or "127-129") followed by a street name
-	const m = s.match(/^(\d+[A-Za-z]?(?:-\d+[A-Za-z]?)?)\s+(.+)$/);
+	// Must begin with a house number (e.g. "262", "89A", "31HALF", or "127-129") followed by a street name
+	const m = s.match(/^(\d+(?:HALF)?[A-Za-z]?(?:-\d+[A-Za-z]?)?)\s+(.+)$/i);
 	if (!m) return null;
-	const houseNumRaw = m[1];
-	const houseNum = houseNumRaw.toLowerCase();
+	const isHalfHouse = /^\d+HALF$/i.test(m[1]);
+	const houseBaseDigits = isHalfHouse ? m[1].replace(/HALF$/i, '') : null;
+	const houseNumRaw = isHalfHouse ? `${houseBaseDigits} 1/2` : m[1];
+	const houseNum = isHalfHouse ? `${houseBaseDigits}.5` : houseNumRaw.toLowerCase();
 	let streetRaw = m[2].trim().toUpperCase();
 	if (!streetRaw || streetRaw.length < 2) return null;
 
@@ -298,13 +304,22 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 			continue;
 		}
 
+		if (isLast && /^(S|SOUTH)$/.test(tok) && canonTokens.at(-1) === 'ave') {
+			canonTokens.push('s');
+			shortTokens.push('S');
+			fullTokens.push('South');
+			continue;
+		}
 		if (isLast && /^(ST|STR|STREET)$/.test(tok)) {
 			canonTokens.push('st');
 			shortTokens.push('St');
 			fullTokens.push('Street');
 			continue;
 		}
-		if (isLast && /^(AVE|AV|AVENUE)$/.test(tok)) {
+		if (
+			(isLast || (i === rawTokens.length - 2 && /^(S|SOUTH)$/.test(rawTokens[i + 1]))) &&
+			/^(AVE|AV|AVENUE)$/.test(tok)
+		) {
 			canonTokens.push('ave');
 			shortTokens.push('Ave');
 			fullTokens.push('Avenue');
@@ -373,10 +388,12 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 	const compactStreetKey = canonTokens.join('').replace(/[^a-z0-9]/g, '');
 	const key = `${houseNum} ${streetKey}`;
 	const compactKey = `${houseNum}:${compactStreetKey}`;
-	const displayHouse = houseNumRaw.toUpperCase();
+	const displayHouse = isHalfHouse ? `${houseBaseDigits}½` : houseNumRaw.toUpperCase();
+	const fullHouse = isHalfHouse ? `${houseBaseDigits} 1/2` : houseNumRaw.toUpperCase();
 	const display = `${displayHouse} ${shortTokens.join(' ')}`;
-	const fullDisplay = `${displayHouse} ${fullTokens.join(' ')}`;
+	const fullDisplay = `${fullHouse} ${fullTokens.join(' ')}`;
 	const slug = display
+		.replace(/½/g, '-1-2')
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-+|-+$/g, '');
@@ -390,7 +407,9 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 		compactStreetKey,
 		compactKey,
 		houseNum,
-		houseRange: parseHouseRange(houseNum)
+		houseRange: isHalfHouse && houseBaseDigits
+			? [parseInt(houseBaseDigits, 10), parseInt(houseBaseDigits, 10)]
+			: parseHouseRange(houseNum)
 	};
 }
 
@@ -424,6 +443,18 @@ export function matchAddressToFrontage(
 		const exact = frontages.find((f) => f.compactKey === norm.compactKey);
 		if (exact) {
 			matched.set(exact.compactKey, exact);
+			continue;
+		}
+
+		// 1b. Suffix-less or Ave/Ave-S fallback for same house number on the same tax lot
+		// (e.g. "306 W 13th" -> "306 W 13th St", "117 7th Ave" -> "117 7th Ave S")
+		const stripStem = (s: string) => s.replace(/(?:st|aves?|blvd|pl|rd|pkwy|ln|sq)$/, '');
+		const normStem = stripStem(norm.compactStreetKey);
+		const stemHits = frontages.filter(
+			(f) => f.houseNum === norm.houseNum && stripStem(f.compactStreetKey) === normStem
+		);
+		if (stemHits.length === 1) {
+			matched.set(stemHits[0].compactKey, stemHits[0]);
 			continue;
 		}
 
@@ -488,11 +519,41 @@ export function extractBuildingFrontages(opts: {
 	closingSignal?: ClosingSignal | null;
 	openingSignal?: OpeningSignal | null;
 	tenants?: BuildingTenantItem[];
+	permitAddresses?: Array<string | null | undefined>;
 }): BuildingFrontage[] {
 	const map = new Map<string, BuildingFrontage>();
+	const stripSuffix = (compactStreet: string) =>
+		compactStreet.replace(/(?:st|aves?|blvd|pl|rd|pkwy|ln|sq)$/, '');
+
+	const findExistingByStem = (norm: NormalizedFrontage): BuildingFrontage | undefined => {
+		const exact = map.get(norm.compactKey);
+		if (exact) return exact;
+		// Merge suffix-less or Ave/Ave-S variants on the same lot
+		// ("306 W 13th" <-> "306 W 13th St", "117 7th Ave" <-> "117 7th Ave S")
+		const stem = stripSuffix(norm.compactStreetKey);
+		for (const existing of map.values()) {
+			if (existing.houseNum !== norm.houseNum) continue;
+			const exStem = stripSuffix(existing.compactStreetKey);
+			if (exStem !== stem) continue;
+			if (norm.compactStreetKey.length > existing.compactStreetKey.length) {
+				// Upgrade to the more complete street suffix in-place (e.g. "w13" -> "w13st", "7ave" -> "7aves")
+				map.delete(existing.compactKey);
+				existing.display = norm.display;
+				existing.fullDisplay = norm.fullDisplay;
+				existing.slug = norm.slug;
+				existing.key = norm.key;
+				existing.streetKey = norm.streetKey;
+				existing.compactStreetKey = norm.compactStreetKey;
+				existing.compactKey = norm.compactKey;
+				map.set(existing.compactKey, existing);
+			}
+			return existing;
+		}
+		return undefined;
+	};
 
 	const ensure = (norm: NormalizedFrontage, isPrimary = false): BuildingFrontage => {
-		let item = map.get(norm.compactKey);
+		let item = findExistingByStem(norm);
 		if (!item) {
 			item = {
 				...norm,
@@ -612,6 +673,27 @@ export function extractBuildingFrontages(opts: {
 		}
 	}
 
+	// Discover distinct active ground-floor DOB permit doorways on this same tax lot
+	// (e.g. "31 1/2 Greene Street" on a "75 Grand Street" corner loft lot).
+	for (const rawAddr of opts.permitAddresses || []) {
+		if (!rawAddr) continue;
+		const norm = normalizeFrontageAddress(rawAddr);
+		if (!norm || map.has(norm.compactKey)) continue;
+		// Avoid creating a redundant range when single doorways already exist
+		if (norm.houseRange && norm.houseRange[1] > norm.houseRange[0]) {
+			const [lo, hi] = norm.houseRange;
+			const overlapsExisting = [...map.values()].some(
+				(f) =>
+					f.compactStreetKey === norm.compactStreetKey &&
+					f.houseRange &&
+					f.houseRange[0] >= lo &&
+					f.houseRange[1] <= hi
+			);
+			if (overlapsExisting) continue;
+		}
+		ensure(norm, false);
+	}
+
 	// Prune redundant non-primary overlapping range frontages on the same street (e.g. "52-56 Gansevoort"
 	// or "54-56 Gansevoort St" when "52-58 Gansevoort St", "52 Gansevoort St", and "54 Gansevoort St" exist)
 	// unless that range carries a unique City Marshal eviction.
@@ -690,6 +772,7 @@ export function buildBuildingSpaceLedger(opts: {
 	livePlaces?: BuildingLivePlace[];
 	closingSignal?: ClosingSignal | null;
 	openingSignal?: OpeningSignal | null;
+	permitAddresses?: Array<string | null | undefined>;
 }): BuildingSpaceLedger {
 	const allTenants = [
 		...(opts.activeTenants || []),
@@ -701,7 +784,8 @@ export function buildBuildingSpaceLedger(opts: {
 		dofHistory: opts.dofHistory,
 		closingSignal: opts.closingSignal,
 		openingSignal: opts.openingSignal,
-		tenants: allTenants
+		tenants: allTenants,
+		permitAddresses: opts.permitAddresses
 	});
 	const primaryFrontage = frontages.find((f) => f.isPrimary) ?? null;
 

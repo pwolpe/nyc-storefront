@@ -102,11 +102,13 @@
 	import NycGradePlacard from '$lib/components/NycGradePlacard.svelte';
 	import LeaseMarketXray from '$lib/components/LeaseMarketXray.svelte';
 	import ActiveStorefrontPermitCard from '$lib/components/ActiveStorefrontPermitCard.svelte';
+	import StorefrontBayMap from '$lib/components/StorefrontBayMap.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 	import LinkedProse from '$lib/components/LinkedProse.svelte';
 	import BuildingAskBar from '$lib/components/BuildingAskBar.svelte';
 	import { generateBuildingQuestions } from '$lib/buildingQuestions';
 	import { selectActiveStorefrontWork } from '$lib/storefrontPermits';
+	import { buildFrontageBayMap } from '$lib/frontageBayMap';
 	import {
 		expandStreetVariants,
 		googleMapsBuildingUrl,
@@ -1634,6 +1636,14 @@
 		}
 		goto(`${url.pathname}${url.search}`, { replaceState: true, noScroll: true, keepFocus: true });
 	}
+	const activePermitDoorways = $derived.by(() => {
+		if (!ssrDossier?.permits?.length) return [] as string[];
+		const work = selectActiveStorefrontWork(ssrDossier.permits, null);
+		return (work?.permits ?? [])
+			.map((p) => p.permitAddress)
+			.filter((a): a is string => Boolean(a));
+	});
+
 	const buildingFrontages = $derived.by(() => {
 		if (!ssrDossier) return [];
 		// Include operational ground-floor Google Places addresses directly (acyclic wrt spaceLedger/mergedTenants)
@@ -1664,7 +1674,8 @@
 			dofHistory: ssrDossier.dofHistory,
 			closingSignal,
 			openingSignal,
-			tenants: [...ssrDossier.tenants, ...placeStubs]
+			tenants: [...ssrDossier.tenants, ...placeStubs],
+			permitAddresses: activePermitDoorways
 		});
 	});
 
@@ -2612,7 +2623,8 @@
 			formerTenants: formerTenantsList,
 			livePlaces: activeLivePlaces,
 			closingSignal,
-			openingSignal
+			openingSignal,
+			permitAddresses: activePermitDoorways
 		});
 	});
 
@@ -4441,15 +4453,71 @@
 		void checkStorefrontListing();
 	}
 
+	let leaseSectionEl: HTMLElement | null = $state(null);
+
+	function scrollToLeaseCard() {
+		leaseCardForceOpen = true;
+		leaseSectionEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+	}
+
+	const wholeBuildingActiveWork = $derived.by(() => {
+		if (!dossier || isResidentialOnly || isCivicBuilding) return null;
+		return selectActiveStorefrontWork(dossier.permits, residentialProfile?.lpcPermits ?? null);
+	});
+
 	const activeStorefrontWork = $derived.by(() => {
 		if (!dossier || isResidentialOnly || isCivicBuilding || isTenantScopedView) return null;
-		const scopeAddr = isSpaceScopedView ? (focusedFrontage?.fullDisplay ?? focusedFrontage?.display ?? null) : null;
+		if (!isSpaceScopedView) return wholeBuildingActiveWork;
+		const scopeAddr = focusedFrontage?.fullDisplay ?? focusedFrontage?.display ?? null;
 		return selectActiveStorefrontWork(
 			dossier.permits,
 			residentialProfile?.lpcPermits ?? null,
 			new Date(),
 			scopeAddr
 		);
+	});
+
+	const frontageBayMapModel = $derived.by(() => {
+		if (!ssrDossier || !spaceLedger || isResidentialOnly || isCivicBuilding) return null;
+		const cl = contextListing?.bbl === ssrDossier.bbl ? contextListing : null;
+		const listingInput =
+			cl && cl.status === 'for_lease'
+				? {
+						status: cl.status,
+						address: cl.address ?? null,
+						groundSqft: cl.specs?.groundSqft ?? null,
+						totalSqft: cl.specs?.totalSqft ?? null,
+						askingRent: cl.askingRent ?? null,
+						monthlyRentUsd: cl.monthlyRentUsd ?? null,
+						broker: cl.broker ?? null,
+						listingType: cl.specs?.listingType ?? null
+					}
+				: activeListing?.status === 'for_lease'
+					? {
+							status: activeListing.status,
+							address: null,
+							groundSqft: activeListing.specs?.groundSqft ?? null,
+							totalSqft: activeListing.specs?.totalSqft ?? null,
+							askingRent: activeListing.askingRent ?? null,
+							monthlyRentUsd: null,
+							broker: activeListing.broker ?? null,
+							listingType: activeListing.specs?.listingType ?? null
+						}
+					: null;
+		return buildFrontageBayMap({
+			primaryAddress: ssrDossier.address,
+			frontages: buildingFrontages,
+			spaceLedger,
+			activePermits: wholeBuildingActiveWork?.permits ?? [],
+			activeListing: listingInput,
+			retailAreaSqft: ssrDossier.retailAreaSqft ?? null,
+			lotFrontFt: ssrDossier.lotFrontFt ?? null,
+			lotDepthFt: ssrDossier.lotDepthFt ?? null,
+			focusedFrontageSlug: focusedFrontage?.slug ?? null,
+			focusedTenantName: focusedTenant || null,
+			isEvictionReopened,
+			reopenedSpaceBizName
+		});
 	});
 
 	function jumpToPermitsTab() {
@@ -5080,7 +5148,13 @@
 					</div>
 				{/if}
 
-				{#if unifiedStorefrontSwitcher}
+				{#if frontageBayMapModel}
+					<StorefrontBayMap
+						model={frontageBayMapModel}
+						onSelectSpace={(spaceSlug, tenantName) => selectStorefrontTarget(spaceSlug, tenantName)}
+						onJumpToLease={scrollToLeaseCard}
+					/>
+				{:else if unifiedStorefrontSwitcher}
 					<div class="storefront-switcher" role="region" aria-label="Switch storefront in this building">
 						<div class="ss-head">
 							<span class="ss-title">
@@ -5400,6 +5474,7 @@
 
 					<!-- 3b. Promote Commercial Leases first when actively For Lease / Vacant -->
 					{#if leaseCardContext.shouldShow && activeListing?.status === 'for_lease'}
+						<div bind:this={leaseSectionEl}>
 						<LeaseMarketXray
 							data={contextListing?.bbl === dossier.bbl ? contextListing : null}
 							loading={contextListingLoading || contextListingPeeking || pendingAutoLeaseCheck}
@@ -5442,6 +5517,7 @@
 								? () => contextListing && runStage2Enrich(contextListing)
 								: undefined}
 						/>
+						</div>
 					{/if}
 
 					<!-- 3b-ii. Active Storefront Work Permit Slip (only shown for unexpired ground-floor storefront permits & pre-permit filings) -->
