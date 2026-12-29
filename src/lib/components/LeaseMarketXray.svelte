@@ -28,6 +28,8 @@
 		address: string;
 		borough?: string | null;
 		vacantUnitCount?: number;
+		totalStorefrontUnits?: number;
+		activeTenantNames?: string[];
 		vacantAddressLabel?: string | null;
 		isReopenedPostDof?: boolean;
 		retailAreaSqft?: number | null;
@@ -62,6 +64,8 @@
 		address,
 		borough = null,
 		vacantUnitCount = 0,
+		totalStorefrontUnits = 0,
+		activeTenantNames = [],
 		vacantAddressLabel = null,
 		isReopenedPostDof = false,
 		retailAreaSqft = null,
@@ -380,6 +384,27 @@
 		return m ? `(${m[1]}) ${m[2]}-${m[3]}` : null;
 	});
 
+	const bayContextNote = $derived.by(() => {
+		if (data?.status !== 'for_lease') return null;
+		const listedSqft = data.specs?.groundSqft ?? data.specs?.totalSqft ?? null;
+		if (totalStorefrontUnits >= 2) {
+			if (listedSqft && retailAreaSqft && listedSqft < retailAreaSqft * 0.85) {
+				return `Partial building · 1 of ${totalStorefrontUnits} retail bays (${numFmt(Math.round(listedSqft))} of ${numFmt(Math.round(retailAreaSqft))} SF)`;
+			}
+			if (activeTenantNames.length > 0) {
+				return `Multi-bay lot (${totalStorefrontUnits} storefronts) · ${activeTenantNames[0]} operates on lot`;
+			}
+			return `Multi-bay lot · ${totalStorefrontUnits} retail storefronts on lot`;
+		}
+		if (totalStorefrontUnits <= 1 && activeTenantNames.length > 0 && !isReopenedPostDof) {
+			if (data.specs?.listingType === 'sublease') {
+				return `${activeTenantNames[0]} currently on file · offered as sublease`;
+			}
+			return `${activeTenantNames[0]} currently on file · marketed for upcoming turnover or sublease`;
+		}
+		return null;
+	});
+
 	const idleSubtitle = $derived.by(() => {
 		if (streetViewForLeaseSign && !isReopenedPostDof) {
 			const dt = formattedSignDate ? ` (${formattedSignDate})` : '';
@@ -611,6 +636,9 @@
 							<span class="lx-date">Available {data.specs.possession}</span>
 						{/if}
 					</div>
+					{#if bayContextNote}
+						<span class="lx-bay-note">{bayContextNote}</span>
+					{/if}
 				{:else if data?.status === 'off_market'}
 					<strong class="lx-title">No active public retail listing</strong>
 				{:else if error}
@@ -1050,6 +1078,15 @@
 		font-size: 13.5px;
 		font-weight: 650;
 		color: var(--ink);
+	}
+
+	.lx-bay-note {
+		display: inline-block;
+		margin-top: 2px;
+		font-size: 11.5px;
+		font-weight: 500;
+		color: var(--ink-soft);
+		line-height: 1.35;
 	}
 
 	.lx-date {

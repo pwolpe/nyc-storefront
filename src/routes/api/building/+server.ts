@@ -95,10 +95,14 @@ function titleCase(s: string): string {
 		.toLowerCase()
 		.replace(/\b([a-z])/g, (c) => c.toUpperCase())
 		.replace(/\bLlc\b/g, 'LLC')
+		.replace(/\bPllc\b/g, 'PLLC')
+		.replace(/\bLlp\b/g, 'LLP')
+		.replace(/\bLp\b/g, 'LP')
+		.replace(/\bPc\b/g, 'PC')
 		.replace(/\bInc\b(?!\.)/g, 'Inc.')
 		.replace(/\bCorp\b(?!\.)/g, 'Corp.')
 		.replace(/\bLtd\b(?!\.)/g, 'Ltd.')
-		.replace(/\b(Nyc|Nycha|Mta|Dcas|Doe|Usps|Nyu|Cuny|Usa)\b/g, (m) => m.toUpperCase())
+		.replace(/\b(Nyc|Nycha|Mta|Dcas|Doe|Usps|Nyu|Cuny|Usa|Aia)\b/g, (m) => m.toUpperCase())
 		.replace(/(?<=\s)\b(Of|And|For)\b(?=\s)/g, (m) => m.toLowerCase());
 }
 
@@ -209,7 +213,7 @@ async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | nu
 }
 
 const dossierCache = new PersistentCache<BuildingDossier>(
-	'building-dossier-v17',
+	'building-dossier-v19',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
@@ -369,7 +373,11 @@ async function fetchFreshDossier(
 		...new Set([String(lotNum), lotPad4, lotPad5, String(plutoLotNum), plutoLotPad4, plutoLotPad5, ...condoUnitLotNums])
 	];
 	const dobLotIn = dobLots.map((l) => `'${l}'`).join(',');
-	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('job_filing_number,issued_date,expired_date,work_permit,work_type,permit_status,job_description,owner_business_name')}&$where=${encodeURIComponent(`upper(borough)='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in (${dobLotIn})`)}&$order=issued_date%20DESC&$limit=50`;
+	const dobNowUrl = `https://data.cityofnewyork.us/resource/rbx6-tga4.json?$select=${encodeURIComponent('job_filing_number,issued_date,expired_date,work_permit,work_type,work_on_floor,permit_status,job_description,estimated_job_costs,applicant_business_name,owner_business_name,owner_name,house_no,street_name')}&$where=${encodeURIComponent(`upper(borough)='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in (${dobLotIn})`)}&$order=issued_date%20DESC&$limit=50`;
+
+	// 5b. DOB NOW: Build – Job Application Filings (w9ak-ipjd) — enriches issued permits with Architect/Engineer
+	//     and surfaces pre-permit ground-floor / Place of Assembly / Demolition filings months before permit issuance.
+	const dobNowFilingsUrl = `https://data.cityofnewyork.us/resource/w9ak-ipjd.json?$select=${encodeURIComponent('job_filing_number,filing_status,job_type,work_on_floor,initial_cost,current_status_date,applicant_professional_title,applicant_first_name,applicant_last_name,applicant_business_name,general_construction_work_type_,sign,place_of_assembly_work_type_,full_demolition_work_type_,plumbing_work_type,mechanical_systems_work_type_,structural_work_type_,house_no,street_name')}&$where=${encodeURIComponent(`upper(borough)='${boroUpper}' AND block in ('${blockNum}','${blockPad5}') AND lot in (${dobLotIn})`)}&$order=current_status_date%20DESC&$limit=24`;
 
 	const dobLegacyLots = [
 		...new Set([
@@ -533,6 +541,7 @@ async function fetchFreshDossier(
 		oathRows,
 		c311Rows,
 		dobNowRows,
+		dobNowFilingRows,
 		dobLegacyRows,
 		dohmhRows,
 		dcwpRows,
@@ -555,6 +564,7 @@ async function fetchFreshDossier(
 		fetchJsonSafe<Record<string, string>>(oathUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(c311Url, 3200),
 		fetchJsonSafe<Record<string, string>>(dobNowUrl, 4500),
+		fetchJsonSafe<Record<string, string>>(dobNowFilingsUrl, 4200),
 		fetchJsonSafe<Record<string, string>>(dobLegacyUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(dohmhUrl, 3500),
 		fetchJsonSafe<Record<string, string>>(dcwpUrl, 3500),
@@ -1486,17 +1496,132 @@ async function fetchFreshDossier(
 		status: r.status || ''
 	}));
 
-	const permitsNow: BuildingPermitItem[] = dobNowRows.map((r) => ({
-		date: (r.issued_date || '').slice(0, 10),
-		jobType: r.work_permit || 'DOB NOW',
-		workType: r.work_type || '',
-		status: titleCase(r.permit_status || 'Issued'),
-		description: r.job_description || r.work_type || 'Building work permit',
-		owner: r.owner_business_name || ''
-	}));
+	// Index DOB NOW Job Application Filings by job_filing_number to attach Architect/Engineer to issued permits
+	// and surface pre-permit active ground-floor filings (3–6 months before permit issuance).
+	const formatFilingArchitect = (f: Record<string, string>): string | null => {
+		const first = (f.applicant_first_name || '').trim();
+		const last = (f.applicant_last_name || '').trim();
+		const prof = (f.applicant_professional_title || '').trim().toUpperCase();
+		const firm = (f.applicant_business_name || '').trim();
+		const person = [first, last].filter(Boolean).join(' ');
+		const personClean = person ? `${titleCase(person)}${prof && /^(?:RA|PE)$/.test(prof) ? `, ${prof}` : ''}` : '';
+		const firmClean = firm && !/^(?:n\/a|none|unknown|-+|self)$/i.test(firm) ? titleCase(firm) : '';
+		if (personClean && firmClean && !firmClean.toLowerCase().includes(last.toLowerCase())) {
+			return `${personClean} · ${firmClean}`;
+		}
+		return firmClean || personClean || null;
+	};
+
+	const filingByJobNum = new Map<string, Record<string, string>>();
+	for (const f of dobNowFilingRows) {
+		const jn = (f.job_filing_number || '').trim().toUpperCase();
+		if (jn && !filingByJobNum.has(jn)) filingByJobNum.set(jn, f);
+	}
+
+	const issuedJobNums = new Set<string>();
+	const permitsNow: BuildingPermitItem[] = dobNowRows.map((r) => {
+		const rawCost = parseFloat(r.estimated_job_costs || '');
+		const estimatedCost = Number.isFinite(rawCost) && rawCost >= 100 ? Math.round(rawCost) : null;
+		const permitAddr =
+			r.house_no && r.street_name ? cleanAddr(`${r.house_no} ${r.street_name}`) : null;
+		const rawOwnerPerson = (r.owner_name || '').trim();
+		const ownerName =
+			rawOwnerPerson && !/^(?:n\/a|none|unknown|-+)$/i.test(rawOwnerPerson)
+				? titleCase(rawOwnerPerson)
+				: null;
+		const rawContractor = (r.applicant_business_name || '').trim();
+		const contractor =
+			rawContractor && !/^(?:n\/a|none|unknown|-+)$/i.test(rawContractor)
+				? titleCase(rawContractor)
+				: null;
+		const rawFloor = (r.work_on_floor || '').trim();
+		const jnKey = (r.job_filing_number || '').trim().toUpperCase();
+		if (jnKey) issuedJobNums.add(jnKey);
+		const matchedFiling = jnKey ? filingByJobNum.get(jnKey) : undefined;
+		return {
+			date: (r.issued_date || '').slice(0, 10),
+			expiredDate: r.expired_date ? r.expired_date.slice(0, 10) : null,
+			jobType: r.work_permit || 'DOB NOW',
+			jobFilingNumber: r.job_filing_number || null,
+			workType: r.work_type || '',
+			workOnFloor: rawFloor || null,
+			status: titleCase(r.permit_status || 'Issued'),
+			description: r.job_description || r.work_type || 'Building work permit',
+			estimatedCost,
+			contractor,
+			architect: matchedFiling ? formatFilingArchitect(matchedFiling) : null,
+			owner: r.owner_business_name || '',
+			ownerName,
+			permitAddress: permitAddr
+		};
+	});
+
+	// Surface genuinely pending pre-permit DOB NOW filings (in plan exam / objections / plans approved, not yet permitted)
+	const pendingCutoffIso = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+	const permitsPending: BuildingPermitItem[] = [];
+	const seenPendingJobs = new Set<string>();
+	for (const f of dobNowFilingRows) {
+		const jnRaw = (f.job_filing_number || '').trim();
+		const jnKey = jnRaw.toUpperCase();
+		if (!jnKey || issuedJobNums.has(jnKey) || seenPendingJobs.has(jnKey)) continue;
+		const rawStatus = (f.filing_status || '').trim();
+		if (!/^(?:Plan Examiner Review|Chief Plan Examiner|Pending Plan Examiner|Pending QA|Pending CPE|Approved|Objections)/i.test(rawStatus)) {
+			continue;
+		}
+		const statusDate = (f.current_status_date || '').slice(0, 10);
+		if (!statusDate || statusDate < pendingCutoffIso) continue;
+		seenPendingJobs.add(jnKey);
+
+		const isYes = (v: string | undefined) => /^(?:YES|Y|1|TRUE)$/i.test((v || '').trim());
+		const trades: string[] = [];
+		if (isYes(f.full_demolition_work_type_)) trades.push('Full Demolition');
+		if (isYes(f.place_of_assembly_work_type_)) trades.push('Place of Assembly');
+		if (isYes(f.general_construction_work_type_)) trades.push('General Construction');
+		if (isYes(f.sign)) trades.push('Signage');
+		if (isYes(f.structural_work_type_)) trades.push('Structural');
+		if (isYes(f.mechanical_systems_work_type_)) trades.push('Mechanical');
+		if (isYes(f.plumbing_work_type)) trades.push('Plumbing');
+
+		const jobTypeLabel = (f.job_type || 'Alteration').trim();
+		const primaryWork = trades[0] || jobTypeLabel;
+		const rawFloor = (f.work_on_floor || '').trim();
+		const rawCost = parseFloat(f.initial_cost || '');
+		const estimatedCost = Number.isFinite(rawCost) && rawCost >= 100 ? Math.round(rawCost) : null;
+		const permitAddr =
+			f.house_no && f.street_name ? cleanAddr(`${f.house_no} ${f.street_name}`) : null;
+		const statusLabel = /^Approved$/i.test(rawStatus)
+			? 'Plans Approved (Pre-Permit)'
+			: /^Objections$/i.test(rawStatus)
+				? 'DOB Plan Objections'
+				: 'Under DOB Review';
+		const scopeParts = [
+			`Filed ${rawFloor ? `${rawFloor} ` : ''}${jobTypeLabel}`,
+			trades.length > 0 ? `(${trades.join(', ')})` : null
+		].filter(Boolean);
+		const description = `${scopeParts.join(' ')} — ${statusLabel === 'Plans Approved (Pre-Permit)' ? 'Plans approved by NYC DOB; work permit not yet pulled.' : `${rawStatus} at NYC DOB.`}`;
+
+		permitsPending.push({
+			date: statusDate,
+			expiredDate: null,
+			jobType: jnRaw,
+			jobFilingNumber: jnRaw,
+			workType: primaryWork,
+			workOnFloor: rawFloor || null,
+			status: statusLabel,
+			description,
+			estimatedCost,
+			contractor: null,
+			architect: formatFilingArchitect(f),
+			owner: '',
+			ownerName: null,
+			permitAddress: permitAddr,
+			isPendingFiling: true
+		});
+	}
 
 	const permitsLegacy: BuildingPermitItem[] = dobLegacyRows.map((r) => ({
 		date: (r.issuance_date || '').slice(0, 10),
+		expiredDate: r.expiration_date ? r.expiration_date.slice(0, 10) : null,
 		jobType: r.job_type || 'Permit',
 		workType: [r.work_type, r.permit_subtype].filter(Boolean).join(' · '),
 		status: titleCase(r.permit_status || 'Issued'),
@@ -1504,9 +1629,9 @@ async function fetchFreshDossier(
 		owner: r.owner_s_business_name || ''
 	}));
 
-	const permits = [...permitsNow, ...permitsLegacy]
+	const permits = [...permitsNow, ...permitsPending, ...permitsLegacy]
 		.sort((a, b) => b.date.localeCompare(a.date))
-		.slice(0, 16);
+		.slice(0, 18);
 	const activeSidewalkShed = detectActiveSidewalkShed(dobNowRows, undefined, dobLegacyRows);
 
 	const parseNum = (v: string | undefined): number | null => {

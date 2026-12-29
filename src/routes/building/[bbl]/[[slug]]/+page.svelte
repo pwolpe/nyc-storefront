@@ -101,10 +101,12 @@
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
 	import NycGradePlacard from '$lib/components/NycGradePlacard.svelte';
 	import LeaseMarketXray from '$lib/components/LeaseMarketXray.svelte';
+	import ActiveStorefrontPermitCard from '$lib/components/ActiveStorefrontPermitCard.svelte';
 	import ShareButton from '$lib/components/ShareButton.svelte';
 	import LinkedProse from '$lib/components/LinkedProse.svelte';
 	import BuildingAskBar from '$lib/components/BuildingAskBar.svelte';
 	import { generateBuildingQuestions } from '$lib/buildingQuestions';
+	import { selectActiveStorefrontWork } from '$lib/storefrontPermits';
 	import {
 		expandStreetVariants,
 		googleMapsBuildingUrl,
@@ -734,8 +736,8 @@
 	let acrisData = $state<{
 		bbl: string;
 		items: BuildingAcrisItem[];
-		lastSale: { date: string; amount: number } | null;
-		latestMortgage: { date: string; amount: number; label: string } | null;
+		lastSale: { date: string; amount: number; buyer?: string | null; seller?: string | null } | null;
+		latestMortgage: { date: string; amount: number; label: string; lender?: string | null } | null;
 	} | null>(null);
 
 	$effect(() => {
@@ -1046,11 +1048,20 @@
 							}
 						: {})
 				})),
-			permits: d.permits.slice(0, 4).map((p) => ({
+			permits: d.permits.slice(0, 6).map((p) => ({
 				date: p.date,
+				expiredDate: p.expiredDate ?? null,
 				jobType: p.jobType,
 				workType: p.workType,
-				description: p.description
+				workOnFloor: p.workOnFloor ?? null,
+				status: p.status,
+				description: p.description,
+				estimatedCost: p.estimatedCost ?? null,
+				contractor: p.contractor ?? null,
+				architect: p.architect ?? null,
+				ownerName: p.ownerName ?? null,
+				permitAddress: p.permitAddress ?? null,
+				isPendingFiling: p.isPendingFiling ?? false
 			})),
 			oathTop: [...oathMap.values()].sort((a, b) => b.count - a.count).slice(0, 3),
 			c311Recent: d.complaints311.slice(0, 3).map((c) => ({
@@ -1095,17 +1106,38 @@
 				d.maxAllowedFar - d.builtFar >= 1.5
 					? `Only ${d.builtFar.toFixed(1)} of ${d.maxAllowedFar.toFixed(1)} allowed FAR built (~${Math.round(d.unusedFarRatio * 100)}% unused air rights — high redevelopment potential)`
 					: null,
-			lastSale: d.lastSale ?? null,
-			latestMortgage: d.latestMortgage ?? null,
-			acrisHighlights: (d.acris || [])
+			lastSale: untrack(() => activeLastSale) ?? d.lastSale ?? null,
+			latestMortgage: untrack(() => activeLatestMortgage) ?? d.latestMortgage ?? null,
+			acrisHighlights: (untrack(() => activeAcrisItems) || d.acris || [])
 				.filter((a) => a.kind === 'lease' || a.kind === 'zoning' || a.kind === 'other')
 				.slice(0, 3)
-				.map((a) => ({ date: a.date, label: a.label, amount: a.amount })),
+				.map((a) => ({
+					date: a.date,
+					label: a.label,
+					amount: a.amount,
+					partySummary: a.partySummary ?? null
+				})),
 			isResidentialOnly:
 				!d.dofUnavailable &&
 				d.dofHistory.length === 0 &&
 				d.tenants.length === 0 &&
 				(d.retailAreaSqft ?? 0) === 0,
+			totalStorefrontUnits: Math.max(d.dofHistory[0]?.total ?? 0, buildingFrontages.length),
+			activeLeaseListing: (() => {
+				const cl = untrack(() => (contextListing?.bbl === d.bbl ? contextListing : null));
+				if (!cl || cl.status !== 'for_lease') return null;
+				return {
+					status: cl.status,
+					askingRent: cl.askingRent ?? null,
+					monthlyRentUsd: cl.monthlyRentUsd ?? null,
+					annualPerSqftUsd: cl.annualPerSqftUsd ?? null,
+					groundSqft: cl.specs?.groundSqft ?? null,
+					totalSqft: cl.specs?.totalSqft ?? null,
+					broker: cl.broker ?? null,
+					listingType: cl.specs?.listingType ?? null,
+					address: cl.address ?? null
+				};
+			})(),
 			focusAddress: focusedFrontage?.fullDisplay ?? null,
 			focusSlug: focusedFrontage?.slug ?? null,
 			focusedTenant: focusedTenant || null
@@ -3796,8 +3828,19 @@
 			lines.push(
 				`ACRIS Deeds/Mortgages/Leases: ${activeAcrisItems
 					.slice(0, 6)
-					.map((a) => `${a.date} ${a.label}${a.amount ? ` ${moneyFmt(a.amount)}` : ''}`)
+					.map(
+						(a) =>
+							`${a.date} ${a.label}${a.amount ? ` ${moneyFmt(a.amount)}` : ''}${a.partySummary ? ` (${a.partySummary})` : ''}`
+					)
 					.join('; ')}.`
+			);
+		}
+		if (contextListing?.bbl === dossier.bbl && contextListing.status === 'for_lease') {
+			const sp = contextListing.specs;
+			const listedSqft = sp?.groundSqft ?? sp?.totalSqft ?? null;
+			const totalBays = Math.max(dossier.dofHistory[0]?.total ?? 0, buildingFrontages.length);
+			lines.push(
+				`Active Retail Lease Listing: ${sp?.listingType === 'sublease' ? 'Sublease' : 'Direct lease'}${listedSqft ? ` ${numFmt(Math.round(listedSqft))} SF` : ''}${dossier.retailAreaSqft ? ` (out of ${numFmt(Math.round(dossier.retailAreaSqft))} SF total retail across ${totalBays || 1} bay${totalBays === 1 ? '' : 's'})` : ''}${contextListing.askingRent ? `, asking ${contextListing.askingRent}` : ''}${contextListing.broker ? ` via ${contextListing.broker}` : ''}.`
 			);
 		}
 		if (dossier.activeSidewalkShed) {
@@ -3807,9 +3850,22 @@
 		}
 		if (dossier.permits.length > 0) {
 			lines.push(
-				`Recent DOB Permits: ${dossier.permits
-					.slice(0, 5)
-					.map((p) => `${p.date.slice(0, 7)} ${explainPermitType(p.jobType, p.workType)} (${p.status}): ${(p.description || '').slice(0, 90)}`)
+				`Recent DOB Permits & Filings: ${dossier.permits
+					.slice(0, 6)
+					.map((p) => {
+						const extras = [
+							p.isPendingFiling ? 'pre-permit filing' : null,
+							p.workOnFloor ? `floor: ${p.workOnFloor}` : null,
+							p.expiredDate ? `thru ${p.expiredDate.slice(0, 7)}` : null,
+							p.estimatedCost ? `est. ${moneyFmt(p.estimatedCost)}` : null,
+							p.contractor ? `contractor: ${p.contractor}` : null,
+							p.architect ? `architect: ${p.architect}` : null,
+							p.ownerName ? `owner contact: ${p.ownerName}` : null
+						]
+							.filter(Boolean)
+							.join(', ');
+						return `${p.date.slice(0, 7)} ${explainPermitType(p.jobType, p.workType)} (${p.status}${extras ? `; ${extras}` : ''}): ${(p.description || '').slice(0, 140)}`;
+					})
 					.join(' | ')}.`
 			);
 		}
@@ -4314,7 +4370,7 @@
 		const recordedLeaseHint = latestCommercialLease
 			? `DOF: ${latestCommercialLease.label}`
 			: acrisLease
-				? `ACRIS ${acrisLease.label} (${acrisLease.date.slice(0, 4)})`
+				? `ACRIS ${acrisLease.label} (${acrisLease.date.slice(0, 4)}${acrisLease.party2 ? ` · ${acrisLease.party2}` : ''})`
 				: null;
 
 		const priorFoodTenant =
@@ -4383,6 +4439,24 @@
 	function openLeaseCheckFromSidebar() {
 		leaseCardForceOpen = true;
 		void checkStorefrontListing();
+	}
+
+	const activeStorefrontWork = $derived.by(() => {
+		if (!dossier || isResidentialOnly || isCivicBuilding || isTenantScopedView) return null;
+		const scopeAddr = isSpaceScopedView ? (focusedFrontage?.fullDisplay ?? focusedFrontage?.display ?? null) : null;
+		return selectActiveStorefrontWork(
+			dossier.permits,
+			residentialProfile?.lpcPermits ?? null,
+			new Date(),
+			scopeAddr
+		);
+	});
+
+	function jumpToPermitsTab() {
+		activeTab = 'health';
+		healthSubFilter = 'permits';
+		showAllRows = true;
+		evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 	}
 </script>
 
@@ -5334,6 +5408,8 @@
 							address={dossier.address}
 							borough={dossier.borough}
 							vacantUnitCount={leaseCardContext.vacantUnits.length + (closingSignal ? 1 : 0)}
+							totalStorefrontUnits={Math.max(dossier.dofHistory[0]?.total ?? 0, buildingFrontages.length)}
+							activeTenantNames={activeTenantsList.slice(0, 3).map((t) => t.name)}
 							vacantAddressLabel={leaseCardContext.vacantLabel}
 							isReopenedPostDof={Boolean(liveReconciliation?.status === 'reopened')}
 							retailAreaSqft={dossier.retailAreaSqft ?? null}
@@ -5365,6 +5441,16 @@
 							onEnrich={contextListing?.bbl === dossier.bbl && contextListing.url && autoEnrichAttempted[dossier.bbl]
 								? () => contextListing && runStage2Enrich(contextListing)
 								: undefined}
+						/>
+					{/if}
+
+					<!-- 3b-ii. Active Storefront Work Permit Slip (only shown for unexpired ground-floor storefront permits & pre-permit filings) -->
+					{#if activeStorefrontWork}
+						<ActiveStorefrontPermitCard
+							work={activeStorefrontWork}
+							buildingAddress={dossier.address}
+							activeStopWorkOrders={residentialProfile?.dobComplaints?.stopWorkOrders ?? 0}
+							onViewAllPermits={jumpToPermitsTab}
 						/>
 					{/if}
 
@@ -5847,6 +5933,8 @@
 							address={dossier.address}
 							borough={dossier.borough}
 							vacantUnitCount={leaseCardContext.vacantUnits.length + (closingSignal ? 1 : 0)}
+							totalStorefrontUnits={Math.max(dossier.dofHistory[0]?.total ?? 0, buildingFrontages.length)}
+							activeTenantNames={activeTenantsList.slice(0, 3).map((t) => t.name)}
 							vacantAddressLabel={leaseCardContext.vacantLabel}
 							isReopenedPostDof={Boolean(liveReconciliation?.status === 'reopened')}
 							retailAreaSqft={dossier.retailAreaSqft ?? null}
@@ -6178,6 +6266,14 @@
 													{#if doc.amount}
 														<span class="er-desc acris-amt" use:cite={{ source: 'acris', field: 'document_amt', asOf: doc.date || undefined }}>{moneyFmt(doc.amount)}</span>
 													{/if}
+													{#if doc.partySummary}
+														<span
+															class="er-desc acris-party"
+															use:cite={{ source: 'acris', field: 'ACRIS Real Property Parties (636b-3b5g)', asOf: doc.date || undefined }}
+														>
+															{doc.partySummary}
+														</span>
+													{/if}
 												</div>
 												<div class="er-meta">
 													<a
@@ -6389,7 +6485,14 @@
 															<span class="er-desc">{pm.description}</span>
 														{/if}
 													</div>
-													<div class="er-meta"><span data-cite>{pm.status}</span></div>
+													<div class="er-meta">
+														{#if pm.workOnFloor}<span>{pm.workOnFloor}</span>{/if}
+														{#if pm.estimatedCost && pm.estimatedCost >= 1000}<span>{moneyFmt(pm.estimatedCost)}</span>{/if}
+														{#if pm.expiredDate}<span>thru {formatMonthYear(pm.expiredDate)}</span>{/if}
+														{#if pm.contractor}<span>{pm.contractor}</span>{/if}
+														{#if pm.architect}<span>{pm.architect}</span>{/if}
+														<span class:er-badge={pm.isPendingFiling} data-cite>{pm.status}</span>
+													</div>
 												</li>
 											{/each}
 										</ul>
@@ -6852,11 +6955,34 @@
 								<span class="ms-k">Tax Assessed</span>
 								<b>{moneyFmt(dossier.assessedTotal)}</b>
 								{#if activeLastSale}
-									<span class="ms-sub" use:cite={{ source: 'acris', field: 'Recorded deed amount', asOf: activeLastSale.date }}>
+									<span
+										class="ms-sub"
+										use:cite={{
+											source: 'acris',
+											field: 'Recorded deed & parties',
+											detail:
+												activeLastSale.seller && activeLastSale.buyer
+													? `${activeLastSale.seller} → ${activeLastSale.buyer}`
+													: activeLastSale.buyer
+														? `Buyer: ${activeLastSale.buyer}`
+														: undefined,
+											asOf: activeLastSale.date
+										}}
+									>
 										Sale {moneyFmt(activeLastSale.amount)} ({activeLastSale.date.slice(0, 4)})
 									</span>
 								{:else if activeLatestMortgage}
-									<span class="ms-sub" use:cite={{ source: 'acris', field: 'Recorded mortgage amount', asOf: activeLatestMortgage.date }}>
+									<span
+										class="ms-sub"
+										use:cite={{
+											source: 'acris',
+											field: 'Recorded mortgage & lender',
+											detail: activeLatestMortgage.lender
+												? `Lender: ${activeLatestMortgage.lender}`
+												: undefined,
+											asOf: activeLatestMortgage.date
+										}}
+									>
 										Mortgage {moneyFmt(activeLatestMortgage.amount)} ({activeLatestMortgage.date.slice(0, 4)})
 									</span>
 								{:else if residentialProfile?.isTaxExempt || isCivicBuilding}
@@ -8017,6 +8143,11 @@
 		font-family: var(--font-mono);
 		font-weight: 600;
 		color: var(--ink);
+	}
+
+	.acris-party {
+		color: var(--ink-soft);
+		font-size: 12px;
 	}
 
 	.acris-link {

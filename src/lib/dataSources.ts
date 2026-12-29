@@ -132,15 +132,16 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 	},
 	dob_permits: {
 		id: 'dob_permits',
-		name: 'DOB NOW Buildout, Sign & Demo Permits',
+		name: 'DOB NOW Permits & Pre-Permit Job Filings',
 		shortName: 'NYC DOB NOW',
 		agency: 'NYC Dept. of Buildings',
 		cadence: 'Daily updates',
 		trustTier: 'official_record',
 		portal: 'nyc',
 		datasetId: 'rbx6-tga4',
+		caveat: 'Combines DOB NOW Approved Permits (rbx6-tga4) with DOB NOW Job Application Filings (w9ak-ipjd) for architect records and pre-permit plan review filings.',
 		aboutGroup: 'vacancy',
-		aboutLabel: 'DOB NOW Buildout, Sign & Demo Permits'
+		aboutLabel: 'DOB NOW Buildout, Sign & Demo Permits + Pre-Permit Job Filings'
 	},
 	lpc_permits: {
 		id: 'lpc_permits',
@@ -482,15 +483,16 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 	// ── Ownership, Co-ops, Finance & Health ──────────────────────────────
 	acris: {
 		id: 'acris',
-		name: 'NYC ACRIS Real Property Records',
+		name: 'NYC ACRIS Real Property Records & Parties',
 		shortName: 'NYC ACRIS',
 		agency: 'NYC Dept. of Finance (Office of the City Register)',
 		cadence: 'Daily recordings',
 		trustTier: 'official_record',
 		portal: 'nyc',
 		datasetId: 'bnx9-e6tj',
+		caveat: 'Joins ACRIS Real Property Master (bnx9-e6tj), Legals (8h5j-fqxa), and Parties (636b-3b5g) to surface buyers, sellers, lenders, and recorded commercial lease tenants.',
 		aboutGroup: 'ownership',
-		aboutLabel: 'NYC ACRIS Deeds, Mortgages, Leases & Co-op Transfers'
+		aboutLabel: 'NYC ACRIS Deeds, Mortgages, Commercial Leases & Recorded Parties'
 	},
 	acris_ucc: {
 		id: 'acris_ucc',

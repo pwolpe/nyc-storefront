@@ -4,14 +4,15 @@ import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import { expandCondoRelatedBbls, resolveCondoBillingBblLive } from '$lib/server/condoUnitsIndex';
 import { socrataHeaders } from '$lib/server/socrata';
+import { summarizeAcrisParties, type AcrisPartyRow } from '$lib/acrisParties';
 import type { RequestHandler } from './$types';
 import type { BuildingAcrisItem } from '$lib/types';
 
 export interface BuildingAcrisResponse {
 	bbl: string;
 	items: BuildingAcrisItem[];
-	lastSale: { date: string; amount: number } | null;
-	latestMortgage: { date: string; amount: number; label: string } | null;
+	lastSale: { date: string; amount: number; buyer?: string | null; seller?: string | null } | null;
+	latestMortgage: { date: string; amount: number; label: string; lender?: string | null } | null;
 }
 
 const ACRIS_DOC_META: Record<string, { label: string; kind: BuildingAcrisItem['kind'] }> = {
@@ -31,7 +32,7 @@ const ACRIS_DOC_META: Record<string, { label: string; kind: BuildingAcrisItem['k
 };
 
 const acrisCache = new PersistentCache<BuildingAcrisResponse>(
-	'acris-v2',
+	'acris-v3',
 	1000 * 60 * 60 * 24 * 7, // 7 days fresh
 	2500,
 	1000 * 60 * 60 * 24 * 60 // 60 days SWR
@@ -152,15 +153,56 @@ async function fetchFreshAcris(
 		if (items.length >= 12) break;
 	}
 
+	// Enrich kept ACRIS records with Real Property Parties (636b-3b5g: buyer/seller, lender, recorded retail lease tenant)
+	if (items.length > 0) {
+		const keptIds = items.map((it) => `'${it.documentId.replace(/'/g, '')}'`).join(',');
+		const partiesUrl =
+			'https://data.cityofnewyork.us/resource/636b-3b5g.json?' +
+			new URLSearchParams({
+				$select: 'document_id,party_type,name',
+				$where: `document_id in (${keptIds})`,
+				$limit: '80'
+			}).toString();
+		const partyRows = await fetchJsonSafe<AcrisPartyRow>(partiesUrl, 4500);
+		const byDoc = new Map<string, AcrisPartyRow[]>();
+		for (const pr of partyRows) {
+			const did = (pr.document_id || '').trim();
+			if (!did) continue;
+			const list = byDoc.get(did) || [];
+			list.push(pr);
+			byDoc.set(did, list);
+		}
+		for (const it of items) {
+			const rowsForDoc = byDoc.get(it.documentId);
+			if (!rowsForDoc || rowsForDoc.length === 0) continue;
+			const { party1, party2, partySummary } = summarizeAcrisParties(it.docType, it.kind, rowsForDoc);
+			it.party1 = party1;
+			it.party2 = party2;
+			it.partySummary = partySummary;
+		}
+	}
+
 	const lastSaleRow = items.find((a) => a.kind === 'sale' && (a.amount ?? 0) >= 10000);
 	const latestMortgageRow = items.find((a) => a.kind === 'mortgage' && (a.amount ?? 0) >= 50000);
 
 	return {
 		bbl: rawBbl,
 		items,
-		lastSale: lastSaleRow ? { date: lastSaleRow.date, amount: lastSaleRow.amount! } : null,
+		lastSale: lastSaleRow
+			? {
+					date: lastSaleRow.date,
+					amount: lastSaleRow.amount!,
+					buyer: lastSaleRow.party2 ?? null,
+					seller: lastSaleRow.party1 ?? null
+				}
+			: null,
 		latestMortgage: latestMortgageRow
-			? { date: latestMortgageRow.date, amount: latestMortgageRow.amount!, label: latestMortgageRow.label }
+			? {
+					date: latestMortgageRow.date,
+					amount: latestMortgageRow.amount!,
+					label: latestMortgageRow.label,
+					lender: latestMortgageRow.party2 ?? null
+				}
 			: null
 	};
 }

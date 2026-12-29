@@ -993,11 +993,20 @@ export interface Building311Item {
 
 export interface BuildingPermitItem {
 	date: string;
+	expiredDate?: string | null;
 	jobType: string;
+	jobFilingNumber?: string | null;
 	workType: string;
+	workOnFloor?: string | null;
 	status: string;
 	description: string;
+	estimatedCost?: number | null;
+	contractor?: string | null;
+	architect?: string | null;
 	owner: string;
+	ownerName?: string | null;
+	permitAddress?: string | null;
+	isPendingFiling?: boolean;
 }
 
 export interface TenantRelocationLink {
@@ -1219,6 +1228,9 @@ export interface BuildingAcrisItem {
 	label: string;
 	kind: 'sale' | 'mortgage' | 'lease' | 'zoning' | 'other';
 	amount: number | null;
+	party1?: string | null;
+	party2?: string | null;
+	partySummary?: string | null;
 }
 
 export type MichelinTier = '3-star' | '2-star' | '1-star' | 'bib-gourmand';
@@ -1481,8 +1493,8 @@ export interface BuildingDossier {
 	diningOutCafe?: string | null;
 	diningHonors?: DiningHonorBadge[];
 	acris?: BuildingAcrisItem[];
-	lastSale?: { date: string; amount: number } | null;
-	latestMortgage?: { date: string; amount: number; label: string } | null;
+	lastSale?: { date: string; amount: number; buyer?: string | null; seller?: string | null } | null;
+	latestMortgage?: { date: string; amount: number; label: string; lender?: string | null } | null;
 	cannabisEnforcement?: BuildingCannabisEnforcement | null;
 }
 
