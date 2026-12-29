@@ -173,7 +173,7 @@
 	let timelineFilter = $state<'all' | TimelineEventKind>('all');
 	let showRawDofTable = $state(false);
 	let showAllRows = $state(false);
-	let showCollapsedStorefrontHistory = $state(false);
+	let leaseCardForceOpen = $state(false);
 	let unitDrawer = $state<{ year: number; unitIdx: number | null; filter: 'all' | 'vacant' } | null>(null);
 	let evidenceEl = $state<HTMLElement | null>(null);
 
@@ -228,8 +228,11 @@
 		})
 	);
 	let contextListingLoading = $state(false);
+	let contextListingPeeking = $state(false);
 	let contextListingEnriching = $state(false);
 	let contextListingError = $state<string | null>(null);
+	let autoEnrichAttempted = $state<Record<string, boolean>>({});
+	let autoCheckAiAttempted = $state<Record<string, boolean>>({});
 	let nearbyListingComps = $state<import('$lib/types').NearbyListingComp[]>(
 		untrack(() =>
 			Array.isArray(data.initialLeasePeek?.nearbyComps)
@@ -344,6 +347,7 @@
 			}
 			contextListingError = null;
 			contextListingLoading = false;
+			contextListingPeeking = false;
 			contextListingEnriching = false;
 		}
 		if (!targetBbl || !d || isResidentialOnly || isCivicBuilding) return;
@@ -355,6 +359,10 @@
 		// Zero-credit passive peek: auto-surfaces pre-scanned NYC retail listings, server-cached hits,
 		// longitudinal price/past history, persisted Street View window signs, and nearby corridor comps.
 		const controller = new AbortController();
+		const knownListedInMemory = Boolean(liveSignals.listings?.byBbl?.[targetBbl]);
+		if (knownListedInMemory && !untrack(() => contextListing?.bbl === targetBbl)) {
+			contextListingPeeking = true;
+		}
 		const params = new URLSearchParams({
 			bbl: targetBbl,
 			address: d.address,
@@ -367,7 +375,7 @@
 		}
 		fetch(`/api/storefront-listing?${params.toString()}`, {
 			signal: controller.signal,
-			priority: 'low' as RequestPriority
+			priority: knownListedInMemory ? ('auto' as RequestPriority) : ('low' as RequestPriority)
 		})
 			.then((r) => (r.ok ? r.json() : null))
 			.then((peek) => {
@@ -393,8 +401,16 @@
 					}
 				}
 			})
-			.catch(() => {});
-		return () => controller.abort();
+			.catch(() => {})
+			.finally(() => {
+				if (dossier?.bbl === targetBbl) {
+					contextListingPeeking = false;
+				}
+			});
+		return () => {
+			controller.abort();
+			contextListingPeeking = false;
+		};
 	});
 
 	const activeListing = $derived.by((): BuildingListingSignal | null => {
@@ -636,6 +652,80 @@
 		}
 	}
 
+	// Seamless auto-hydration for known "For Lease" spaces:
+	// 1) Pre-scanned listings without deep-scraped specs/photos auto-hydrate Stage 2 after a brief dwell (cached permanently server-side once fetched).
+	// 2) AI Field Note "for_lease" hits auto-populate the structured Lease card without requiring a manual button click.
+	$effect(() => {
+		const d = dossier;
+		if (!d || isResidentialOnly || isCivicBuilding || isTenantScopedView) return;
+		const targetBbl = d.bbl;
+
+		if (
+			contextListing?.bbl === targetBbl &&
+			contextListing.status === 'for_lease' &&
+			!contextListing.deepScraped &&
+			Boolean(contextListing.url) &&
+			!contextListingLoading &&
+			!contextListingEnriching &&
+			!autoEnrichAttempted[targetBbl]
+		) {
+			const snapshot = contextListing;
+			const timer = setTimeout(() => {
+				if (dossier?.bbl !== targetBbl || contextListingEnriching || autoEnrichAttempted[targetBbl]) {
+					return;
+				}
+				autoEnrichAttempted = { ...autoEnrichAttempted, [targetBbl]: true };
+				void runStage2Enrich(snapshot);
+			}, 300);
+			return () => clearTimeout(timer);
+		}
+
+		if (
+			!contextListing &&
+			!contextListingPeeking &&
+			aiFieldNote?.bbl === targetBbl &&
+			aiFieldNote.listing?.status === 'for_lease' &&
+			!contextListingLoading &&
+			!contextListingEnriching &&
+			!autoCheckAiAttempted[targetBbl]
+		) {
+			const timer = setTimeout(() => {
+				if (
+					dossier?.bbl !== targetBbl ||
+					contextListing ||
+					contextListingLoading ||
+					autoCheckAiAttempted[targetBbl]
+				) {
+					return;
+				}
+				autoCheckAiAttempted = { ...autoCheckAiAttempted, [targetBbl]: true };
+				void checkStorefrontListing();
+			}, 300);
+			return () => clearTimeout(timer);
+		}
+	});
+
+	const pendingAutoLeaseCheck = $derived(
+		Boolean(
+			dossier &&
+				!contextListing &&
+				aiFieldNote?.bbl === dossier.bbl &&
+				aiFieldNote.listing?.status === 'for_lease' &&
+				!autoCheckAiAttempted[dossier.bbl]
+		)
+	);
+
+	const pendingAutoLeaseEnrich = $derived(
+		Boolean(
+			dossier &&
+				contextListing?.bbl === dossier.bbl &&
+				contextListing.status === 'for_lease' &&
+				!contextListing.deepScraped &&
+				Boolean(contextListing.url) &&
+				!autoEnrichAttempted[dossier.bbl]
+		)
+	);
+
 	// 🔍 Landlord X-Ray (unmasks shell LLCs via NYC HPD + NYS DOS + finds other empty storefronts in portfolio)
 	let xray = $state<LandlordXrayResponse | null>(null);
 	let xrayOpen = $state(false);
@@ -810,7 +900,7 @@
 			timelineView = 'highlights';
 			timelineFilter = 'all';
 			showRawDofTable = false;
-			showCollapsedStorefrontHistory = false;
+			leaseCardForceOpen = false;
 			activeTab = 'timeline';
 		}
 	});
@@ -4131,6 +4221,169 @@
 				!/^(unknown|unlisted|n\/a|none|-|city of new york)$/i.test(dossier.ownerName.trim())
 		)
 	);
+
+	const leaseCardContext = $derived.by(() => {
+		const d = dossier;
+		if (!d) {
+			return {
+				eligible: false,
+				shouldShow: false,
+				vacantUnits: [] as Array<{ address: string; vacant: boolean }>,
+				vacantLabel: null as string | null,
+				svForLease: false,
+				windowSignText: null as string | null,
+				windowSignDate: null as string | null,
+				portfolioListings: [] as Array<{
+					bbl: string;
+					address: string;
+					broker: string | null;
+					askingRent: string | null;
+					monthlyRentUsd: number | null;
+					annualPerSqftUsd: number | null;
+				}>,
+				preVacancyHints: [] as string[],
+				recordedLeaseHint: null as string | null,
+				priorFoodTenant: null as string | null
+			};
+		}
+		const eligible = !isResidentialOnly && !isCivicBuilding && !isTenantScopedView;
+		const vacantUnits = d.dofHistory[0]?.units?.filter((u) => u.vacant) ?? [];
+		const vacantLabel = vacantUnits[0]?.address || null;
+		const svForLease = Boolean(
+			(visionAudit?.bbl === d.bbl &&
+				(visionAudit.signals.some((s) => /for\s+lease/i.test(s)) || Boolean(visionAudit.signageText))) ||
+				persistedWindowSign?.signageText
+		);
+		const windowSignText =
+			(visionAudit?.bbl === d.bbl ? visionAudit.signageText : null) ??
+			persistedWindowSign?.signageText ??
+			null;
+		const windowSignDate =
+			(visionAudit?.bbl === d.bbl ? visionAudit.captureDate : null) ??
+			persistedWindowSign?.captureDate ??
+			d.streetViewDate ??
+			null;
+
+		const portfolioListings: Array<{
+			bbl: string;
+			address: string;
+			broker: string | null;
+			askingRent: string | null;
+			monthlyRentUsd: number | null;
+			annualPerSqftUsd: number | null;
+		}> = [];
+		const byBbl = liveSignals.listings?.byBbl;
+		if (byBbl && xray && xray.bbl === d.bbl && xray.buildings?.length) {
+			for (const pb of xray.buildings) {
+				if (!pb.bbl || pb.bbl === d.bbl) continue;
+				const hit = byBbl[pb.bbl];
+				if (!hit) continue;
+				portfolioListings.push({
+					bbl: hit.bbl,
+					address: hit.address,
+					broker: hit.broker,
+					askingRent: hit.askingRent,
+					monthlyRentUsd: hit.monthlyRentUsd,
+					annualPerSqftUsd: hit.annualPerSqftUsd
+				});
+				if (portfolioListings.length >= 2) break;
+			}
+		}
+
+		const preVacancyHints: string[] = [];
+		if (closingSignal?.kind === 'evicted' && !isEvictionReopened) {
+			preVacancyHints.push(
+				`City Marshal commercial eviction (${closingSignal.date?.slice(0, 10) || 'recent'}) — space may not have hit broker portals yet`
+			);
+		}
+		const recentPrepPermit = d.permits.find((p) => {
+			const yr = parseInt((p.date || '').slice(0, 4), 10);
+			if (!Number.isFinite(yr) || yr < 2025) return false;
+			return /\b(?:storefront|vanilla\s*box|white\s*box|interior\s+demo|retail\s+space|combine\s+retail|commercial\s+space)\b/i.test(
+				`${p.description || ''} ${p.workType || ''}`
+			);
+		});
+		if (recentPrepPermit) {
+			preVacancyHints.push(
+				`DOB storefront / prep permit (${recentPrepPermit.date.slice(0, 7)}) — landlord prep often precedes listing`
+			);
+		}
+
+		const acrisLease =
+			acrisData?.bbl === d.bbl ? acrisData.items.find((it) => it.kind === 'lease') : null;
+		const recordedLeaseHint = latestCommercialLease
+			? `DOF: ${latestCommercialLease.label}`
+			: acrisLease
+				? `ACRIS ${acrisLease.label} (${acrisLease.date.slice(0, 4)})`
+				: null;
+
+		const priorFoodTenant =
+			vacantUnits.length > 0
+				? (d.tenants.find(
+						(t) =>
+							t.status !== 'active' &&
+							(t.source === 'DOHMH' ||
+								t.source === 'DOHMH_ARCHIVE' ||
+								t.source === 'SLA_ARCHIVE' ||
+								t.source === 'OPEN_RESTAURANTS' ||
+								/\b(?:restaurant|cafe|bakery|bar|pizza|coffee|deli|food)\b/i.test(t.category || ''))
+					)?.name ?? null)
+				: null;
+
+		const isActivelyVacantOrClosing =
+			(vacantUnits.length > 0 && liveReconciliation?.status !== 'reopened') ||
+			(Boolean(closingSignal) && !isEvictionReopened);
+		const shouldShow =
+			eligible &&
+			Boolean(
+				leaseCardForceOpen ||
+					contextListingLoading ||
+					contextListingPeeking ||
+					contextListingError ||
+					contextListing?.bbl === d.bbl ||
+					activeListing?.status === 'for_lease' ||
+					isActivelyVacantOrClosing ||
+					svForLease ||
+					portfolioListings.length > 0 ||
+					listingPastHistory.length > 0 ||
+					preVacancyHints.length > 0
+			);
+
+		return {
+			eligible,
+			shouldShow,
+			vacantUnits,
+			vacantLabel,
+			svForLease,
+			windowSignText,
+			windowSignDate,
+			portfolioListings,
+			preVacancyHints: preVacancyHints.slice(0, 2),
+			recordedLeaseHint,
+			priorFoodTenant
+		};
+	});
+
+	const hasStorefrontSpotlight = $derived(
+		Boolean(
+			(focusedTenant && !isTenantScopedView) ||
+				(isTenantScopedView && focusedTenantScope) ||
+				soleSpaceTenant ||
+				roomLineage ||
+				(!hideDuplicateHeroChips &&
+					(heroActiveTenants.length > 0 ||
+						heroCoTenants.length > 0 ||
+						heroFormerHospitality.length > 0 ||
+						heroSiblingSpaces.length > 0 ||
+						heroLotWideActive.length > 0)) ||
+				(!heroAlreadyShowsTenants && tenantEras.length > 0)
+		)
+	);
+
+	function openLeaseCheckFromSidebar() {
+		leaseCardForceOpen = true;
+		void checkStorefrontListing();
+	}
 </script>
 
 <svelte:head>
@@ -4256,638 +4509,581 @@
 				</div>
 			</nav>
 
-			<!-- 1. Editorial 2-Column Hero: Building Story + Live Street View / Parcel / Aerial Visual -->
-			<section class="hero-split">
-				<div class="hero-header">
-					{#if isTenantScopedView || Boolean(focusedFrontage)}
-						<div class="space-back-row">
-							<button
-								type="button"
-								class="space-back-btn"
-								onclick={() => selectStorefrontTarget(null, null)}
-								title="View the entire building lot and all storefronts at {dossier.address}"
-							>
-								← Whole building · {dossier.address}
-							</button>
-						</div>
-					{/if}
-					<div class="title-row">
-						<h1>{heroTitle}</h1>
-						{#if isTenantScopedView && focusedTenantScope}
-							{#if focusedTenantScope.matchedTenant?.healthGrade}
-								<NycGradePlacard
-									kind="food"
-									grade={focusedTenantScope.matchedTenant.healthGrade}
-									date={focusedTenantScope.matchedTenant.healthGradeDate}
-									label={focusedTenantScope.displayName}
-								/>
-							{:else if focusedTenantScope.bucket === 'former'}
-								<span class="status-pill tone-vacant">Former storefront</span>
-							{:else if focusedTenantScope.matchedTenant?.awaitingInspection}
-								<span class="status-pill tone-open" title="Active NYC DOHMH food permit awaiting first sanitary inspection">
-									New permit
+			<!-- 1. Full-Width Editorial Building Header -->
+			<section class="bldg-header">
+				{#if isTenantScopedView || Boolean(focusedFrontage)}
+					<div class="space-back-row">
+						<button
+							type="button"
+							class="space-back-btn"
+							onclick={() => selectStorefrontTarget(null, null)}
+							title="View the entire building lot and all storefronts at {dossier.address}"
+						>
+							← Whole building · {dossier.address}
+						</button>
+					</div>
+				{/if}
+
+				<div class="title-row">
+					<h1>{heroTitle}</h1>
+					{#if isTenantScopedView && focusedTenantScope}
+						{#if focusedTenantScope.matchedTenant?.healthGrade}
+							<NycGradePlacard
+								kind="food"
+								grade={focusedTenantScope.matchedTenant.healthGrade}
+								date={focusedTenantScope.matchedTenant.healthGradeDate}
+								label={focusedTenantScope.displayName}
+							/>
+						{:else if focusedTenantScope.bucket === 'former'}
+							<span class="status-pill tone-vacant">Former storefront</span>
+						{:else if focusedTenantScope.matchedTenant?.awaitingInspection}
+							<span class="status-pill tone-open" title="Active NYC DOHMH food permit awaiting first sanitary inspection">
+								New permit
+							</span>
+						{/if}
+						{#each heroHonorBadges as hp (hp.key)}
+							{#if hp.href}
+								<a
+									href={hp.href}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="honor-badge tone-{hp.tone}"
+									title={hp.title}
+								>
+									{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
+									<span>{hp.label}</span>
+									<span class="hb-arr" aria-hidden="true">↗</span>
+								</a>
+							{:else}
+								<span class="honor-badge tone-{hp.tone}" title={hp.title}>
+									{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
+									<span>{hp.label}</span>
 								</span>
 							{/if}
-							{#each heroHonorBadges as hp (hp.key)}
-								{#if hp.href}
-									<a
-										href={hp.href}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="honor-badge tone-{hp.tone}"
-										title={hp.title}
-									>
-										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
-										<span>{hp.label}</span>
-										<span class="hb-arr" aria-hidden="true">↗</span>
-									</a>
-								{:else}
-									<span class="honor-badge tone-{hp.tone}" title={hp.title}>
-										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
-										<span>{hp.label}</span>
-									</span>
-								{/if}
-							{/each}
-						{:else if focusedFrontage?.hasMarshalEviction && isEvictionReopened}
+						{/each}
+					{:else if focusedFrontage?.hasMarshalEviction && isEvictionReopened}
+						<span
+							class="status-pill tone-reopened"
+							use:cite={{
+								sources: ['google_places', 'marshal_evictions'],
+								detail: 'Live records confirm this doorway has re-leased since the prior City Marshal lockout'
+							}}
+						>
+							{reopenedSpaceBizName ? `Re-leased · ${reopenedSpaceBizName}` : 'Re-leased · Now open'}
+						</span>
+						<span
+							class="status-pill tone-baseline"
+							use:cite={{
+								source: 'marshal_evictions',
+								detail: focusedFrontage?.marshalDetail || `Prior City Marshal commercial lockout at ${focusedFrontage?.fullDisplay ?? ''}`,
+								asOf: focusedFrontage?.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
+							}}
+						>
+							Prior eviction{focusedFrontage?.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
+						</span>
+						{#if dossier.address && isFocusedCornerDifferentStreet}
+							<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
+						{/if}
+					{:else if focusedFrontage?.hasMarshalEviction}
+						<span
+							class="status-pill tone-vacant"
+							use:cite={{
+								source: 'marshal_evictions',
+								detail: focusedFrontage?.marshalDetail || `City Marshal commercial lockout recorded at ${focusedFrontage?.fullDisplay ?? ''}`,
+								asOf: focusedFrontage?.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
+							}}
+						>
+							Commercial eviction{focusedFrontage?.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
+						</span>
+						{#if dossier.address && isFocusedCornerDifferentStreet}
+							<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
+						{/if}
+					{:else if focusedFrontage}
+						{#if dossier.address && isFocusedCornerDifferentStreet}
+							<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
+						{/if}
+					{:else if liveReconciliation?.status === 'reopened'}
+						<span
+							class="status-pill tone-reopened"
+							use:cite={{
+								sources: liveReconciliation?.source === 'google_places'
+									? ['google_places', 'dof_storefronts']
+									: ['live_vacancy_model', 'dof_storefronts'],
+								detail: `Verified open since NYC DOF ${liveReconciliation?.dofYear ?? latestDofYear} filing${liveReconciliation?.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}`
+							}}
+						>
+							Reopened · {liveReconciliation.businessName}
+						</span>
+						{#if currentStatus}
+							<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+						{/if}
+					{:else if liveReconciliation?.status === 'demolished'}
+						<span
+							class="status-pill tone-redev"
+							use:cite={{
+								sources: ['dob_permits', 'dof_storefronts'],
+								detail: `Demolished for new construction since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`
+							}}
+						>
+							Demolished · New construction
+						</span>
+						{#if currentStatus}
+							<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+						{/if}
+					{:else if liveReconciliation?.status === 'redevelopment'}
+						<span
+							class="status-pill tone-redev"
+							use:cite={{
+								sources: ['dob_permits', 'dof_storefronts'],
+								detail: `Slated for redevelopment since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`
+							}}
+						>
+							Redevelopment site
+						</span>
+						{#if currentStatus}
+							<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+						{/if}
+					{:else if liveReconciliation?.status === 'closed' || liveReconciliation?.status === 'vacant'}
+						{#if closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial}
 							<span
-								class="status-pill tone-reopened"
+								class="status-pill tone-mixed"
 								use:cite={{
-									sources: ['google_places', 'marshal_evictions'],
-									detail: 'Live records confirm this doorway has re-leased since the prior City Marshal lockout'
+									sources: ['marshal_evictions', 'dof_storefronts'],
+									detail: `Commercial lockout at ${partialEvictionInfo.evictedSpace || 'one storefront space'} (${closingSignal?.date || `post-DOF ${liveReconciliation?.dofYear ?? latestDofYear}`}); other ground-floor business(es) on this lot remain active`
 								}}
 							>
-								{reopenedSpaceBizName ? `Re-leased · ${reopenedSpaceBizName}` : 'Re-leased · Now open'}
+								Mixed · Unit evicted
 							</span>
-							<span
-								class="status-pill tone-baseline"
-								use:cite={{
-									source: 'marshal_evictions',
-									detail: focusedFrontage?.marshalDetail || `Prior City Marshal commercial lockout at ${focusedFrontage?.fullDisplay ?? ''}`,
-									asOf: focusedFrontage?.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
-								}}
-							>
-								Prior eviction{focusedFrontage?.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
-							</span>
-							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
-							{/if}
-						{:else if focusedFrontage?.hasMarshalEviction}
+						{:else if closingSignal?.kind === 'evicted'}
 							<span
 								class="status-pill tone-vacant"
 								use:cite={{
 									source: 'marshal_evictions',
-									detail: focusedFrontage?.marshalDetail || `City Marshal commercial lockout recorded at ${focusedFrontage?.fullDisplay ?? ''}`,
-									asOf: focusedFrontage?.marshalDate ? formatMonthYear(focusedFrontage.marshalDate) : undefined
+									detail: closingSignal?.detail || `Commercial eviction recorded since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`,
+									asOf: closingSignal?.date || undefined
 								}}
 							>
-								Commercial eviction{focusedFrontage?.marshalDate ? ` · ${formatMonthYear(focusedFrontage.marshalDate)}` : ''}
+								Commercial eviction
 							</span>
-							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
-							{/if}
-						{:else if focusedFrontage}
-							{#if dossier.address && isFocusedCornerDifferentStreet}
-								<span class="status-pill tone-context" use:cite={{ source: 'mappluto', detail: `Secondary doorway on tax lot ${dossier?.address ?? ''}` }}>Corner lot · {dossier.address}</span>
-							{/if}
-						{:else if liveReconciliation?.status === 'reopened'}
-							<span
-								class="status-pill tone-reopened"
-								use:cite={{
-									sources: liveReconciliation?.source === 'google_places'
-										? ['google_places', 'dof_storefronts']
-										: ['live_vacancy_model', 'dof_storefronts'],
-									detail: `Verified open since NYC DOF ${liveReconciliation?.dofYear ?? latestDofYear} filing${liveReconciliation?.rating ? ` · ${liveReconciliation.rating}★ (${liveReconciliation.reviewCount ?? 0} Google reviews)` : ''}`
-								}}
-							>
-								Reopened · {liveReconciliation.businessName}
+						{:else if liveReconciliation.status === 'vacant'}
+							<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed vacant since DOF ${liveReconciliation?.dofYear ?? latestDofYear}` }}>
+								Vacant
 							</span>
-							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
-							{/if}
-						{:else if liveReconciliation?.status === 'demolished'}
-							<span
-								class="status-pill tone-redev"
-								use:cite={{
-									sources: ['dob_permits', 'dof_storefronts'],
-									detail: `Demolished for new construction since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`
-								}}
-							>
-								Demolished · New construction
+						{:else}
+							{@const cleanClosedName = (liveReconciliation.businessName || '')
+								.replace(/\s*·\s*(Commercial eviction|Closed|License inactive)\s*$/i, '')
+								.trim()}
+							<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed closed since DOF ${liveReconciliation?.dofYear ?? latestDofYear}` }}>
+								{cleanClosedName && !/^commercial eviction/i.test(cleanClosedName)
+									? `Closed · Formerly ${cleanClosedName}`
+									: 'Closed'}
 							</span>
-							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
-							{/if}
-						{:else if liveReconciliation?.status === 'redevelopment'}
-							<span
-								class="status-pill tone-redev"
-								use:cite={{
-									sources: ['dob_permits', 'dof_storefronts'],
-									detail: `Slated for redevelopment since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`
-								}}
-							>
-								Redevelopment site
-							</span>
-							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
-							{/if}
-						{:else if liveReconciliation?.status === 'closed' || liveReconciliation?.status === 'vacant'}
-							{#if closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial}
-								<span
-									class="status-pill tone-mixed"
-									use:cite={{
-										sources: ['marshal_evictions', 'dof_storefronts'],
-										detail: `Commercial lockout at ${partialEvictionInfo.evictedSpace || 'one storefront space'} (${closingSignal?.date || `post-DOF ${liveReconciliation?.dofYear ?? latestDofYear}`}); other ground-floor business(es) on this lot remain active`
-									}}
-								>
-									Mixed · Unit evicted
-								</span>
-							{:else if closingSignal?.kind === 'evicted'}
-								<span
-									class="status-pill tone-vacant"
-									use:cite={{
-										source: 'marshal_evictions',
-										detail: closingSignal?.detail || `Commercial eviction recorded since DOF ${liveReconciliation?.dofYear ?? latestDofYear}`,
-										asOf: closingSignal?.date || undefined
-									}}
-								>
-									Commercial eviction
-								</span>
-							{:else if liveReconciliation.status === 'vacant'}
-								<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed vacant since DOF ${liveReconciliation?.dofYear ?? latestDofYear}` }}>
-									Vacant
-								</span>
-							{:else}
-								{@const cleanClosedName = (liveReconciliation.businessName || '')
-									.replace(/\s*·\s*(Commercial eviction|Closed|License inactive)\s*$/i, '')
-									.trim()}
-								<span class="status-pill tone-vacant" use:cite={{ source: 'live_vacancy_model', detail: `Confirmed closed since DOF ${liveReconciliation?.dofYear ?? latestDofYear}` }}>
-									{cleanClosedName && !/^commercial eviction/i.test(cleanClosedName)
-										? `Closed · Formerly ${cleanClosedName}`
-										: 'Closed'}
-								</span>
-							{/if}
-							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
-							{/if}
-						{:else if (vacancyDiagnosis?.bbl === dossier.bbl && vacancyDiagnosis.archetype === 'opening_soon') || (aiFieldNote?.bbl === dossier.bbl && aiFieldNote.verdictTag && /buildout|opening|coming\s+soon/i.test(aiFieldNote.verdictTag))}
-							<span
-								class="status-pill tone-reopened"
-								use:cite={{
-									sources: ['dob_permits', 'sla', 'dof_storefronts'],
-									detail: `Active commercial buildout or incoming lease detected since NYC DOF ${latestDofYear}`
-								}}
-							>
-								Opening soon · Active buildout
-							</span>
-							{#if currentStatus}
-								<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>DOF {latestDofYear}: {currentStatus.label}</span>
-							{/if}
-						{:else if currentStatus}
-							<span class="status-pill tone-{currentStatus.tone}" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>{currentStatus.label}</span>
 						{/if}
-						{#if activeListing && (!liveReconciliation || liveReconciliation.status === 'closed' || liveReconciliation.status === 'vacant')}
-							{#if activeListing.status === 'for_lease'}
-								{#if activeListing.url}
-									<a
-										href={activeListing.url}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="status-pill tone-listing"
-										use:cite={{
-											source: activeListing.source === 'context_dev' ? 'context_listings' : 'ai_field_note',
-											detail: `Active commercial brokerage listing${activeListing.broker ? ` via ${activeListing.broker}` : ''}${activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}`
-										}}
-									>
-										For lease{activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}{activeListing.broker ? ` · ${activeListing.broker}` : ''} ↗
-									</a>
-								{:else}
-									<span
-										class="status-pill tone-listing"
-										use:cite={{
-											source: activeListing.source === 'context_dev' ? 'context_listings' : 'ai_field_note',
-											detail: `Active commercial listing${activeListing.broker ? ` via ${activeListing.broker}` : ''}`
-										}}
-									>
-										For lease{activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}
-									</span>
-								{/if}
-								{#if activeListing.specs}
-									{@const sp = activeListing.specs}
-									{@const specBits = [
-										sp.groundSqft ? `${numFmt(Math.round(sp.groundSqft))} SF` : null,
-										sp.frontageFt ? `${sp.frontageFt}ft front` : null,
-										sp.ceilingHeightFt ? `${sp.ceilingHeightFt}ft ceil` : null,
-										sp.ventedForFood === true ? 'Vented' : null
-									].filter(Boolean)}
-									{#if specBits.length > 0}
-										<span
-											class="status-pill tone-listing-specs"
-											use:cite={{ source: 'context_listings', detail: 'Extracted from active commercial broker listing' }}
-										>
-											{specBits.join(' · ')}
-										</span>
-									{/if}
-								{/if}
-							{:else if activeListing.status === 'off_market' && (activeListing.source === 'context_dev' || dossier.consecutiveVacantYears >= 2)}
-								<span
-									class="status-pill tone-offmarket"
+						{#if currentStatus}
+							<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${liveReconciliation?.dofYear ?? latestDofYear} filing` }}>DOF {liveReconciliation.dofYear}: {currentStatus.label}</span>
+						{/if}
+					{:else if (vacancyDiagnosis?.bbl === dossier.bbl && vacancyDiagnosis.archetype === 'opening_soon') || (aiFieldNote?.bbl === dossier.bbl && aiFieldNote.verdictTag && /buildout|opening|coming\s+soon/i.test(aiFieldNote.verdictTag))}
+						<span
+							class="status-pill tone-reopened"
+							use:cite={{
+								sources: ['dob_permits', 'sla', 'dof_storefronts'],
+								detail: `Active commercial buildout or incoming lease detected since NYC DOF ${latestDofYear}`
+							}}
+						>
+							Opening soon · Active buildout
+						</span>
+						{#if currentStatus}
+							<span class="status-pill tone-baseline" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>DOF {latestDofYear}: {currentStatus.label}</span>
+						{/if}
+					{:else if currentStatus}
+						<span class="status-pill tone-{currentStatus.tone}" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>{currentStatus.label}</span>
+					{/if}
+					{#if activeListing && (!liveReconciliation || liveReconciliation.status === 'closed' || liveReconciliation.status === 'vacant')}
+						{#if activeListing.status === 'for_lease'}
+							{#if activeListing.url}
+								<a
+									href={activeListing.url}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="status-pill tone-listing"
 									use:cite={{
 										source: activeListing.source === 'context_dev' ? 'context_listings' : 'ai_field_note',
-										detail: 'No active ground-floor commercial lease listing found on the open web'
+										detail: `Active commercial brokerage listing${activeListing.broker ? ` via ${activeListing.broker}` : ''}${activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}`
 									}}
 								>
-									No active listing
-								</span>
-							{/if}
-						{/if}
-						{#if !isTenantScopedView}
-							{#each heroHonorBadges as hp (hp.key)}
-								{#if hp.href}
-									<a
-										href={hp.href}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="honor-badge tone-{hp.tone}"
-										use:cite={{ source: 'dining_honors', detail: hp.title, href: hp.href, hrefLabel: 'Open guide ↗' }}
-									>
-										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
-										<span>{hp.label}</span>
-										<span class="hb-arr" aria-hidden="true">↗</span>
-									</a>
-								{:else}
-									<span class="honor-badge tone-{hp.tone}" use:cite={{ source: 'dining_honors', detail: hp.title }}>
-										{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
-										<span>{hp.label}</span>
-									</span>
-								{/if}
-							{/each}
-							{#if dossier.diningOutCafe}
-								<span
-									class="status-pill tone-open"
-									use:cite={{ source: 'open_restaurants', detail: `Active NYC DOT Dining Out NYC outdoor dining license (${dossier.diningOutCafe})` }}
-								>
-									Dining Out NYC · {dossier.diningOutCafe}
-								</span>
-							{/if}
-						{/if}
-						{#if !isTenantScopedView && residentialProfile?.energyGrade?.grade}
-							{@const eg = residentialProfile.energyGrade}
-							<NycGradePlacard
-								kind="energy"
-								grade={eg.grade!}
-								score={eg.score}
-								date={eg.reportYear}
-							/>
-						{/if}
-						{#if dossier.activeSidewalkShed}
-							{@const shed = dossier.activeSidewalkShed}
-							<a
-								href="/trends#oldest-sheds"
-								class="status-pill tone-shed"
-								use:cite={{
-									source: 'dob_sheds',
-									field: 'Sidewalk shed permit history',
-									detail: `First issued ${formatMonthYear(shed.issuedDate)}, expires ${formatMonthYear(shed.expiredDate)}${shed.renewals && shed.renewals > 1 ? ` · ${shed.renewals} permit cycles` : ''}`
-								}}
-							>
-								Sidewalk shed · {formatShedAge(shed.daysUp)}{shed.renewals && shed.renewals > 2 ? ` (${shed.renewals}× renewed)` : ''}
-							</a>
-						{/if}
-						{#if arrivedFromSafety && blockSafetyContext && blockSafetyContext.segmentId === seg.id && blockSafetyContext.pedInjured + blockSafetyContext.cycInjured + blockSafetyContext.killed > 0}
-							<a
-								href="{currentBlockUrl}?lens=safety"
-								class="status-pill tone-safety-ctx"
-								use:cite={{
-									source: 'nypd_collisions',
-									detail: `24-month NYPD pedestrian & cyclist collisions on ${seg.streetName} (${seg.between})`
-								}}
-							>
-								Block safety (24 mo): {blockSafetyContext.pedInjured} ped, {blockSafetyContext.cycInjured} cyc{blockSafetyContext.killed > 0 ? `, ${blockSafetyContext.killed} fatal` : ''}
-							</a>
-						{/if}
-					</div>
-
-					{#if (isTenantScopedView && focusedTenantScope) || soleSpaceTenant}
-						{@const activeUnitCount = Math.max(
-							focusedTenantScope?.unitCount ?? 0,
-							dossier.dofHistory[0]?.total ?? 0,
-							activeTenantsList.length
-						)}
-						{@const featuredName = heroFeaturedTenantName || ''}
-						<div class="restaurant-facts-line" aria-label="Live storefront details">
-							{#if soleSpaceTenant}
-								<span class="rf-item rf-biz">
-									<strong>{soleSpaceTenant.name}</strong>
-									{#if soleSpaceTenant.healthGrade}
-										<NycGradePlacard
-											kind="food"
-											grade={soleSpaceTenant.healthGrade}
-											date={soleSpaceTenant.healthGradeDate}
-											label={soleSpaceTenant.name}
-										/>
-									{/if}
-								</span>
-							{/if}
-							{#if isTenantScopedView || (focusedFrontage && focusedFrontage.display !== heroTitle)}
-								{#if soleSpaceTenant}
-									<span class="rf-sep" aria-hidden="true">·</span>
-								{/if}
-								<span class="rf-item rf-addr">
-									{focusedFrontage?.display || dossier.address}
-									{#if activeUnitCount >= 2}
-										<span class="rf-unit-note" use:cite={{ source: 'dof_storefronts', detail: `${activeUnitCount} ground-floor commercial units tracked on this tax lot` }}>· 1 of {activeUnitCount} storefronts</span>
-									{/if}
-								</span>
-							{/if}
-							{#if focusedRestaurantPlace?.rating}
-								<span class="rf-sep" aria-hidden="true">·</span>
-								<span
-									class="rf-item rf-rating"
-									use:cite={{
-										source: 'google_places',
-										field: 'places.rating & userRatingCount',
-										detail: featuredName
-											? `${featuredName} · ${focusedRestaurantPlace.rating.toFixed(1)} stars across ${numFmt(focusedRestaurantPlace.reviewCount)} Google Maps reviews`
-											: undefined,
-										href: focusedRestaurantPlace.mapsUrl,
-										hrefLabel: 'Open on Google Maps ↗'
-									}}
-								>
-									<strong>{focusedRestaurantPlace.rating.toFixed(1)}★</strong>
-									{#if focusedRestaurantPlace.reviewCount}
-										<span>({numFmt(focusedRestaurantPlace.reviewCount)})</span>
-									{/if}
-								</span>
-							{/if}
-							{#if focusedRestaurantPlace?.openNow === true}
-								<span class="rf-sep" aria-hidden="true">·</span>
-								<span
-									class="rf-item rf-open"
-									use:cite={{
-										source: 'google_places',
-										field: 'currentOpeningHours.openNow',
-										href: focusedRestaurantPlace.mapsUrl,
-										hrefLabel: 'Open on Google Maps ↗'
-									}}
-								>Open now</span>
-							{:else if focusedRestaurantPlace?.openNow === false}
-								<span class="rf-sep" aria-hidden="true">·</span>
-								<span
-									class="rf-item rf-closed"
-									use:cite={{
-										source: 'google_places',
-										field: 'currentOpeningHours.openNow',
-										href: focusedRestaurantPlace.mapsUrl,
-										hrefLabel: 'Open on Google Maps ↗'
-									}}
-								>Closed now</span>
-							{/if}
-							{#if focusedRestaurantLink?.isOfficialSite}
-								<span class="rf-sep" aria-hidden="true">·</span>
-								<a
-									href={focusedRestaurantLink.href}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="rf-link"
-									title="Visit {featuredName} official website"
-								>
-									{focusedRestaurantLink.label} ↗
-								</a>
-							{/if}
-							{#if focusedRestaurantPlace?.mapsUrl}
-								<span class="rf-sep" aria-hidden="true">·</span>
-								<a
-									href={focusedRestaurantPlace.mapsUrl}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="rf-link muted"
-									title="Open {featuredName} on Google Maps"
-								>
-									Maps ↗
-								</a>
-							{/if}
-							{#if dossier.diningOutCafe}
-								<span class="rf-sep" aria-hidden="true">·</span>
-								<span
-									class="rf-item rf-outdoor"
-									use:cite={{ source: 'open_restaurants', detail: `Active NYC DOT Dining Out NYC outdoor dining license (${dossier.diningOutCafe})` }}
-								>
-									Outdoor dining ({dossier.diningOutCafe})
-								</span>
-							{/if}
-						</div>
-					{/if}
-
-					{#if unifiedStorefrontSwitcher}
-						<div class="storefront-switcher" role="region" aria-label="Switch storefront in this building">
-							<div class="ss-head">
-								<span class="ss-title">
-									<strong>{unifiedStorefrontSwitcher.headingCount} storefronts</strong> {unifiedStorefrontSwitcher.headingContext}
-								</span>
-								<span class="ss-hint">Select one to switch view</span>
-							</div>
-							<div class="ss-tabs" role="tablist">
-								{#each unifiedStorefrontSwitcher?.tabs ?? [] as tab (tab.key)}
-									<button
-										type="button"
-										role="tab"
-										aria-selected={tab.isActive}
-										class="ss-tab"
-										class:active={tab.isActive}
-										onclick={() => selectStorefrontTarget(tab.spaceSlug, tab.tenantName)}
-										title="Switch view to {tab.label} ({tab.sub})"
-									>
-										<span class="ss-tab-main">
-											{#if tab.hasEviction}
-												<i class="fb-dot" aria-hidden="true"></i>
-											{:else if tab.isActive}
-												<i class="ss-active-dot" aria-hidden="true"></i>
-											{/if}
-											<strong>{tab.label}</strong>
-										</span>
-										<span class="ss-tab-sub">{tab.sub}</span>
-									</button>
-								{/each}
-								<button
-									type="button"
-									role="tab"
-									aria-selected={unifiedStorefrontSwitcher.isWholeBuildingActive}
-									class="ss-tab is-overview"
-									class:active={unifiedStorefrontSwitcher.isWholeBuildingActive}
-									onclick={() => selectStorefrontTarget(null, null)}
-									title="View the entire building lot and all storefronts together"
-								>
-									<span class="ss-tab-main">
-										{#if unifiedStorefrontSwitcher.isWholeBuildingActive}
-											<i class="ss-active-dot" aria-hidden="true"></i>
-										{/if}
-										<strong>Whole building</strong>
-									</span>
-									<span class="ss-tab-sub">All {unifiedStorefrontSwitcher.headingCount} spaces</span>
-								</button>
-							</div>
-						</div>
-					{/if}
-
-					<div class="sub-meta">
-						<span>{dossier.borough}{dossier.zipcode ? ` ${dossier.zipcode}` : ''}</span>
-						<span class="sep">·</span>
-						<span>
-							Owner:
-							{#if hasLinkableOwner}
-								<a
-									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
-									class="owner-link"
-									use:cite={{ source: 'mappluto', field: 'ownername', detail: `Recorded lot owner for BBL ${dossier.bbl}` }}
-								>
-									<strong>{dossier.ownerName}</strong> ↗
+									For lease{activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}{activeListing.broker ? ` · ${activeListing.broker}` : ''} ↗
 								</a>
 							{:else}
-								<strong use:cite={{ source: 'mappluto', field: 'ownername' }}>{dossier.ownerName}</strong>
-							{/if}
-						</span>
-						{#if residentialProfile?.managingAgent?.name}
-							{@const ma = residentialProfile.managingAgent}
-							<span class="sep">·</span>
-							<span>
-								Managed by
-								<a
-									href={managingAgentHref(ma.name, { office: ma.office, bbl: dossier.bbl })}
-									class="owner-link"
+								<span
+									class="status-pill tone-listing"
 									use:cite={{
-										source: 'hpd_registrations',
-										field: 'Registered managing agent',
-										detail: `${ma.name}${ma.office?.display ? ` · ${ma.office.display}` : ''}`
+										source: activeListing.source === 'context_dev' ? 'context_listings' : 'ai_field_note',
+										detail: `Active commercial listing${activeListing.broker ? ` via ${activeListing.broker}` : ''}`
 									}}
 								>
-									<strong>{ma.name}</strong> ↗
-								</a>
+									For lease{activeListing.askingRent ? ` · ${activeListing.askingRent}` : ''}
+								</span>
+							{/if}
+						{:else if activeListing.status === 'off_market' && (activeListing.source === 'context_dev' || dossier.consecutiveVacantYears >= 2)}
+							<span
+								class="status-pill tone-offmarket"
+								use:cite={{
+									source: activeListing.source === 'context_dev' ? 'context_listings' : 'ai_field_note',
+									detail: 'No active ground-floor commercial lease listing found on the open web'
+								}}
+							>
+								No active listing
 							</span>
 						{/if}
-						{#if hasInterestingXray && xray}
-							<button
-								type="button"
-								class="xray-pill"
-								class:open={xrayOpen}
-								class:has-vac={xray.vacantStorefronts >= 2}
-								onclick={() => (xrayOpen = !xrayOpen)}
-								use:cite={{
-									sources: ['hpd_registrations', 'nys_dos', 'dof_storefronts'],
-									detail: `Portfolio linked to ${xray.entityName} via ${xray.matchedVia}`
-								}}
-							>
-								<span>
-									Portfolio: {xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'bldg' : 'bldgs'}
-									{#if xray.totalStorefronts > 0}
-										· {xray.vacantStorefronts}/{xray.totalStorefronts} empty
-									{/if}
-								</span>
-								<span class="xr-caret">{xrayOpen ? '▴' : '▾'}</span>
-							</button>
-						{/if}
-					</div>
-					{#if notableSignals.length > 0 && !isTenantScopedView}
-						<div class="notable-strip" aria-label="Notable building signals">
-							{#each notableSignals as sig (sig.key)}
-								{#if sig.action === 'safety'}
-									<a href="/trends#safety-corridors" class="ns-pill tone-{sig.tone}" use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}>
-										{sig.label}
-									</a>
-								{:else if sig.action}
-									<button
-										type="button"
-										class="ns-pill tone-{sig.tone} clickable"
-										use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}
-										onclick={() => handleSignalClick(sig)}
-									>
-										{sig.label}
-									</button>
-								{:else}
-									<span class="ns-pill tone-{sig.tone}" use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}>
-										{sig.label}
-									</span>
-								{/if}
-							{/each}
-						</div>
 					{/if}
-					{#if blockShareNote && !(isTenantScopedView && blockShareNote.tone === 'better')}
-						<p class="block-context-note tone-{blockShareNote.tone}">
-							<span class="bc-dot" aria-hidden="true"></span>
-							<span>{blockShareNote.text}</span>
-						</p>
-					{/if}
-
-					{#if xrayOpen && xray}
-						<div class="xray-drawer" role="region" aria-label="Landlord portfolio X-Ray">
-							<div class="xr-head">
-								<div class="xr-entity">
-									<span class="xr-kicker">LANDLORD X-RAY · {xray.matchedVia.toUpperCase()}</span>
-									<strong>{xray.entityName}</strong>
-									{#if xray.businessAddress}
-										<span class="xr-addr">Registered office: {xray.businessAddress}</span>
-									{/if}
-									<a
-										href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
-										class="xr-full-link"
-									>
-										Open full owner portfolio →
-									</a>
-								</div>
-								{#if xray.totalStorefronts > 0}
-									<div class="xr-stat">
-										<b class:hot={xray.vacantStorefronts / xray.totalStorefronts >= 0.16}>
-											{pct(xray.vacantStorefronts / xray.totalStorefronts, 0)}
-										</b>
-										<span>{xray.vacantStorefronts}/{xray.totalStorefronts} storefronts empty</span>
-									</div>
-								{/if}
-							</div>
-
-							{#if xray.buildings.length > 0}
-								<div class="xr-list">
-									{#each xray?.buildings ?? [] as b}
-										{#if b.href}
-											<a href={b.href} class="xr-row">
-												<div class="xr-b-info">
-													<strong>{b.address}</strong>
-													<span>{b.borough}</span>
-												</div>
-												<div class="xr-b-stat">
-													<span class="xr-badge" class:vac={b.vacant > 0}>
-														{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
-													</span>
-													{#if b.vacantYears >= 2}
-														<span class="xr-yr">{b.vacantYears}y</span>
-													{/if}
-													<span class="xr-go">→</span>
-												</div>
-											</a>
-										{:else}
-											<div class="xr-row current">
-												<div class="xr-b-info">
-													<strong>{b.address}{b.isCurrent ? ' (this building)' : ''}</strong>
-													<span>{b.borough}</span>
-												</div>
-												<div class="xr-b-stat">
-													<span class="xr-badge" class:vac={b.vacant > 0}>
-														{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
-													</span>
-												</div>
-											</div>
-										{/if}
-									{/each}
-								</div>
+					{#if !isTenantScopedView}
+						{#each heroHonorBadges as hp (hp.key)}
+							{#if hp.href}
+								<a
+									href={hp.href}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="honor-badge tone-{hp.tone}"
+									use:cite={{ source: 'dining_honors', detail: hp.title, href: hp.href, hrefLabel: 'Open guide ↗' }}
+								>
+									{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
+									<span>{hp.label}</span>
+									<span class="hb-arr" aria-hidden="true">↗</span>
+								</a>
 							{:else}
-								<p class="xr-empty">
-									Linked across {xray.totalBuildings} NYC HPD buildings; no other ground-floor commercial storefronts filed in DOF.
-								</p>
+								<span class="honor-badge tone-{hp.tone}" use:cite={{ source: 'dining_honors', detail: hp.title }}>
+									{#if hp.stars}<span class="hb-stars" aria-hidden="true">{hp.stars}</span>{/if}
+									<span>{hp.label}</span>
+								</span>
 							{/if}
-						</div>
+						{/each}
+						{#if dossier.diningOutCafe}
+							<span
+								class="status-pill tone-open"
+								use:cite={{ source: 'open_restaurants', detail: `Active NYC DOT Dining Out NYC outdoor dining license (${dossier.diningOutCafe})` }}
+							>
+								Dining Out NYC · {dossier.diningOutCafe}
+							</span>
+						{/if}
+					{/if}
+					{#if arrivedFromSafety && blockSafetyContext && blockSafetyContext.segmentId === seg.id && blockSafetyContext.pedInjured + blockSafetyContext.cycInjured + blockSafetyContext.killed > 0}
+						<a
+							href="{currentBlockUrl}?lens=safety"
+							class="status-pill tone-safety-ctx"
+							use:cite={{
+								source: 'nypd_collisions',
+								detail: `24-month NYPD pedestrian & cyclist collisions on ${seg.streetName} (${seg.between})`
+							}}
+						>
+							Block safety (24 mo): {blockSafetyContext.pedInjured} ped, {blockSafetyContext.cycInjured} cyc{blockSafetyContext.killed > 0 ? `, ${blockSafetyContext.killed} fatal` : ''}
+						</a>
 					{/if}
 				</div>
 
-				<div class="hero-details">
-					<!-- Unified Current Status & Field Note Card (merges Post-DOF Filing + AI Field Note into one calm briefing) -->
+				{#if isTenantScopedView && focusedTenantScope}
+					{@const activeUnitCount = Math.max(
+						focusedTenantScope?.unitCount ?? 0,
+						dossier.dofHistory[0]?.total ?? 0,
+						activeTenantsList.length
+					)}
+					{@const featuredName = heroFeaturedTenantName || ''}
+					<div class="restaurant-facts-line" aria-label="Live storefront details">
+						<span class="rf-item rf-addr">
+							{focusedFrontage?.display || dossier.address}
+							{#if activeUnitCount >= 2}
+								<span class="rf-unit-note" use:cite={{ source: 'dof_storefronts', detail: `${activeUnitCount} ground-floor commercial units tracked on this tax lot` }}>· 1 of {activeUnitCount} storefronts</span>
+							{/if}
+						</span>
+						{#if focusedRestaurantPlace?.rating}
+							<span class="rf-sep" aria-hidden="true">·</span>
+							<span
+								class="rf-item rf-rating"
+								use:cite={{
+									source: 'google_places',
+									field: 'places.rating & userRatingCount',
+									detail: featuredName
+										? `${featuredName} · ${focusedRestaurantPlace.rating.toFixed(1)} stars across ${numFmt(focusedRestaurantPlace.reviewCount)} Google Maps reviews`
+										: undefined,
+									href: focusedRestaurantPlace.mapsUrl,
+									hrefLabel: 'Open on Google Maps ↗'
+								}}
+							>
+								<strong>{focusedRestaurantPlace.rating.toFixed(1)}★</strong>
+								{#if focusedRestaurantPlace.reviewCount}
+									<span>({numFmt(focusedRestaurantPlace.reviewCount)})</span>
+								{/if}
+							</span>
+						{/if}
+						{#if focusedRestaurantPlace?.openNow === true}
+							<span class="rf-sep" aria-hidden="true">·</span>
+							<span
+								class="rf-item rf-open"
+								use:cite={{
+									source: 'google_places',
+									field: 'currentOpeningHours.openNow',
+									href: focusedRestaurantPlace.mapsUrl,
+									hrefLabel: 'Open on Google Maps ↗'
+								}}
+							>Open now</span>
+						{:else if focusedRestaurantPlace?.openNow === false}
+							<span class="rf-sep" aria-hidden="true">·</span>
+							<span
+								class="rf-item rf-closed"
+								use:cite={{
+									source: 'google_places',
+									field: 'currentOpeningHours.openNow',
+									href: focusedRestaurantPlace.mapsUrl,
+									hrefLabel: 'Open on Google Maps ↗'
+								}}
+							>Closed now</span>
+						{/if}
+						{#if focusedRestaurantLink?.isOfficialSite}
+							<span class="rf-sep" aria-hidden="true">·</span>
+							<a
+								href={focusedRestaurantLink.href}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="rf-link"
+								title="Visit {featuredName} official website"
+							>
+								{focusedRestaurantLink.label} ↗
+							</a>
+						{/if}
+						{#if focusedRestaurantPlace?.mapsUrl}
+							<span class="rf-sep" aria-hidden="true">·</span>
+							<a
+								href={focusedRestaurantPlace.mapsUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="rf-link muted"
+								title="Open {featuredName} on Google Maps"
+							>
+								Maps ↗
+							</a>
+						{/if}
+						{#if dossier.diningOutCafe}
+							<span class="rf-sep" aria-hidden="true">·</span>
+							<span
+								class="rf-item rf-outdoor"
+								use:cite={{ source: 'open_restaurants', detail: `Active NYC DOT Dining Out NYC outdoor dining license (${dossier.diningOutCafe})` }}
+							>
+								Outdoor dining ({dossier.diningOutCafe})
+							</span>
+						{/if}
+					</div>
+				{/if}
+
+				<div class="sub-meta">
+					<span>{dossier.borough}{dossier.zipcode ? ` ${dossier.zipcode}` : ''}</span>
+					<span class="sep">·</span>
+					<span>
+						Owner:
+						{#if hasLinkableOwner}
+							<a
+								href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
+								class="owner-link"
+								use:cite={{ source: 'mappluto', field: 'ownername', detail: `Recorded lot owner for BBL ${dossier.bbl}` }}
+							>
+								<strong>{dossier.ownerName}</strong> ↗
+							</a>
+						{:else}
+							<strong use:cite={{ source: 'mappluto', field: 'ownername' }}>{dossier.ownerName}</strong>
+						{/if}
+					</span>
+					{#if residentialProfile?.managingAgent?.name}
+						{@const ma = residentialProfile.managingAgent}
+						<span class="sep">·</span>
+						<span>
+							Managed by
+							<a
+								href={managingAgentHref(ma.name, { office: ma.office, bbl: dossier.bbl })}
+								class="owner-link"
+								use:cite={{
+									source: 'hpd_registrations',
+									field: 'Registered managing agent',
+									detail: `${ma.name}${ma.office?.display ? ` · ${ma.office.display}` : ''}`
+								}}
+							>
+								<strong>{ma.name}</strong> ↗
+							</a>
+						</span>
+					{/if}
+					{#if hasInterestingXray && xray}
+						<button
+							type="button"
+							class="xray-pill"
+							class:open={xrayOpen}
+							class:has-vac={xray.vacantStorefronts >= 2}
+							onclick={() => (xrayOpen = !xrayOpen)}
+							use:cite={{
+								sources: ['hpd_registrations', 'nys_dos', 'dof_storefronts'],
+								detail: `Portfolio linked to ${xray.entityName} via ${xray.matchedVia}`
+							}}
+						>
+							<span>
+								Portfolio: {xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'bldg' : 'bldgs'}
+								{#if xray.totalStorefronts > 0}
+									· {xray.vacantStorefronts}/{xray.totalStorefronts} empty
+								{/if}
+							</span>
+							<span class="xr-caret">{xrayOpen ? '▴' : '▾'}</span>
+						</button>
+					{/if}
+					{#if blockShareNote && !(isTenantScopedView && blockShareNote.tone === 'better')}
+						<span class="sep">·</span>
+						<span class="block-context-inline tone-{blockShareNote.tone}">
+							<span class="bc-dot" aria-hidden="true"></span>
+							<span>{blockShareNote.text}</span>
+						</span>
+					{/if}
+				</div>
+
+				{#if xrayOpen && xray}
+					<div class="xray-drawer" role="region" aria-label="Landlord portfolio X-Ray">
+						<div class="xr-head">
+							<div class="xr-entity">
+								<span class="xr-kicker">LANDLORD X-RAY · {xray.matchedVia.toUpperCase()}</span>
+								<strong>{xray.entityName}</strong>
+								{#if xray.businessAddress}
+									<span class="xr-addr">Registered office: {xray.businessAddress}</span>
+								{/if}
+								<a
+									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
+									class="xr-full-link"
+								>
+									Open full owner portfolio →
+								</a>
+							</div>
+							{#if xray.totalStorefronts > 0}
+								<div class="xr-stat">
+									<b class:hot={xray.vacantStorefronts / xray.totalStorefronts >= 0.16}>
+										{pct(xray.vacantStorefronts / xray.totalStorefronts, 0)}
+									</b>
+									<span>{xray.vacantStorefronts}/{xray.totalStorefronts} storefronts empty</span>
+								</div>
+							{/if}
+						</div>
+
+						{#if xray.buildings.length > 0}
+							<div class="xr-list">
+								{#each xray?.buildings ?? [] as b}
+									{#if b.href}
+										<a href={b.href} class="xr-row">
+											<div class="xr-b-info">
+												<strong>{b.address}</strong>
+												<span>{b.borough}</span>
+											</div>
+											<div class="xr-b-stat">
+												<span class="xr-badge" class:vac={b.vacant > 0}>
+													{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
+												</span>
+												{#if b.vacantYears >= 2}
+													<span class="xr-yr">{b.vacantYears}y</span>
+												{/if}
+												<span class="xr-go">→</span>
+											</div>
+										</a>
+									{:else}
+										<div class="xr-row current">
+											<div class="xr-b-info">
+												<strong>{b.address}{b.isCurrent ? ' (this building)' : ''}</strong>
+												<span>{b.borough}</span>
+											</div>
+											<div class="xr-b-stat">
+												<span class="xr-badge" class:vac={b.vacant > 0}>
+													{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
+												</span>
+											</div>
+										</div>
+									{/if}
+								{/each}
+							</div>
+						{:else}
+							<p class="xr-empty">
+								Linked across {xray.totalBuildings} NYC HPD buildings; no other ground-floor commercial storefronts filed in DOF.
+							</p>
+						{/if}
+					</div>
+				{/if}
+
+				{#if unifiedStorefrontSwitcher}
+					<div class="storefront-switcher" role="region" aria-label="Switch storefront in this building">
+						<div class="ss-head">
+							<span class="ss-title">
+								<strong>{unifiedStorefrontSwitcher.headingCount} storefronts</strong> {unifiedStorefrontSwitcher.headingContext}
+							</span>
+							<span class="ss-hint">Select one to switch view</span>
+						</div>
+						<div class="ss-tabs" role="tablist">
+							{#each unifiedStorefrontSwitcher?.tabs ?? [] as tab (tab.key)}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={tab.isActive}
+									class="ss-tab"
+									class:active={tab.isActive}
+									onclick={() => selectStorefrontTarget(tab.spaceSlug, tab.tenantName)}
+									title="Switch view to {tab.label} ({tab.sub})"
+								>
+									<span class="ss-tab-main">
+										{#if tab.hasEviction}
+											<i class="fb-dot" aria-hidden="true"></i>
+										{:else if tab.isActive}
+											<i class="ss-active-dot" aria-hidden="true"></i>
+										{/if}
+										<strong>{tab.label}</strong>
+									</span>
+									<span class="ss-tab-sub">{tab.sub}</span>
+								</button>
+							{/each}
+							<button
+								type="button"
+								role="tab"
+								aria-selected={unifiedStorefrontSwitcher.isWholeBuildingActive}
+								class="ss-tab is-overview"
+								class:active={unifiedStorefrontSwitcher.isWholeBuildingActive}
+								onclick={() => selectStorefrontTarget(null, null)}
+								title="View the entire building lot and all storefronts together"
+							>
+								<span class="ss-tab-main">
+									{#if unifiedStorefrontSwitcher.isWholeBuildingActive}
+										<i class="ss-active-dot" aria-hidden="true"></i>
+									{/if}
+									<strong>Whole building</strong>
+								</span>
+								<span class="ss-tab-sub">All {unifiedStorefrontSwitcher.headingCount} spaces</span>
+							</button>
+						</div>
+					</div>
+				{/if}
+			</section>
+
+			<!-- 2. Full-Width Visual Mosaic Showcase (Primary Photo + 1980s / Live / Listing / Aerial Tiles) -->
+			<section class="bldg-showcase" aria-label="Building photos, historic comparison, and parcel map">
+				<BuildingHeroVisual
+					{dossier}
+					aliases={data.initialAliases || []}
+					liveReconciliation={closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial ? null : liveReconciliation}
+					livePlaces={isSpaceScopedView ? (focusedSpace?.livePlaces ?? []) : activeLivePlaces}
+					tenantResolution={activeTenantResolution}
+					{visionAudit}
+					focusedTenant={heroFeaturedTenantName || focusedTenant || null}
+					focusAddress={focusedFrontage?.fullDisplay ?? null}
+					{focusHistoricNonce}
+					listingPhotos={activeListing?.status === 'for_lease' ? (activeListing.specs?.photos ?? []) : []}
+					listingUrl={activeListing?.status === 'for_lease' ? (activeListing.url ?? null) : null}
+					listingBroker={activeListing?.status === 'for_lease' ? (activeListing.broker ?? null) : null}
+					onHistoricAvailability={(info) => {
+						heroHistoricAvailable = info.available;
+						heroHistoricYearLabel = info.yearLabel || '1980s';
+					}}
+				/>
+			</section>
+
+			<!-- 3. Asymmetric 2-Column Workspace: Narrative & Deep Modules (Left) + Sticky Dossier Rail (Right) -->
+			<div class="bldg-workspace">
+				<div class="bldg-main">
+					<!-- 3a. Unified Current Status & Field Note Card -->
 					<div
 						class="story-box"
 						class:ai-upgraded={Boolean(aiFieldNote)}
@@ -5032,7 +5228,6 @@
 							{/each}
 						{/if}
 
-						<!-- Compact inline Vacancy Diagnosis strip inside the same card (zero competing box or duplicate essay) -->
 						{#if vacancyDiagnosis && vacancyDiagnosis.bbl === dossier.bbl}
 							{@const isIncomingTenant = vacancyDiagnosis.archetype === 'opening_soon'}
 							{@const showSpaceFit =
@@ -5063,199 +5258,396 @@
 							{/if}
 						{/if}
 
-						<!-- Quiet unified footer inside the single Briefing Card: Sources + Filing Note + Photo Check-In -->
-						<div class="story-foot">
-							<div class="sf-disclosures">
-								{#if aiFieldNote && aiFieldNote.citations.length > 0}
-									<details class="cite-disclosure">
-										<summary class="cite-summary">
-											{aiFieldNote.citations.length} {aiFieldNote.citations.length === 1 ? 'source' : 'sources'} ▾
-										</summary>
-										<div class="web-cites">
-											{#each aiFieldNote?.citations ?? [] as c}
-												<a
-													href={c.url}
-													target="_blank"
-													rel="noopener noreferrer"
-													class="cite-pill"
-													title={c.url}
-												>
-													{c.title} ↗
-												</a>
-											{/each}
-										</div>
-									</details>
-								{/if}
+						{#if (aiFieldNote && aiFieldNote.citations.length > 0) || droppedUnitSummary}
+							<div class="story-foot">
+								<div class="sf-disclosures">
+									{#if aiFieldNote && aiFieldNote.citations.length > 0}
+										<details class="cite-disclosure">
+											<summary class="cite-summary">
+												{aiFieldNote.citations.length} {aiFieldNote.citations.length === 1 ? 'source' : 'sources'} ▾
+											</summary>
+											<div class="web-cites">
+												{#each aiFieldNote?.citations ?? [] as c}
+													<a
+														href={c.url}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="cite-pill"
+														title={c.url}
+													>
+														{c.title} ↗
+													</a>
+												{/each}
+											</div>
+										</details>
+									{/if}
 
-								{#if droppedUnitSummary}
-									<details class="dropped-inline">
-										<summary class="di-summary" title="{droppedUnitSummary.headline} — {droppedUnitSummary.why}">
-											<span class="di-dot" aria-hidden="true"></span>
-											<span>{droppedUnitSummary.headline}</span>
-											<span class="di-caret">▾</span>
-										</summary>
-										<div class="di-body">
-											<p class="di-why">{droppedUnitSummary.why}</p>
-											{#if droppedUnitSummary.units.length > 0}
-												<div class="da-chips">
-													{#each droppedUnitSummary?.units ?? [] as u}
-														<span class="da-chip">{u}</span>
-													{/each}
-												</div>
-											{/if}
-											<p class="da-explainer">
-												NYC requires landlords to file ground-floor commercial storefronts once a year. Missing units don’t always mean a vacancy—they often reflect combined spaces, upper-floor suites removed from the retail roll, or unfiled units.
-											</p>
-										</div>
-									</details>
-								{/if}
+									{#if droppedUnitSummary}
+										<details class="dropped-inline">
+											<summary class="di-summary" title="{droppedUnitSummary.headline} — {droppedUnitSummary.why}">
+												<span class="di-dot" aria-hidden="true"></span>
+												<span>{droppedUnitSummary.headline}</span>
+												<span class="di-caret">▾</span>
+											</summary>
+											<div class="di-body">
+												<p class="di-why">{droppedUnitSummary.why}</p>
+												{#if droppedUnitSummary.units.length > 0}
+													<div class="da-chips">
+														{#each droppedUnitSummary?.units ?? [] as u}
+															<span class="da-chip">{u}</span>
+														{/each}
+													</div>
+												{/if}
+												<p class="da-explainer">
+													NYC requires landlords to file ground-floor commercial storefronts once a year. Missing units don’t always mean a vacancy—they often reflect combined spaces, upper-floor suites removed from the retail roll, or unfiled units.
+												</p>
+											</div>
+										</details>
+									{/if}
+								</div>
 							</div>
-						</div>
+						{/if}
+
+						<!-- Compact 1-line follow-up Ask bar docked inside the Field Note -->
+						{#if aiConfigured}
+							<BuildingAskBar
+								docked
+								bbl={dossier.bbl}
+								address={focusedFrontage?.fullDisplay || dossier.address}
+								focusKey="{focusedFrontage?.slug || ''}:{activeTenantBriefKey || ''}"
+								focusLabel={askFocusLabel}
+								placeholder={askPlaceholder}
+								suggestions={suggestedQuestions}
+								buildContext={buildAskContext}
+								proseTargets={buildingProseTargets}
+							/>
+						{/if}
 					</div>
 
-					<!-- Search-to-Building Continuity Banner when landing from a specific business search (skipped when already framed by the Tenant Lens title + switcher) -->
-					{#if focusedTenant && !isTenantScopedView}
-						{@const unitTotal = Math.max(dossier.dofHistory[0]?.total ?? 0, activeTenantsList.length)}
-						<div class="tenant-focus-banner" role="status" aria-label="Matched searched business">
-							<span class="tfb-dot" class:former={focusedTenantMatch?.bucket === 'former'} aria-hidden="true"></span>
-							<span class="tfb-copy">
-								<strong>{focusedTenantMatch?.tenant.name || focusedTenant}</strong>
-								{#if focusedTenantMatch?.bucket === 'active'}
-									{#if focusedTenantMatch.tenant.awaitingInspection}
-										· Active storefront (newly permitted, awaiting first DOHMH grade)
-									{:else if focusedTenantMatch.tenant.healthGrade}
-										· Active storefront (DOHMH Grade {focusedTenantMatch.tenant.healthGrade})
-									{:else}
-										· Active storefront
-									{/if}
-								{:else if focusedTenantMatch?.bucket === 'former'}
-									· Former tenant on this lot
-								{:else}
-									· Matched at this building
-								{/if}
-								{#if unitTotal >= 2}
-									· Shares this {unitTotal}-storefront lot at {dossier.address}
-								{/if}
-							</span>
-							<div class="tfb-actions">
-								<button type="button" class="tfb-link" onclick={jumpToTenants}>
-									All tenants ↓
-								</button>
-								<button
-									type="button"
-									class="tfb-close"
-									onclick={clearFocusedTenant}
-									aria-label="Clear highlighted search business"
-									title="Show whole building without highlight"
-								>
-									×
-								</button>
-							</div>
-						</div>
+					<!-- 3b. Promote Commercial Leases first when actively For Lease / Vacant -->
+					{#if leaseCardContext.shouldShow && activeListing?.status === 'for_lease'}
+						<LeaseMarketXray
+							data={contextListing?.bbl === dossier.bbl ? contextListing : null}
+							loading={contextListingLoading || contextListingPeeking || pendingAutoLeaseCheck}
+							enriching={contextListingEnriching || pendingAutoLeaseEnrich}
+							error={contextListingError}
+							address={dossier.address}
+							borough={dossier.borough}
+							vacantUnitCount={leaseCardContext.vacantUnits.length + (closingSignal ? 1 : 0)}
+							vacantAddressLabel={leaseCardContext.vacantLabel}
+							isReopenedPostDof={Boolean(liveReconciliation?.status === 'reopened')}
+							retailAreaSqft={dossier.retailAreaSqft ?? null}
+							consecutiveVacantYears={dossier.consecutiveVacantYears ?? 0}
+							priorFoodTenant={leaseCardContext.priorFoodTenant}
+							nearbyComps={nearbyListingComps}
+							{corridorMedianPsf}
+							{corridorListingCount}
+							priceHistory={listingPriceHistory}
+							priceDropPct={listingPriceDropPct}
+							pastListings={listingPastHistory}
+							portfolioListings={leaseCardContext.portfolioListings}
+							preVacancyHints={leaseCardContext.preVacancyHints}
+							streetViewForLeaseSign={leaseCardContext.svForLease}
+							streetViewSignText={leaseCardContext.windowSignText}
+							streetViewSignDate={leaseCardContext.windowSignDate}
+							recordedLeaseHint={leaseCardContext.recordedLeaseHint}
+							managingAgentName={residentialProfile?.managingAgent?.name ?? null}
+							managingAgentHref={residentialProfile?.managingAgent?.name
+								? managingAgentHref(residentialProfile.managingAgent.name, {
+										office: residentialProfile.managingAgent.office,
+										bbl: dossier.bbl
+									})
+								: null}
+							ownerName={dossier.ownerName ?? null}
+							{offMarketHints}
+							hidePhotoStrip={true}
+							onRun={() => checkStorefrontListing()}
+							onEnrich={contextListing?.bbl === dossier.bbl && contextListing.url && autoEnrichAttempted[dossier.bbl]
+								? () => contextListing && runStage2Enrich(contextListing)
+								: undefined}
+						/>
 					{/if}
 
-					<!-- Active Storefronts, Food Grades & Storefront History Rail (de-duplicated when top switcher already handles active bays) -->
-					{#if roomLineage || (!hideDuplicateHeroChips && (heroActiveTenants.length > 0 || heroCoTenants.length > 0 || heroFormerHospitality.length > 0 || heroSiblingSpaces.length > 0 || heroLotWideActive.length > 0))}
-						<div
-							class="hero-tenants-bar"
-							class:rail-only={hideDuplicateHeroChips}
-							aria-label="Active storefronts, DOHMH grades, and room history"
-						>
-							{#if !hideDuplicateHeroChips}
-								{#if heroActiveTenants.length > 0}
-									<div class="htb-group">
-										<span class="htb-kicker">
-											{#if isTenantScopedView}
-												Focusing on
-											{:else if isSpaceScopedView && focusedFrontage}
-												At {focusedFrontage.display}
-											{:else if spaceLedger?.isMultiSpace}
-												On this lot
+					<!-- 3c. Unified Storefronts, Dining & Room Lineage Spotlight Card -->
+					{#if hasStorefrontSpotlight}
+						<section class="storefront-spotlight surface" aria-label="Active storefronts, food grades, and room lineage">
+							{#if focusedTenant && !isTenantScopedView}
+								{@const unitTotal = Math.max(dossier.dofHistory[0]?.total ?? 0, activeTenantsList.length)}
+								<div class="tenant-focus-banner" role="status" aria-label="Matched searched business">
+									<span class="tfb-dot" class:former={focusedTenantMatch?.bucket === 'former'} aria-hidden="true"></span>
+									<span class="tfb-copy">
+										<strong>{focusedTenantMatch?.tenant.name || focusedTenant}</strong>
+										{#if focusedTenantMatch?.bucket === 'active'}
+											{#if focusedTenantMatch.tenant.awaitingInspection}
+												· Active storefront (newly permitted, awaiting first DOHMH grade)
+											{:else if focusedTenantMatch.tenant.healthGrade}
+												· Active storefront (DOHMH Grade {focusedTenantMatch.tenant.healthGrade})
 											{:else}
-												On-site now
+												· Active storefront
 											{/if}
-										</span>
-										{#each heroActiveTenants as rt (rt.name)}
-											{@const isMatched = Boolean(focusedTenant && tenantNamesMatch(rt.name, focusedTenant))}
-											{@const rtSlug = !isSpaceScopedView ? tenantSpaceSlug(rt) : null}
-											{@const canFocusShared = !isTenantScopedView && sharedAddressTenants.length >= 2}
-											<button
-												type="button"
-												class="htb-chip"
-												class:matched={isMatched}
-												class:no-placard={!rt.healthGrade}
-												onclick={() => (rtSlug ? selectSpaceFrontage(rtSlug) : canFocusShared ? selectFocusedTenant(rt.name) : jumpToTenants())}
-												title="{rt.name}{rt.address ? ` · ${rt.address}` : ''} ({rt.category}){rt.healthGrade ? ` — NYC DOHMH Grade ${rt.healthGrade}${rt.healthGradeDate ? ` (${rt.healthGradeDate.slice(0, 7)})` : ''}` : rt.awaitingInspection ? ' — Active NYC DOHMH permit, awaiting first sanitary grade' : ''}{rt.rating ? ` · ${rt.rating.toFixed(1)}★ (${rt.reviewCount ?? 0})` : ''} · {rtSlug ? `click to focus ${rt.address}` : canFocusShared ? `click to focus ${rt.name}` : 'click to inspect tenants'}"
-											>
-												{#if rt.healthGrade}
-													<NycGradePlacard
-														kind="food"
-														grade={rt.healthGrade}
-														date={rt.healthGradeDate}
-														label={rt.name}
-													/>
-												{/if}
-												<span class="htb-name">{rt.name}</span>
-												{#if !isSpaceScopedView && spaceLedger?.isMultiSpace && rt.address}
-													<span class="htb-addr">{rt.address}</span>
-												{/if}
-												{#if !rt.healthGrade && rt.awaitingInspection}
-													<span class="htb-badge new">New</span>
-												{:else if !rt.healthGrade && rt.rating}
-													<span class="htb-rating">{rt.rating.toFixed(1)}★</span>
-												{/if}
-											</button>
-										{/each}
+										{:else if focusedTenantMatch?.bucket === 'former'}
+											· Former tenant on this lot
+										{:else}
+											· Matched at this building
+										{/if}
+										{#if unitTotal >= 2}
+											· Shares this {unitTotal}-storefront lot at {dossier.address}
+										{/if}
+									</span>
+									<div class="tfb-actions">
+										<button type="button" class="tfb-link" onclick={jumpToTenants}>
+											All tenants ↓
+										</button>
+										<button
+											type="button"
+											class="tfb-close"
+											onclick={clearFocusedTenant}
+											aria-label="Clear highlighted search business"
+											title="Show whole building without highlight"
+										>
+											×
+										</button>
 									</div>
-								{/if}
-								{#if heroCoTenants.length > 0}
-									<div class="htb-group">
-										<span class="htb-kicker">Also at {focusedFrontage?.display || dossier.address}</span>
-										{#each heroCoTenants as co (co.name)}
-											<button
-												type="button"
-												class="htb-chip sibling"
-												class:no-placard={!co.healthGrade}
-												onclick={() => selectFocusedTenant(co.name)}
-												title="Switch focus to {co.name} (shares this building's ground floor)"
-											>
-												{#if co.healthGrade}
-													<NycGradePlacard
-														kind="food"
-														grade={co.healthGrade}
-														date={co.healthGradeDate}
-														label={co.name}
-													/>
-												{/if}
-												<span class="htb-name">{co.name}</span>
-												{#if !co.healthGrade && co.awaitingInspection}
-													<span class="htb-badge new">New</span>
-												{:else if !co.healthGrade && co.rating}
-													<span class="htb-rating">{co.rating.toFixed(1)}★</span>
-												{/if}
-												<span class="htb-yr">→</span>
-											</button>
-										{/each}
-									</div>
-								{/if}
-								{#if heroLotWideActive.length > 0}
-									<div class="htb-group">
-										<span class="htb-kicker">Building-wide</span>
-										{#each heroLotWideActive as rt (rt.name)}
-											<button
-												type="button"
-												class="htb-chip no-placard"
-												onclick={jumpToTenants}
-												title="{rt.name} ({rt.category}) — registered to this tax lot without a specific street doorway"
-											>
-												<span class="htb-name">{rt.name}</span>
-											</button>
-										{/each}
-									</div>
-								{/if}
+								</div>
 							{/if}
+
+							{#if soleSpaceTenant && !isTenantScopedView}
+								{@const featuredName = heroFeaturedTenantName || soleSpaceTenant.name}
+								<div class="spot-featured-row">
+									<div class="sfr-left">
+										<span class="htb-kicker">FEATURED STOREFRONT</span>
+										<div class="sfr-title-row">
+											<strong class="sfr-name">{soleSpaceTenant.name}</strong>
+											{#if soleSpaceTenant.healthGrade}
+												<NycGradePlacard
+													kind="food"
+													grade={soleSpaceTenant.healthGrade}
+													date={soleSpaceTenant.healthGradeDate}
+													label={soleSpaceTenant.name}
+												/>
+											{:else if soleSpaceTenant.awaitingInspection}
+												<span class="htb-badge new">New permit</span>
+											{/if}
+											{#if soleSpaceTenant.category}
+												<span class="sfr-cat">{soleSpaceTenant.category}</span>
+											{/if}
+										</div>
+										<div class="restaurant-facts-line" aria-label="Live storefront details">
+											{#if focusedFrontage && focusedFrontage.display !== heroTitle}
+												<span class="rf-item rf-addr">{focusedFrontage.display}</span>
+											{/if}
+											{#if focusedRestaurantPlace?.rating}
+												{#if focusedFrontage && focusedFrontage.display !== heroTitle}
+													<span class="rf-sep" aria-hidden="true">·</span>
+												{/if}
+												<span
+													class="rf-item rf-rating"
+													use:cite={{
+														source: 'google_places',
+														field: 'places.rating & userRatingCount',
+														detail: `${featuredName} · ${focusedRestaurantPlace.rating.toFixed(1)} stars across ${numFmt(focusedRestaurantPlace.reviewCount)} Google Maps reviews`,
+														href: focusedRestaurantPlace.mapsUrl,
+														hrefLabel: 'Open on Google Maps ↗'
+													}}
+												>
+													<strong>{focusedRestaurantPlace.rating.toFixed(1)}★</strong>
+													{#if focusedRestaurantPlace.reviewCount}
+														<span>({numFmt(focusedRestaurantPlace.reviewCount)} reviews)</span>
+													{/if}
+												</span>
+											{/if}
+											{#if focusedRestaurantPlace?.openNow === true}
+												<span class="rf-sep" aria-hidden="true">·</span>
+												<span
+													class="rf-item rf-open"
+													use:cite={{
+														source: 'google_places',
+														field: 'currentOpeningHours.openNow',
+														href: focusedRestaurantPlace.mapsUrl,
+														hrefLabel: 'Open on Google Maps ↗'
+													}}
+												>Open now</span>
+											{:else if focusedRestaurantPlace?.openNow === false}
+												<span class="rf-sep" aria-hidden="true">·</span>
+												<span
+													class="rf-item rf-closed"
+													use:cite={{
+														source: 'google_places',
+														field: 'currentOpeningHours.openNow',
+														href: focusedRestaurantPlace.mapsUrl,
+														hrefLabel: 'Open on Google Maps ↗'
+													}}
+												>Closed now</span>
+											{/if}
+											{#if dossier.diningOutCafe}
+												<span class="rf-sep" aria-hidden="true">·</span>
+												<span
+													class="rf-item rf-outdoor"
+													use:cite={{ source: 'open_restaurants', detail: `Active NYC DOT Dining Out NYC outdoor dining license (${dossier.diningOutCafe})` }}
+												>
+													Outdoor dining ({dossier.diningOutCafe})
+												</span>
+											{/if}
+										</div>
+									</div>
+									<div class="sfr-actions">
+										{#if focusedRestaurantLink?.isOfficialSite}
+											<a
+												href={focusedRestaurantLink.href}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="sfr-btn primary"
+												title="Visit {featuredName} official website"
+											>
+												{focusedRestaurantLink.label} ↗
+											</a>
+										{/if}
+										{#if focusedRestaurantPlace?.mapsUrl}
+											<a
+												href={focusedRestaurantPlace.mapsUrl}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="sfr-btn"
+												title="Open {featuredName} on Google Maps"
+											>
+												Maps ↗
+											</a>
+										{/if}
+									</div>
+								</div>
+							{/if}
+
+							{#if !hideDuplicateHeroChips && (heroActiveTenants.length > 0 || heroCoTenants.length > 0 || heroLotWideActive.length > 0 || heroSiblingSpaces.length > 0)}
+								<div class="spot-chips-block">
+									{#if heroActiveTenants.length > 0 && !(soleSpaceTenant && !isTenantScopedView && heroActiveTenants.length === 1 && tenantNamesMatch(heroActiveTenants[0].name, soleSpaceTenant.name))}
+										<div class="htb-group">
+											<span class="htb-kicker">
+												{#if isTenantScopedView}
+													Focusing on
+												{:else if isSpaceScopedView && focusedFrontage}
+													At {focusedFrontage.display}
+												{:else if spaceLedger?.isMultiSpace}
+													On this lot
+												{:else}
+													On-site now
+												{/if}
+											</span>
+											{#each heroActiveTenants as rt (rt.name)}
+												{@const isMatched = Boolean(focusedTenant && tenantNamesMatch(rt.name, focusedTenant))}
+												{@const rtSlug = !isSpaceScopedView ? tenantSpaceSlug(rt) : null}
+												{@const canFocusShared = !isTenantScopedView && sharedAddressTenants.length >= 2}
+												<button
+													type="button"
+													class="htb-chip"
+													class:matched={isMatched}
+													class:no-placard={!rt.healthGrade}
+													onclick={() => (rtSlug ? selectSpaceFrontage(rtSlug) : canFocusShared ? selectFocusedTenant(rt.name) : jumpToTenants())}
+													title="{rt.name}{rt.address ? ` · ${rt.address}` : ''} ({rt.category}){rt.healthGrade ? ` — NYC DOHMH Grade ${rt.healthGrade}${rt.healthGradeDate ? ` (${rt.healthGradeDate.slice(0, 7)})` : ''}` : rt.awaitingInspection ? ' — Active NYC DOHMH permit, awaiting first sanitary grade' : ''}{rt.rating ? ` · ${rt.rating.toFixed(1)}★ (${rt.reviewCount ?? 0})` : ''} · {rtSlug ? `click to focus ${rt.address}` : canFocusShared ? `click to focus ${rt.name}` : 'click to inspect tenants'}"
+												>
+													{#if rt.healthGrade}
+														<NycGradePlacard
+															kind="food"
+															grade={rt.healthGrade}
+															date={rt.healthGradeDate}
+															label={rt.name}
+														/>
+													{/if}
+													<span class="htb-name">{rt.name}</span>
+													{#if !isSpaceScopedView && spaceLedger?.isMultiSpace && rt.address}
+														<span class="htb-addr">{rt.address}</span>
+													{/if}
+													{#if !rt.healthGrade && rt.awaitingInspection}
+														<span class="htb-badge new">New</span>
+													{:else if !rt.healthGrade && rt.rating}
+														<span class="htb-rating">{rt.rating.toFixed(1)}★</span>
+													{/if}
+												</button>
+											{/each}
+										</div>
+									{/if}
+									{#if heroCoTenants.length > 0}
+										<div class="htb-group">
+											<span class="htb-kicker">Also at {focusedFrontage?.display || dossier.address}</span>
+											{#each heroCoTenants as co (co.name)}
+												<button
+													type="button"
+													class="htb-chip sibling"
+													class:no-placard={!co.healthGrade}
+													onclick={() => selectFocusedTenant(co.name)}
+													title="Switch focus to {co.name} (shares this building's ground floor)"
+												>
+													{#if co.healthGrade}
+														<NycGradePlacard
+															kind="food"
+															grade={co.healthGrade}
+															date={co.healthGradeDate}
+															label={co.name}
+														/>
+													{/if}
+													<span class="htb-name">{co.name}</span>
+													{#if !co.healthGrade && co.awaitingInspection}
+														<span class="htb-badge new">New</span>
+													{:else if !co.healthGrade && co.rating}
+														<span class="htb-rating">{co.rating.toFixed(1)}★</span>
+													{/if}
+													<span class="htb-yr">→</span>
+												</button>
+											{/each}
+										</div>
+									{/if}
+									{#if heroLotWideActive.length > 0}
+										<div class="htb-group">
+											<span class="htb-kicker">Building-wide</span>
+											{#each heroLotWideActive as rt (rt.name)}
+												<button
+													type="button"
+													class="htb-chip no-placard"
+													onclick={jumpToTenants}
+													title="{rt.name} ({rt.category}) — registered to this tax lot without a specific street doorway"
+												>
+													<span class="htb-name">{rt.name}</span>
+												</button>
+											{/each}
+										</div>
+									{/if}
+									{#if heroSiblingSpaces.length > 0}
+										<div class="htb-group">
+											<span class="htb-kicker">Next door on lot</span>
+											{#each heroSiblingSpaces as sib (sib.frontage.slug)}
+												{@const sibTenant = sib.activeTenants[0]}
+												<button
+													type="button"
+													class="htb-chip sibling"
+													class:no-placard={!sibTenant?.healthGrade}
+													onclick={() => selectSpaceFrontage(sib.frontage.isPrimary ? null : sib.frontage.slug)}
+													title="Switch focus to {sib.frontage.fullDisplay} on this same tax lot"
+												>
+													{#if sibTenant?.healthGrade}
+														<NycGradePlacard
+															kind="food"
+															grade={sibTenant.healthGrade}
+															date={sibTenant.healthGradeDate}
+															label={sibTenant.name}
+														/>
+													{/if}
+													<span class="htb-addr">{sib.frontage.display}</span>
+													{#if sibTenant}
+														<span class="htb-name">{sibTenant.name}</span>
+													{:else if sib.frontage.hasMarshalEviction}
+														<span class="htb-name">Evicted</span>
+													{:else if sib.latestDofVacant}
+														<span class="htb-name">Vacant</span>
+													{/if}
+													<span class="htb-yr">→</span>
+												</button>
+											{/each}
+										</div>
+									{/if}
+								</div>
+							{/if}
+
 							{#if roomLineage}
-								<div class="htb-rail-wrap" class:solo={hideDuplicateHeroChips} role="region" aria-label="What used to be in this space">
+								<div class="htb-rail-wrap" role="region" aria-label="What used to be in this space">
 									<div class="htb-rail-head">
 										<div class="htb-rail-head-left">
 											<span class="htb-kicker">What used to be here</span>
@@ -5274,11 +5666,9 @@
 													{roomLineage.steps.length} {roomLineage.steps.length === 1 ? 'concept' : 'concepts'} since {roomLineage.earliestYear}
 												</span>
 											{/if}
-											{#if hideDuplicateHeroChips}
-												<button type="button" class="htb-all inline" onclick={jumpToTenants}>
-													All tenants &amp; grades ↓
-												</button>
-											{/if}
+											<button type="button" class="htb-all inline" onclick={jumpToTenants}>
+												All tenants &amp; grades ↓
+											</button>
 										</div>
 									</div>
 									<ol class="htb-rail">
@@ -5330,8 +5720,8 @@
 										{/each}
 									</ol>
 								</div>
-							{:else if heroFormerHospitality.length > 0}
-								<div class="htb-group">
+							{:else if !hideDuplicateHeroChips && heroFormerHospitality.length > 0}
+								<div class="htb-group spot-former-row">
 									<span class="htb-kicker">
 										{isTenantScopedView
 											? 'Previously at building'
@@ -5355,159 +5745,125 @@
 											{#if fy}<span class="htb-yr">{fy}</span>{/if}
 										</button>
 									{/each}
+									<button type="button" class="htb-all" onclick={jumpToTenants}>
+										All tenants &amp; grades ↓
+									</button>
+								</div>
+							{:else if !heroAlreadyShowsTenants && tenantEras.length > 0}
+								{@const formerEras = tenantEras.filter((e) => e.status === 'former')}
+								{@const currentEras = tenantEras.filter((e) => e.status === 'live' || e.status === 'active')}
+								<div class="era-section in-spotlight" aria-label="Known storefront tenants by era">
+									<div class="era-head">
+										<span class="era-kicker">STOREFRONT TENANTS</span>
+										<div class="htb-rail-head-right">
+											{#if formerEras.length > 0 && currentEras.length > 0}
+												<span class="era-legend">Former → Active</span>
+											{/if}
+											<button type="button" class="htb-all inline" onclick={jumpToTenants}>
+												All tenants &amp; grades ↓
+											</button>
+										</div>
+									</div>
+									<div class="era-flow">
+										{#each formerEras as era (era.id)}
+											<div
+												class="era-chip status-{era.status}"
+												title="{era.name} ({era.category}) · {era.rangeLabel}"
+											>
+												<span class="era-dot"></span>
+												<strong class="era-name">{era.name}</strong>
+												<span class="era-span">{era.rangeLabel}</span>
+											</div>
+										{/each}
+										{#if formerEras.length > 0 && currentEras.length > 0}
+											<span class="era-arrow" aria-hidden="true">→</span>
+										{/if}
+										{#each currentEras as era (era.id)}
+											{@const bizLink = resolveBusinessLink(era.name, activeLivePlaces, aiFieldNote?.bbl === dossier?.bbl ? aiFieldNote?.citations ?? [] : [])}
+											{#if bizLink}
+												<div class="era-chip status-{era.status} has-link">
+													<a
+														href={bizLink.href}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="era-main-link"
+														title="{bizLink.isOfficialSite ? `Visit ${era.name} (${bizLink.label})` : `Open ${era.name} on Google Maps`} · {era.category}"
+													>
+														<span class="era-dot"></span>
+														{#if era.healthGrade}
+															<NycGradePlacard
+																kind="food"
+																grade={era.healthGrade}
+																date={era.healthGradeDate}
+																label={era.name}
+															/>
+														{/if}
+														<strong class="era-name">{era.name}</strong>
+														<span class="era-span">{era.rangeLabel}</span>
+														<span class="era-ext-arrow" aria-hidden="true">↗</span>
+													</a>
+													{#if bizLink.isOfficialSite && bizLink.mapsUrl}
+														<a
+															href={bizLink.mapsUrl}
+															target="_blank"
+															rel="noopener noreferrer"
+															class="era-maps-pill"
+															title="Open {era.name} on Google Maps"
+														>
+															Maps
+														</a>
+													{/if}
+												</div>
+											{:else}
+												<div
+													class="era-chip status-{era.status}"
+													title="{era.name} ({era.category}) · {era.rangeLabel}"
+												>
+													<span class="era-dot"></span>
+													<strong class="era-name">{era.name}</strong>
+													<span class="era-span">{era.rangeLabel}</span>
+												</div>
+											{/if}
+										{/each}
+									</div>
+								</div>
+							{:else if !hideDuplicateHeroChips}
+								<div class="spot-footer-row">
+									<button type="button" class="htb-all" onclick={jumpToTenants}>
+										All tenants &amp; grades ↓
+									</button>
 								</div>
 							{/if}
-							{#if !hideDuplicateHeroChips && heroSiblingSpaces.length > 0}
-								<div class="htb-group">
-									<span class="htb-kicker">Next door on lot</span>
-									{#each heroSiblingSpaces as sib (sib.frontage.slug)}
-										{@const sibTenant = sib.activeTenants[0]}
-										<button
-											type="button"
-											class="htb-chip sibling"
-											class:no-placard={!sibTenant?.healthGrade}
-											onclick={() => selectSpaceFrontage(sib.frontage.isPrimary ? null : sib.frontage.slug)}
-											title="Switch focus to {sib.frontage.fullDisplay} on this same tax lot"
-										>
-											{#if sibTenant?.healthGrade}
-												<NycGradePlacard
-													kind="food"
-													grade={sibTenant.healthGrade}
-													date={sibTenant.healthGradeDate}
-													label={sibTenant.name}
-												/>
-											{/if}
-											<span class="htb-addr">{sib.frontage.display}</span>
-											{#if sibTenant}
-												<span class="htb-name">{sibTenant.name}</span>
-											{:else if sib.frontage.hasMarshalEviction}
-												<span class="htb-name">Evicted</span>
-											{:else if sib.latestDofVacant}
-												<span class="htb-name">Vacant</span>
-											{/if}
-											<span class="htb-yr">→</span>
-										</button>
-									{/each}
-								</div>
-							{/if}
-							{#if !hideDuplicateHeroChips}
-								<button type="button" class="htb-all" onclick={jumpToTenants}>
-									Tenants &amp; grades ↓
-								</button>
-							{/if}
-						</div>
+						</section>
 					{/if}
 
-					<!-- Inline Commercial Leases Card (auto-shows pre-scanned/cached hits + nearby corridor comps) -->
-					{#if !isResidentialOnly && !isCivicBuilding && !isTenantScopedView}
-						{@const leaseVacantUnits = dossier.dofHistory[0]?.units?.filter((u) => u.vacant) ?? []}
-						{@const leaseVacantLabel = leaseVacantUnits[0]?.address || null}
-						{@const svForLease = Boolean(
-							(visionAudit?.bbl === dossier.bbl &&
-								(visionAudit.signals.some((s) => /for\s+lease/i.test(s)) || Boolean(visionAudit.signageText))) ||
-								persistedWindowSign?.signageText
-						)}
-						{@const resolvedWindowSignText =
-							(visionAudit?.bbl === dossier.bbl ? visionAudit.signageText : null) ??
-							persistedWindowSign?.signageText ??
-							null}
-						{@const resolvedWindowSignDate =
-							(visionAudit?.bbl === dossier.bbl ? visionAudit.captureDate : null) ??
-							persistedWindowSign?.captureDate ??
-							dossier.streetViewDate ??
-							null}
-						{@const portfolioListings = (() => {
-							const byBbl = liveSignals.listings?.byBbl;
-							if (!byBbl || !xray || xray.bbl !== dossier.bbl || !xray.buildings?.length) return [];
-							const out: Array<{
-								bbl: string;
-								address: string;
-								broker: string | null;
-								askingRent: string | null;
-								monthlyRentUsd: number | null;
-								annualPerSqftUsd: number | null;
-							}> = [];
-							for (const pb of xray.buildings) {
-								if (!pb.bbl || pb.bbl === dossier.bbl) continue;
-								const hit = byBbl[pb.bbl];
-								if (!hit) continue;
-								out.push({
-									bbl: hit.bbl,
-									address: hit.address,
-									broker: hit.broker,
-									askingRent: hit.askingRent,
-									monthlyRentUsd: hit.monthlyRentUsd,
-									annualPerSqftUsd: hit.annualPerSqftUsd
-								});
-								if (out.length >= 2) break;
-							}
-							return out;
-						})()}
-						{@const preVacancyHints = (() => {
-							const hints: string[] = [];
-							if (closingSignal?.kind === 'evicted') {
-								hints.push(
-									`City Marshal commercial eviction (${closingSignal.date?.slice(0, 10) || 'recent'}) — space may not have hit broker portals yet`
-								);
-							}
-							const recentPrepPermit = dossier.permits.find((p) => {
-								const yr = parseInt((p.date || '').slice(0, 4), 10);
-								if (!Number.isFinite(yr) || yr < 2025) return false;
-								return /\b(?:storefront|vanilla\s*box|white\s*box|interior\s+demo|retail\s+space|combine\s+retail|commercial\s+space)\b/i.test(
-									`${p.description || ''} ${p.workType || ''}`
-								);
-							});
-							if (recentPrepPermit) {
-								hints.push(
-									`DOB storefront / prep permit (${recentPrepPermit.date.slice(0, 7)}) — landlord prep often precedes listing`
-								);
-							}
-							return hints.slice(0, 2);
-						})()}
-						{@const acrisLease = acrisData?.bbl === dossier.bbl
-							? acrisData.items.find((it) => it.kind === 'lease')
-							: null}
-						{@const recordedLeaseHint = latestCommercialLease
-							? `DOF: ${latestCommercialLease.label}`
-							: acrisLease
-								? `ACRIS ${acrisLease.label} (${acrisLease.date.slice(0, 4)})`
-								: null}
-						{@const priorFoodTenant = leaseVacantUnits.length > 0
-							? (dossier.tenants.find(
-									(t) =>
-										t.status !== 'active' &&
-										(t.source === 'DOHMH' ||
-											t.source === 'DOHMH_ARCHIVE' ||
-											t.source === 'SLA_ARCHIVE' ||
-											t.source === 'OPEN_RESTAURANTS' ||
-											/\b(?:restaurant|cafe|bakery|bar|pizza|coffee|deli|food)\b/i.test(t.category || ''))
-								)?.name ?? null)
-							: null}
+					<!-- 3d. Commercial Leases & Corridor Comps (shown when vacant, window sign, comps/past listings, or user-requested) -->
+					{#if leaseCardContext.shouldShow && activeListing?.status !== 'for_lease'}
 						<LeaseMarketXray
 							data={contextListing?.bbl === dossier.bbl ? contextListing : null}
-							loading={contextListingLoading}
+							loading={contextListingLoading || contextListingPeeking}
 							enriching={contextListingEnriching}
 							error={contextListingError}
 							address={dossier.address}
 							borough={dossier.borough}
-							vacantUnitCount={leaseVacantUnits.length + (closingSignal ? 1 : 0)}
-							vacantAddressLabel={leaseVacantLabel}
+							vacantUnitCount={leaseCardContext.vacantUnits.length + (closingSignal ? 1 : 0)}
+							vacantAddressLabel={leaseCardContext.vacantLabel}
 							isReopenedPostDof={Boolean(liveReconciliation?.status === 'reopened')}
 							retailAreaSqft={dossier.retailAreaSqft ?? null}
 							consecutiveVacantYears={dossier.consecutiveVacantYears ?? 0}
-							{priorFoodTenant}
+							priorFoodTenant={leaseCardContext.priorFoodTenant}
 							nearbyComps={nearbyListingComps}
 							{corridorMedianPsf}
 							{corridorListingCount}
 							priceHistory={listingPriceHistory}
 							priceDropPct={listingPriceDropPct}
 							pastListings={listingPastHistory}
-							{portfolioListings}
-							{preVacancyHints}
-							streetViewForLeaseSign={svForLease}
-							streetViewSignText={resolvedWindowSignText}
-							streetViewSignDate={resolvedWindowSignDate}
-							{recordedLeaseHint}
+							portfolioListings={leaseCardContext.portfolioListings}
+							preVacancyHints={leaseCardContext.preVacancyHints}
+							streetViewForLeaseSign={leaseCardContext.svForLease}
+							streetViewSignText={leaseCardContext.windowSignText}
+							streetViewSignDate={leaseCardContext.windowSignDate}
+							recordedLeaseHint={leaseCardContext.recordedLeaseHint}
 							managingAgentName={residentialProfile?.managingAgent?.name ?? null}
 							managingAgentHref={residentialProfile?.managingAgent?.name
 								? managingAgentHref(residentialProfile.managingAgent.name, {
@@ -5517,6 +5873,7 @@
 								: null}
 							ownerName={dossier.ownerName ?? null}
 							{offMarketHints}
+							hidePhotoStrip={true}
 							onRun={() => checkStorefrontListing()}
 							onEnrich={contextListing?.bbl === dossier.bbl && contextListing.url
 								? () => contextListing && runStage2Enrich(contextListing)
@@ -5524,535 +5881,20 @@
 						/>
 					{/if}
 
-					{#if isTenantScopedView && notableSignals.length > 0}
-						<div class="notable-strip in-details" aria-label="Notable building signals">
-							{#each notableSignals as sig (sig.key)}
-								{#if sig.action === 'safety'}
-									<a href="/trends#safety-corridors" class="ns-pill tone-{sig.tone}" title={sig.detail}>
-										{sig.label}
-									</a>
-								{:else if sig.action}
-									<button
-										type="button"
-										class="ns-pill tone-{sig.tone} clickable"
-										title={sig.detail}
-										onclick={() => handleSignalClick(sig)}
-									>
-										{sig.label}
-									</button>
-								{:else}
-									<span class="ns-pill tone-{sig.tone}" title={sig.detail}>
-										{sig.label}
-									</span>
-								{/if}
-							{/each}
+					<!-- For Residential-Only and Residential-Dominant Condo/Co-op Towers, showcase the Stacking Plan directly above the tabs -->
+					{#if isResidentialDominant && (residentialProfile || (hasResidentialComponent && residentialLoading))}
+						<div bind:this={healthSectionEl}>
+							<ResidentialStackingPlan
+								profile={residentialProfile}
+								loading={residentialLoading}
+								buildingAddress={dossier.address}
+								storefrontSummary={dossier.dofHistory[0] ? { total: dossier.dofHistory[0].total, vacant: dossier.dofHistory[0].vacant } : null}
+							/>
 						</div>
 					{/if}
 
-					<!-- Compact 6-Metric Property Grid (Plain English + official code on hover/subtitle) -->
-					<div class="mini-specs">
-						<div class="ms-cell" use:cite={{ source: residentialProfile?.lpcArchitecture?.dateBuilt ? 'lpc_landmarks' : 'mappluto', field: 'yearbuilt & numfloors' }}>
-							<span class="ms-k">Built / Height</span>
-							<b>{residentialProfile?.lpcArchitecture?.dateBuilt || dossier.yearBuilt || '—'} · {dossier.floors ? `${dossier.floors} ${dossier.floors === 1 ? 'floor' : 'floors'}` : '—'}</b>
-							{#if residentialProfile?.lpcArchitecture}
-								{@const la = residentialProfile.lpcArchitecture}
-								{@const styleMat = [la.style, la.material].filter(Boolean).join(' · ')}
-								{#if styleMat || la.architect}
-									<span class="ms-sub" use:cite={{ source: 'lpc_landmarks', field: 'style, material & architect' }}>
-										{#if styleMat}{styleMat}{/if}{#if styleMat && la.architect}{' · '}{/if}{#if la.architect}<a
-												href={architectHref(la.architect, dossier.bbl)}
-												class="owner-link"
-												title="View all landmarked NYC buildings designed by {la.architect}"
-											>{la.architect} ↗</a>{/if}
-									</span>
-								{/if}
-							{/if}
-						</div>
-						<div class="ms-cell" use:cite={{ source: 'mappluto', field: isResidentialOnly ? 'bldgarea' : 'retailarea' }}>
-							<span class="ms-k">{isResidentialOnly ? 'Building Area' : 'Retail Space'}</span>
-							<b>
-								{#if isResidentialOnly}
-									{dossier.bldgAreaSqft ? `${numFmt(dossier.bldgAreaSqft)} sq ft` : 'Not listed'}
-								{:else}
-									{dossier.retailAreaSqft ? `${numFmt(dossier.retailAreaSqft)} sq ft` : 'Not listed'}
-								{/if}
-							</b>
-							{#if !isResidentialOnly && latestCommercialLease}
-								<span
-									class="ms-sub"
-									use:cite={{ source: 'dof_storefronts', field: 'lease_expiration_date', detail: 'Commercial lease expiration reported in NYC DOF storefront filings' }}
-								>
-									{latestCommercialLease.label}
-								</span>
-							{/if}
-						</div>
-						<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'lotfront & lotdepth' }}>
-							<span class="ms-k">Lot Width</span>
-							<b>{dossier.lotFrontFt ? `${dossier.lotFrontFt} × ${dossier.lotDepthFt || '?'} ft` : '—'}</b>
-						</div>
-						<div
-							class="ms-cell"
-							use:cite={{
-								sources: activeLastSale || activeLatestMortgage ? ['dof_assessment', 'acris'] : ['dof_assessment'],
-								field: 'assesstot + ACRIS latest recording',
-								detail: 'NYC DOF tax assessment (~45% of market value) plus latest recorded ACRIS sale or mortgage'
-							}}
-						>
-							<span class="ms-k">Tax Assessed</span>
-							<b>{moneyFmt(dossier.assessedTotal)}</b>
-							{#if activeLastSale}
-								<span class="ms-sub" use:cite={{ source: 'acris', field: 'Recorded deed amount', asOf: activeLastSale.date }}>
-									Last sale {moneyFmt(activeLastSale.amount)} ({activeLastSale.date.slice(0, 4)})
-								</span>
-							{:else if activeLatestMortgage}
-								<span class="ms-sub" use:cite={{ source: 'acris', field: 'Recorded mortgage amount', asOf: activeLatestMortgage.date }}>
-									Mortgage {moneyFmt(activeLatestMortgage.amount)} ({activeLatestMortgage.date.slice(0, 4)})
-								</span>
-							{:else if residentialProfile?.isTaxExempt || isCivicBuilding}
-								<span class="ms-sub">Tax-exempt public / institutional</span>
-							{/if}
-						</div>
-						<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'unitsres & unitstotal' }}>
-							<span class="ms-k">Building Units</span>
-							{#if isCivicBuilding && dossier.unitsRes === 0}
-								<b>Institutional</b>
-							{:else}
-								<b>{dossier.unitsRes} apt · {Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm</b>
-							{/if}
-						</div>
-						<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'zonedist1 & bldgclass', detail: `Zoning: ${dossier.zoning || '—'} · Building Class: ${dossier.bldgClass || '—'}` }}>
-							<span class="ms-k">Zoning &amp; Type</span>
-							<b class="ms-plain">{bldgClassPlain || zoningPlain}</b>
-							{#if dossier.historicDistrict || dossier.landmarkName}
-								<span class="ms-sub ms-flag" use:cite={{ source: 'lpc_landmarks', field: 'Historic district / landmark designation' }}>
-									{dossier.historicDistrict || dossier.landmarkName}
-								</span>
-							{:else if dossier.builtFar != null && dossier.maxAllowedFar != null && dossier.unusedFarRatio != null && dossier.unusedFarRatio >= 0.35 && dossier.maxAllowedFar - dossier.builtFar >= 1.5}
-								<span
-									class="ms-sub ms-air"
-									use:cite={{
-										source: 'mappluto',
-										field: 'builtfar & residfar / commfar',
-										formula: `Built ${dossier.builtFar.toFixed(1)} FAR vs. ${dossier.maxAllowedFar.toFixed(1)} max allowed FAR (${Math.round(dossier.unusedFarRatio * 100)}% unused air rights)`
-									}}
-								>
-									{Math.round(dossier.unusedFarRatio * 100)}% unused air rights ({dossier.builtFar.toFixed(1)}/{dossier.maxAllowedFar.toFixed(1)} FAR)
-								</span>
-							{:else if dossier.zoning || dossier.bldgClass}
-								<span class="ms-sub">{zoningPlain} ({[dossier.zoning, dossier.bldgClass].filter(Boolean).join(' · ')})</span>
-							{/if}
-						</div>
-					</div>
-
-					<!-- Context-Aware "Ask This Building" AI over all 25+ loaded datasets + live web (quiet utility bar below core metrics) -->
-					{#if aiConfigured}
-						<BuildingAskBar
-							bbl={dossier.bbl}
-							address={focusedFrontage?.fullDisplay || dossier.address}
-							focusKey="{focusedFrontage?.slug || ''}:{activeTenantBriefKey || ''}"
-							focusLabel={askFocusLabel}
-							placeholder={askPlaceholder}
-							suggestions={suggestedQuestions}
-							buildContext={buildAskContext}
-							proseTargets={buildingProseTargets}
-						/>
-					{/if}
-
-				</div>
-
-				<div class="hero-media">
-					<BuildingHeroVisual
-						{dossier}
-						aliases={data.initialAliases || []}
-						liveReconciliation={closingSignal?.kind === 'evicted' && partialEvictionInfo.isPartial ? null : liveReconciliation}
-						livePlaces={isSpaceScopedView ? (focusedSpace?.livePlaces ?? []) : activeLivePlaces}
-						tenantResolution={activeTenantResolution}
-						{visionAudit}
-						focusedTenant={heroFeaturedTenantName || focusedTenant || null}
-						focusAddress={focusedFrontage?.fullDisplay ?? null}
-						{focusHistoricNonce}
-						listingPhotos={activeListing?.status === 'for_lease' ? (activeListing.specs?.photos ?? []) : []}
-						listingUrl={activeListing?.status === 'for_lease' ? (activeListing.url ?? null) : null}
-						listingBroker={activeListing?.status === 'for_lease' ? (activeListing.broker ?? null) : null}
-						onHistoricAvailability={(info) => {
-							heroHistoricAvailable = info.available;
-							heroHistoricYearLabel = info.yearLabel || '1980s';
-						}}
-					/>
-
-					<div class="ext-links under-media">
-						{#if dossier.lat && dossier.lng}
-							<a
-								href="https://1940s.nyc/map#17.5/{dossier.lat.toFixed(5)}/{dossier.lng.toFixed(5)}"
-								target="_blank"
-								rel="noopener noreferrer"
-								title="View 1940s NYC Dept. of Records archival tax photo for this lot"
-							>
-								1940s Tax Photo ↗
-							</a>
-						{/if}
-						<a
-							href="https://whoownswhat.justfix.org/en/bbl/{dossier.bbl}"
-							target="_blank"
-							rel="noopener noreferrer"
-							title="JustFix Who Owns What landlord & HPD history"
-						>
-							Who Owns What ↗
-						</a>
-						{#key dossier.bbl}
-							<details class="more-records-disclosure">
-							<summary>More NYC records ▾</summary>
-							<div class="mrd-menu">
-								<a
-									href="https://zola.planning.nyc.gov/l/lot/{dossier.bbl[0]}/{dossier.block}/{dossier.lot}"
-									target="_blank"
-									rel="noopener noreferrer"
-								>
-									NYC ZoLa Zoning ↗
-								</a>
-								<a href={acrisSearchUrl} target="_blank" rel="noopener noreferrer">
-									ACRIS Deeds ↗
-								</a>
-								<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">
-									DOB Building Info ↗
-								</a>
-								{#if buildingMapsUrl}
-									<a href={buildingMapsUrl} target="_blank" rel="noopener noreferrer">
-										Google Maps ↗
-									</a>
-								{/if}
-								{#if dossier.lat && dossier.lng}
-									<a
-										href={streetViewUrl(dossier.lat, dossier.lng, {
-											panoId: dossier.streetViewPanoId,
-											heading: dossier.streetViewHeading,
-											pitch: dossier.streetViewPitch,
-											cameraLat: dossier.streetViewCameraLat,
-											cameraLng: dossier.streetViewCameraLng
-										})}
-										target="_blank"
-										rel="noopener noreferrer"
-									>
-										Street View ↗
-									</a>
-								{/if}
-								{#if dossier.councilDistrict}
-									<a href="/district/{dossier.councilDistrict}">
-										Council Dist. {dossier.councilDistrict} →
-									</a>
-								{/if}
-							</div>
-						</details>
-						{/key}
-					</div>
-				</div>
-			</section>
-
-			<!-- 2. Visual 2019–2025 Storefront Occupancy (or calm Residential / Civic Context Strip when no retail on lot) -->
-			{#if isResidentialOnly}
-				<section class="res-strip surface" aria-label="{isCivicBuilding ? 'Civic facility' : 'Residential building'} context">
-					<div class="rs-left">
-						<span class="rs-tag">{isCivicBuilding ? civicTagLabel : 'Residential Lot'}</span>
-						<span class="rs-copy">
-							No ground-floor commercial storefronts on this {isCivicBuilding ? 'property' : 'building'}.
-							{#if seg.total > 0}
-								Elsewhere on this block of {seg.streetName}:
-								<strong>{seg.total - seg.vacant} of {seg.total} storefronts open</strong>{#if seg.vacant > 0}{' '}({seg.vacant} empty){/if}.
-							{:else}
-								Quiet {isCivicBuilding ? 'civic' : 'residential'} stretch of {seg.streetName}.
-							{/if}
-						</span>
-					</div>
-					<a href={currentBlockUrl} class="rs-link">
-						Walk this block →
-					</a>
-				</section>
-			{:else if isResidentialDominant && !showCollapsedStorefrontHistory}
-				<section class="res-strip surface" aria-label="Commercial storefront summary">
-					<div class="rs-left">
-						<span class="rs-tag">Commercial Space</span>
-						<span class="rs-copy">
-							<strong>
-								{dossier.dofHistory[0]?.total ?? 1}/{dossier.dofHistory[0]?.total ?? 1} open
-							</strong>
-							across 2019–{timelineEndYear} DOF filings{#if activeTenantsList.length > 0}{' '}· {activeTenantsList
-									.slice(0, 2)
-									.map((t) => t.name)
-									.join(', ')}{/if}.
-						</span>
-					</div>
-					<button
-						type="button"
-						class="rs-link rs-btn"
-						onclick={() => (showCollapsedStorefrontHistory = true)}
-					>
-						Show 7-yr retail history ▾
-					</button>
-				</section>
-			{:else}
-			<section class="timeline-card compact-strip surface">
-				<div class="tl-head">
-					<div class="tl-title-wrap">
-						<span class="kicker">Storefront History · 2019–{timelineEndYear}{hasLive2026Column ? ' (Live)' : ''}</span>
-						{#if buildingTrajectory}
-							<div class="tl-verdict tone-{buildingTrajectory.tone}">
-								<strong>{buildingTrajectory.badge}</strong>
-								<span>{buildingTrajectory.detail}</span>
-							</div>
-						{/if}
-					</div>
-					<span class="tl-legend">
-						<span><i class="sw open"></i>Open</span>
-						<span><i class="sw vacant"></i>Vacant</span>
-						{#if hasLive2026Column}
-							<span><i class="sw live"></i>Live</span>
-						{/if}
-						<span class="tl-click-hint">Click any year for units</span>
-					</span>
-				</div>
-
-				<div
-					class="occ-pill-strip"
-					style="--occ-cols: {timelineYears.length}"
-					role="group"
-					aria-label="Compact yearly storefront occupancy from 2019 to {timelineEndYear}"
-				>
-					{#each timelineYears as cell (cell.year)}
-						{@const rec = cell.rec}
-						{@const isDrawerYr = unitDrawer?.year === cell.year}
-						{@const yrEvents = yearEventsMap[cell.year] || []}
-						{@const vacPct = rec && rec.total > 0 ? Math.round((rec.vacant / rec.total) * 100) : 0}
-						{@const occPct = rec && rec.total > 0 ? 100 - vacPct : 0}
-						<button
-							type="button"
-							class="occ-pill state-{cell.state}"
-							class:drawer-open={isDrawerYr}
-							class:live-pill={cell.isLive}
-							disabled={!rec || rec.units.length === 0}
-							onclick={() => {
-								if (rec && rec.units.length > 0) openUnitDrawer(cell.year, null, 'all');
-							}}
-							use:cite={{
-								source: cell.isLive ? 'live_vacancy_model' : 'dof_storefronts',
-								asOf: cell.isLive ? 'Live reconciled status' : `${cell.year} DOF filing`,
-								detail: cell.isLive
-									? cell.liveDetail || cell.sub
-									: rec
-										? `${cell.year}: ${rec.vacant} of ${rec.total} storefront units filed vacant`
-										: `${cell.year}: No DOF filing recorded`
-							}}
-						>
-							<div class="op-top">
-								<span class="op-yr">{cell.year}{#if cell.isLive}<sup>*</sup>{/if}</span>
-								{#if yrEvents.length > 0}
-									<span class="op-dots" title={yrEvents.map((e) => e.label).join(' · ')}>
-										{#each yrEvents.slice(0, 3) as ev}
-											<i class="tick-dot tone-{ev.tone}"></i>
-										{/each}
-									</span>
-								{/if}
-							</div>
-							<div class="op-bar" aria-hidden="true">
-								{#if cell.isLive}
-									<span class="op-seg live {cell.state}" style="width: 100%"></span>
-								{:else if rec && rec.total > 0}
-									{#if occPct > 0}
-										<span class="op-seg occ" style="width: {occPct}%"></span>
-									{/if}
-									{#if vacPct > 0}
-										<span class="op-seg vac" style="width: {vacPct}%"></span>
-									{/if}
-								{:else}
-									<span class="op-seg empty" style="width: 100%"></span>
-								{/if}
-							</div>
-							<span class="op-sub">
-								{#if cell.isLive}
-									{cell.ratio}
-								{:else if rec}
-									{rec.vacant === 0 ? `${rec.occupied}/${rec.total} open` : `${rec.vacant}/${rec.total} empty`}
-								{:else if cell.state === 'dropped'}
-									Dropped
-								{:else}
-									—
-								{/if}
-							</span>
-						</button>
-					{/each}
-				</div>
-
-				<!-- On-demand Unit Inspector Drawer (opens cleanly when user clicks any year pill) -->
-				{#if unitDrawer && drawerYearRec}
-					<div class="unit-drawer" role="region" aria-label="{unitDrawer.year} storefront unit details">
-						<div class="ud-head">
-							<div class="ud-title-group">
-								<span class="ud-kicker">{unitDrawer.year} NYC DOF FILING · {drawerYearRec.total} {drawerYearRec.total === 1 ? 'UNIT' : 'UNITS'}</span>
-								{#if drawerYearRec.vacant > 0 && drawerYearRec.occupied > 0}
-									<div class="ud-filters" role="group" aria-label="Filter units">
-										<button
-											type="button"
-											class="ud-fbtn"
-											class:active={unitDrawer.filter === 'vacant'}
-											onclick={() => (unitDrawer = { ...unitDrawer!, filter: 'vacant', unitIdx: null })}
-										>
-											Vacant ({drawerYearRec.vacant})
-										</button>
-										<button
-											type="button"
-											class="ud-fbtn"
-											class:active={unitDrawer.filter === 'all'}
-											onclick={() => (unitDrawer = { ...unitDrawer!, filter: 'all', unitIdx: null })}
-										>
-											All ({drawerYearRec.total})
-										</button>
-									</div>
-								{/if}
-							</div>
-							<div class="ud-actions">
-								<button type="button" class="ud-jump" onclick={jumpToFullDofHistory}>
-									All 2019–{latestDofYear} filings ↓
-								</button>
-								<button
-									type="button"
-									class="ud-close"
-									onclick={() => (unitDrawer = null)}
-									aria-label="Close unit details"
-								>
-									×
-								</button>
-							</div>
-						</div>
-
-						<div class="ud-list">
-							{#each drawerUnits as { u, idx }}
-								{@const track = unitTrackRecord(u.address, unitDrawer.year)}
-								<div
-									class="ud-row"
-									class:vac={u.vacant}
-									class:highlighted={unitDrawer.unitIdx === idx}
-								>
-									<div class="ud-main">
-										<span class="ud-dot" class:vac={u.vacant}></span>
-										<strong class="ud-addr">{u.address || dossier.address}</strong>
-										<span class="ud-pill" class:vac={u.vacant}>{u.vacant ? 'Vacant' : 'Open'}</span>
-										{#if u.construction}
-											<span class="ud-flag">Construction</span>
-										{/if}
-									</div>
-									<div class="ud-meta">
-										{#if !u.vacant && u.activity && u.activity !== 'Commercial'}
-											<span>{u.activity}</span>
-										{:else if u.vacant && u.activity && u.activity !== 'No business reported' && u.activity !== 'Commercial'}
-											<span>Prior: {u.activity}</span>
-										{/if}
-										{#if u.leaseExpiry}
-											<span>Lease {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}</span>
-										{/if}
-										{#if track}
-											<span class="ud-track" class:vac={u.vacant}>{track}</span>
-										{/if}
-										{#if !u.leaseExpiry && !track && (!u.activity || u.activity === 'No business reported' || u.activity === 'Commercial')}
-											<span class="ud-muted">{u.vacant ? 'Reported vacant in DOF filing' : 'Reported occupied in DOF filing'}</span>
-										{/if}
-									</div>
-								</div>
-							{/each}
-						</div>
-					</div>
-				{/if}
-
-				<!-- Named Tenant Era Chips (only shown when the Hero didn't already render the tenant list / lineage rail) -->
-				{#if !heroAlreadyShowsTenants && tenantEras.length > 0}
-					{@const formerEras = tenantEras.filter((e) => e.status === 'former')}
-					{@const currentEras = tenantEras.filter((e) => e.status === 'live' || e.status === 'active')}
-					<div class="era-section" aria-label="Known storefront tenants by era">
-						<div class="era-head">
-							<span class="era-kicker">STOREFRONT TENANTS</span>
-							{#if formerEras.length > 0 && currentEras.length > 0}
-								<span class="era-legend">Former → Active</span>
-							{/if}
-						</div>
-						<div class="era-flow">
-							{#each formerEras as era (era.id)}
-								<div
-									class="era-chip status-{era.status}"
-									title="{era.name} ({era.category}) · {era.rangeLabel}"
-								>
-									<span class="era-dot"></span>
-									<strong class="era-name">{era.name}</strong>
-									<span class="era-span">{era.rangeLabel}</span>
-								</div>
-							{/each}
-							{#if formerEras.length > 0 && currentEras.length > 0}
-								<span class="era-arrow" aria-hidden="true">→</span>
-							{/if}
-							{#each currentEras as era (era.id)}
-								{@const bizLink = resolveBusinessLink(era.name, activeLivePlaces, aiFieldNote?.bbl === dossier?.bbl ? aiFieldNote?.citations ?? [] : [])}
-								{#if bizLink}
-									<div class="era-chip status-{era.status} has-link">
-										<a
-											href={bizLink.href}
-											target="_blank"
-											rel="noopener noreferrer"
-											class="era-main-link"
-											title="{bizLink.isOfficialSite ? `Visit ${era.name} (${bizLink.label})` : `Open ${era.name} on Google Maps`} · {era.category}"
-										>
-											<span class="era-dot"></span>
-											{#if era.healthGrade}
-												<NycGradePlacard
-													kind="food"
-													grade={era.healthGrade}
-													date={era.healthGradeDate}
-													label={era.name}
-												/>
-											{/if}
-											<strong class="era-name">{era.name}</strong>
-											<span class="era-span">{era.rangeLabel}</span>
-											<span class="era-ext-arrow" aria-hidden="true">↗</span>
-										</a>
-										{#if bizLink.isOfficialSite && bizLink.mapsUrl}
-											<a
-												href={bizLink.mapsUrl}
-												target="_blank"
-												rel="noopener noreferrer"
-												class="era-maps-pill"
-												title="Open {era.name} on Google Maps"
-											>
-												Maps
-											</a>
-										{/if}
-									</div>
-								{:else}
-									<div
-										class="era-chip status-{era.status}"
-										title="{era.name} ({era.category}) · {era.rangeLabel}"
-									>
-										<span class="era-dot"></span>
-										<strong class="era-name">{era.name}</strong>
-										<span class="era-span">{era.rangeLabel}</span>
-									</div>
-								{/if}
-							{/each}
-						</div>
-					</div>
-				{/if}
-			</section>
-			{/if}
-
-			<!-- For Residential-Only and Residential-Dominant Condo/Co-op Towers, showcase the Stacking Plan directly above the tabs -->
-			{#if isResidentialDominant && (residentialProfile || (hasResidentialComponent && residentialLoading))}
-				<div bind:this={healthSectionEl}>
-					<ResidentialStackingPlan
-						profile={residentialProfile}
-						loading={residentialLoading}
-						buildingAddress={dossier.address}
-						storefrontSummary={dossier.dofHistory[0] ? { total: dossier.dofHistory[0].total, vacant: dossier.dofHistory[0].vacant } : null}
-					/>
-				</div>
-			{/if}
-
-			<!-- 3. Unified 4-Tab Building Intelligence Workbench -->
-			<section class="evidence-card surface" bind:this={evidenceEl}>
+					<!-- 3e. Unified 4-Tab Building Intelligence Workbench -->
+					<section class="evidence-card surface" bind:this={evidenceEl}>
 				<div class="ev-tabs" role="tablist" aria-label="Building intelligence records">
 					<button
 						type="button"
@@ -6948,6 +6790,418 @@
 					{/if}
 				</div>
 			</section>
+				</div>
+
+				<!-- Right Sticky Dossier Sidebar: Building Facts, Compact 2019–26 Occupancy, Ask AI, Official Records -->
+				<aside class="bldg-sidebar" aria-label="Building facts, occupancy history, and tools">
+					<!-- Sidebar Card 1: Building Facts & Key Signals -->
+					<section class="sidebar-card sidebar-facts surface" aria-label="Building facts">
+						<div class="sb-card-head">
+							<span class="kicker">Building Facts</span>
+							<span class="sb-bbl" title="NYC Borough-Block-Lot identifier">BBL {dossier.bbl}</span>
+						</div>
+
+						<div class="mini-specs sidebar-specs">
+							<div class="ms-cell" use:cite={{ source: residentialProfile?.lpcArchitecture?.dateBuilt ? 'lpc_landmarks' : 'mappluto', field: 'yearbuilt & numfloors' }}>
+								<span class="ms-k">Built / Height</span>
+								<b>{residentialProfile?.lpcArchitecture?.dateBuilt || dossier.yearBuilt || '—'} · {dossier.floors ? `${dossier.floors} ${dossier.floors === 1 ? 'floor' : 'floors'}` : '—'}</b>
+								{#if residentialProfile?.lpcArchitecture}
+									{@const la = residentialProfile.lpcArchitecture}
+									{@const styleMat = [la.style, la.material].filter(Boolean).join(' · ')}
+									{#if styleMat || la.architect}
+										<span class="ms-sub" use:cite={{ source: 'lpc_landmarks', field: 'style, material & architect' }}>
+											{#if styleMat}{styleMat}{/if}{#if styleMat && la.architect}{' · '}{/if}{#if la.architect}<a
+													href={architectHref(la.architect, dossier.bbl)}
+													class="owner-link"
+													title="View all landmarked NYC buildings designed by {la.architect}"
+												>{la.architect} ↗</a>{/if}
+										</span>
+									{/if}
+								{/if}
+							</div>
+							<div class="ms-cell" use:cite={{ source: 'mappluto', field: isResidentialOnly ? 'bldgarea' : 'retailarea' }}>
+								<span class="ms-k">{isResidentialOnly ? 'Building Area' : 'Retail Space'}</span>
+								<b>
+									{#if isResidentialOnly}
+										{dossier.bldgAreaSqft ? `${numFmt(dossier.bldgAreaSqft)} sq ft` : 'Not listed'}
+									{:else}
+										{dossier.retailAreaSqft ? `${numFmt(dossier.retailAreaSqft)} sq ft` : 'Not listed'}
+									{/if}
+								</b>
+								{#if !isResidentialOnly && latestCommercialLease}
+									<span
+										class="ms-sub"
+										use:cite={{ source: 'dof_storefronts', field: 'lease_expiration_date', detail: 'Commercial lease expiration reported in NYC DOF storefront filings' }}
+									>
+										{latestCommercialLease.label}
+									</span>
+								{/if}
+							</div>
+							<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'lotfront & lotdepth' }}>
+								<span class="ms-k">Lot Width</span>
+								<b>{dossier.lotFrontFt ? `${dossier.lotFrontFt} × ${dossier.lotDepthFt || '?'} ft` : '—'}</b>
+							</div>
+							<div
+								class="ms-cell"
+								use:cite={{
+									sources: activeLastSale || activeLatestMortgage ? ['dof_assessment', 'acris'] : ['dof_assessment'],
+									field: 'assesstot + ACRIS latest recording',
+									detail: 'NYC DOF tax assessment (~45% of market value) plus latest recorded ACRIS sale or mortgage'
+								}}
+							>
+								<span class="ms-k">Tax Assessed</span>
+								<b>{moneyFmt(dossier.assessedTotal)}</b>
+								{#if activeLastSale}
+									<span class="ms-sub" use:cite={{ source: 'acris', field: 'Recorded deed amount', asOf: activeLastSale.date }}>
+										Sale {moneyFmt(activeLastSale.amount)} ({activeLastSale.date.slice(0, 4)})
+									</span>
+								{:else if activeLatestMortgage}
+									<span class="ms-sub" use:cite={{ source: 'acris', field: 'Recorded mortgage amount', asOf: activeLatestMortgage.date }}>
+										Mortgage {moneyFmt(activeLatestMortgage.amount)} ({activeLatestMortgage.date.slice(0, 4)})
+									</span>
+								{:else if residentialProfile?.isTaxExempt || isCivicBuilding}
+									<span class="ms-sub">Tax-exempt public / inst.</span>
+								{/if}
+							</div>
+							<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'unitsres & unitstotal' }}>
+								<span class="ms-k">Building Units</span>
+								{#if isCivicBuilding && dossier.unitsRes === 0}
+									<b>Institutional</b>
+								{:else}
+									<b>{dossier.unitsRes} apt · {Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm</b>
+								{/if}
+							</div>
+							<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'zonedist1 & bldgclass', detail: `Zoning: ${dossier.zoning || '—'} · Building Class: ${dossier.bldgClass || '—'}` }}>
+								<span class="ms-k">Zoning &amp; Type</span>
+								<b class="ms-plain">{bldgClassPlain || zoningPlain}</b>
+								{#if dossier.historicDistrict || dossier.landmarkName}
+									<span class="ms-sub ms-flag" use:cite={{ source: 'lpc_landmarks', field: 'Historic district / landmark designation' }}>
+										{dossier.historicDistrict || dossier.landmarkName}
+									</span>
+								{:else if dossier.builtFar != null && dossier.maxAllowedFar != null && dossier.unusedFarRatio != null && dossier.unusedFarRatio >= 0.35 && dossier.maxAllowedFar - dossier.builtFar >= 1.5}
+									<span
+										class="ms-sub ms-air"
+										use:cite={{
+											source: 'mappluto',
+											field: 'builtfar & residfar / commfar',
+											formula: `Built ${dossier.builtFar.toFixed(1)} FAR vs. ${dossier.maxAllowedFar.toFixed(1)} max allowed FAR (${Math.round(dossier.unusedFarRatio * 100)}% unused air rights)`
+										}}
+									>
+										{Math.round(dossier.unusedFarRatio * 100)}% unused air rights ({dossier.builtFar.toFixed(1)}/{dossier.maxAllowedFar.toFixed(1)} FAR)
+									</span>
+								{:else if dossier.zoning || dossier.bldgClass}
+									<span class="ms-sub">{zoningPlain} ({[dossier.zoning, dossier.bldgClass].filter(Boolean).join(' · ')})</span>
+								{/if}
+							</div>
+						</div>
+
+						{#if (!isTenantScopedView && residentialProfile?.energyGrade?.grade) || dossier.activeSidewalkShed || notableSignals.length > 0}
+							<div class="sb-signals" aria-label="Building signals and grades">
+								{#if !isTenantScopedView && residentialProfile?.energyGrade?.grade}
+									{@const eg = residentialProfile.energyGrade}
+									<NycGradePlacard
+										kind="energy"
+										grade={eg.grade!}
+										score={eg.score}
+										date={eg.reportYear}
+									/>
+								{/if}
+								{#if dossier.activeSidewalkShed}
+									{@const shed = dossier.activeSidewalkShed}
+									<a
+										href="/trends#oldest-sheds"
+										class="status-pill tone-shed"
+										use:cite={{
+											source: 'dob_sheds',
+											field: 'Sidewalk shed permit history',
+											detail: `First issued ${formatMonthYear(shed.issuedDate)}, expires ${formatMonthYear(shed.expiredDate)}${shed.renewals && shed.renewals > 1 ? ` · ${shed.renewals} permit cycles` : ''}`
+										}}
+									>
+										Sidewalk shed · {formatShedAge(shed.daysUp)}{shed.renewals && shed.renewals > 2 ? ` (${shed.renewals}×)` : ''}
+									</a>
+								{/if}
+								{#each notableSignals as sig (sig.key)}
+									{#if sig.action === 'safety'}
+										<a href="/trends#safety-corridors" class="ns-pill tone-{sig.tone}" use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}>
+											{sig.label}
+										</a>
+									{:else if sig.action}
+										<button
+											type="button"
+											class="ns-pill tone-{sig.tone} clickable"
+											use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}
+											onclick={() => handleSignalClick(sig)}
+										>
+											{sig.label}
+										</button>
+									{:else}
+										<span class="ns-pill tone-{sig.tone}" use:cite={{ source: sourceForNotableSignal(sig.key), detail: sig.detail }}>
+											{sig.label}
+										</span>
+									{/if}
+								{/each}
+							</div>
+						{/if}
+					</section>
+
+					<!-- Sidebar Card 2: Compact Storefront Occupancy (replaces full-width DOF band) -->
+					{#if isResidentialOnly}
+						<section class="sidebar-card sidebar-res surface" aria-label="{isCivicBuilding ? 'Civic facility' : 'Residential building'} context">
+							<div class="sb-card-head">
+								<span class="rs-tag">{isCivicBuilding ? civicTagLabel : 'Residential Lot'}</span>
+								<a href={currentBlockUrl} class="rs-link">Walk block →</a>
+							</div>
+							<p class="sb-res-copy">
+								No ground-floor commercial storefronts on this {isCivicBuilding ? 'property' : 'building'}.
+								{#if seg.total > 0}
+									Elsewhere on {seg.streetName}: <strong>{seg.total - seg.vacant} of {seg.total} open</strong>{#if seg.vacant > 0}{' '}({seg.vacant} empty){/if}.
+								{:else}
+									Quiet {isCivicBuilding ? 'civic' : 'residential'} stretch of {seg.streetName}.
+								{/if}
+							</p>
+						</section>
+					{:else}
+						<section class="sidebar-card sidebar-occ surface" aria-label="Compact storefront occupancy history">
+							<div class="sb-card-head">
+								<span class="kicker">Occupancy · 2019–{timelineEndYear}{hasLive2026Column ? '*' : ''}</span>
+								{#if buildingTrajectory}
+									<span class="sb-occ-badge tone-{buildingTrajectory.tone}">{buildingTrajectory.badge}</span>
+								{/if}
+							</div>
+							{#if buildingTrajectory?.detail}
+								<p class="sb-occ-detail">{buildingTrajectory.detail}</p>
+							{/if}
+
+							<div
+								class="sb-occ-strip"
+								style="--occ-cols: {timelineYears.length}"
+								role="group"
+								aria-label="Yearly storefront occupancy from 2019 to {timelineEndYear}"
+							>
+								{#each timelineYears as cell (cell.year)}
+									{@const rec = cell.rec}
+									{@const isDrawerYr = unitDrawer?.year === cell.year}
+									{@const yrEvents = yearEventsMap[cell.year] || []}
+									{@const vacPct = rec && rec.total > 0 ? Math.round((rec.vacant / rec.total) * 100) : 0}
+									{@const occPct = rec && rec.total > 0 ? 100 - vacPct : 0}
+									<button
+										type="button"
+										class="sb-yr-col state-{cell.state}"
+										class:drawer-open={isDrawerYr}
+										class:live-pill={cell.isLive}
+										disabled={!rec || rec.units.length === 0}
+										onclick={() => {
+											if (rec && rec.units.length > 0) openUnitDrawer(cell.year, null, 'all');
+										}}
+										use:cite={{
+											source: cell.isLive ? 'live_vacancy_model' : 'dof_storefronts',
+											asOf: cell.isLive ? 'Live reconciled status' : `${cell.year} DOF filing`,
+											detail: cell.isLive
+												? cell.liveDetail || cell.sub
+												: rec
+													? `${cell.year}: ${rec.vacant} of ${rec.total} storefront units filed vacant`
+													: `${cell.year}: No DOF filing recorded`
+										}}
+									>
+										<div class="sb-yr-bar" aria-hidden="true">
+											{#if cell.isLive}
+												<span class="sb-seg live {cell.state}" style="height: 100%"></span>
+											{:else if rec && rec.total > 0}
+												{#if vacPct > 0}
+													<span class="sb-seg vac" style="height: {vacPct}%"></span>
+												{/if}
+												{#if occPct > 0}
+													<span class="sb-seg occ" style="height: {occPct}%"></span>
+												{/if}
+											{:else}
+												<span class="sb-seg empty" style="height: 100%"></span>
+											{/if}
+										</div>
+										<span class="sb-yr-lbl">’{String(cell.year).slice(-2)}{#if cell.isLive}*{/if}</span>
+										<span class="sb-yr-val">
+											{#if cell.isLive}
+												Live
+											{:else if rec}
+												{rec.occupied}/{rec.total}
+											{:else if cell.state === 'dropped'}
+												—
+											{:else}
+												—
+											{/if}
+										</span>
+										{#if yrEvents.length > 0}
+											<span class="sb-yr-dots" title={yrEvents.map((e) => e.label).join(' · ')}>
+												{#each yrEvents.slice(0, 2) as ev}
+													<i class="tick-dot tone-{ev.tone}"></i>
+												{/each}
+											</span>
+										{/if}
+									</button>
+								{/each}
+							</div>
+
+							<div class="sb-occ-foot">
+								<span class="tl-legend compact">
+									<span><i class="sw open"></i>Open</span>
+									<span><i class="sw vacant"></i>Vacant</span>
+									{#if hasLive2026Column}
+										<span><i class="sw live"></i>Live</span>
+									{/if}
+								</span>
+								<span class="sb-occ-hint">Click year</span>
+							</div>
+
+							{#if unitDrawer && drawerYearRec}
+								<div class="unit-drawer in-sidebar" role="region" aria-label="{unitDrawer.year} storefront unit details">
+									<div class="ud-head">
+										<div class="ud-title-group">
+											<span class="ud-kicker">{unitDrawer.year} DOF · {drawerYearRec.total} {drawerYearRec.total === 1 ? 'UNIT' : 'UNITS'}</span>
+											{#if drawerYearRec.vacant > 0 && drawerYearRec.occupied > 0}
+												<div class="ud-filters" role="group" aria-label="Filter units">
+													<button
+														type="button"
+														class="ud-fbtn"
+														class:active={unitDrawer.filter === 'vacant'}
+														onclick={() => (unitDrawer = { ...unitDrawer!, filter: 'vacant', unitIdx: null })}
+													>
+														Vacant ({drawerYearRec.vacant})
+													</button>
+													<button
+														type="button"
+														class="ud-fbtn"
+														class:active={unitDrawer.filter === 'all'}
+														onclick={() => (unitDrawer = { ...unitDrawer!, filter: 'all', unitIdx: null })}
+													>
+														All ({drawerYearRec.total})
+													</button>
+												</div>
+											{/if}
+										</div>
+										<button
+											type="button"
+											class="ud-close"
+											onclick={() => (unitDrawer = null)}
+											aria-label="Close unit details"
+										>
+											×
+										</button>
+									</div>
+
+									<div class="ud-list">
+										{#each drawerUnits as { u, idx }}
+											{@const track = unitTrackRecord(u.address, unitDrawer.year)}
+											<div
+												class="ud-row"
+												class:vac={u.vacant}
+												class:highlighted={unitDrawer.unitIdx === idx}
+											>
+												<div class="ud-main">
+													<span class="ud-dot" class:vac={u.vacant}></span>
+													<strong class="ud-addr">{u.address || dossier.address}</strong>
+													<span class="ud-pill" class:vac={u.vacant}>{u.vacant ? 'Vacant' : 'Open'}</span>
+													{#if u.construction}
+														<span class="ud-flag">Constr.</span>
+													{/if}
+												</div>
+												<div class="ud-meta">
+													{#if !u.vacant && u.activity && u.activity !== 'Commercial'}
+														<span>{u.activity}</span>
+													{:else if u.vacant && u.activity && u.activity !== 'No business reported' && u.activity !== 'Commercial'}
+														<span>Prior: {u.activity}</span>
+													{/if}
+													{#if u.leaseExpiry}
+														<span>Lease {u.vacant ? 'ended' : 'thru'} {formatMonthYear(u.leaseExpiry)}</span>
+													{/if}
+													{#if track}
+														<span class="ud-track" class:vac={u.vacant}>{track}</span>
+													{/if}
+												</div>
+											</div>
+										{/each}
+									</div>
+									<button type="button" class="ud-jump sidebar-jump" onclick={jumpToFullDofHistory}>
+										All 2019–{latestDofYear} tax roll filings ↓
+									</button>
+								</div>
+							{/if}
+
+							{#if leaseCardContext.eligible && !leaseCardContext.shouldShow}
+								<button
+									type="button"
+									class="sb-lease-check"
+									onclick={openLeaseCheckFromSidebar}
+								>
+									<span>Commercial lease listings</span>
+									<span>Check anyway →</span>
+								</button>
+							{/if}
+						</section>
+					{/if}
+
+					<!-- Sidebar Card 3: Official NYC Public Records -->
+					<section class="sidebar-card sidebar-records surface" aria-label="Official NYC public records">
+						<span class="kicker">NYC Public Records</span>
+						<div class="sb-rec-links">
+							{#if dossier.lat && dossier.lng}
+								<a
+									href="https://1940s.nyc/map#17.5/{dossier.lat.toFixed(5)}/{dossier.lng.toFixed(5)}"
+									target="_blank"
+									rel="noopener noreferrer"
+									title="View 1940s NYC Dept. of Records archival tax photo for this lot"
+								>
+									1940s Photo ↗
+								</a>
+							{/if}
+							<a
+								href="https://whoownswhat.justfix.org/en/bbl/{dossier.bbl}"
+								target="_blank"
+								rel="noopener noreferrer"
+								title="JustFix Who Owns What landlord & HPD history"
+							>
+								Who Owns What ↗
+							</a>
+							<a
+								href="https://zola.planning.nyc.gov/l/lot/{dossier.bbl[0]}/{dossier.block}/{dossier.lot}"
+								target="_blank"
+								rel="noopener noreferrer"
+							>
+								NYC ZoLa ↗
+							</a>
+							<a href={acrisSearchUrl} target="_blank" rel="noopener noreferrer">
+								ACRIS Deeds ↗
+							</a>
+							<a href={nycBisUrl} target="_blank" rel="noopener noreferrer">
+								DOB Info ↗
+							</a>
+							{#if buildingMapsUrl}
+								<a href={buildingMapsUrl} target="_blank" rel="noopener noreferrer">
+									Google Maps ↗
+								</a>
+							{/if}
+							{#if dossier.lat && dossier.lng}
+								<a
+									href={streetViewUrl(dossier.lat, dossier.lng, {
+										panoId: dossier.streetViewPanoId,
+										heading: dossier.streetViewHeading,
+										pitch: dossier.streetViewPitch,
+										cameraLat: dossier.streetViewCameraLat,
+										cameraLng: dossier.streetViewCameraLng
+									})}
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									Street View ↗
+								</a>
+							{/if}
+							{#if dossier.councilDistrict}
+								<a href="/district/{dossier.councilDistrict}">
+									Council Dist. {dossier.councilDistrict} →
+								</a>
+							{/if}
+						</div>
+					</section>
+				</aside>
+			</div>
 
 			{#if isDiningBuilding && nearbyDiningSpots.length > 0}
 				<section class="nearby-dining-strip surface" aria-label="Nearby notable dining">
@@ -6985,11 +7239,11 @@
 	}
 
 	.bldg-body {
-		padding-top: 18px;
-		padding-bottom: 44px;
+		padding-top: 14px;
+		padding-bottom: 40px;
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
+		gap: 12px;
 	}
 
 	/* Top Nav Strip: Back to Block + Door-to-Door Sidewalk Stepper */
@@ -7103,15 +7357,122 @@
 		opacity: 1;
 	}
 
-	.hero-tenants-bar {
+	/* Storefronts, Dining & Lineage Spotlight Card */
+	.storefront-spotlight {
+		padding: 14px 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+
+	.spot-featured-row {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 12px;
+		flex-wrap: wrap;
+	}
+
+	.sfr-left {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		min-width: 0;
+		flex: 1;
+	}
+
+	.sfr-title-row {
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
-		gap: 8px 12px;
-		padding: 9px 14px 9px 16px;
-		border-radius: var(--radius-sm, 8px);
+		gap: 7px;
+	}
+
+	.sfr-name {
+		font-size: 16px;
+		font-weight: 700;
+		letter-spacing: -0.015em;
+		color: var(--ink);
+		line-height: 1.2;
+	}
+
+	.sfr-cat {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
+	}
+
+	.sfr-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		flex: none;
+	}
+
+	.sfr-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 5px 10px;
+		border-radius: 6px;
 		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		text-decoration: none;
+		white-space: nowrap;
+		transition: border-color 0.12s ease, background 0.12s ease;
+	}
+
+	.sfr-btn:hover {
+		border-color: var(--ink);
 		background: var(--panel);
+	}
+
+	.sfr-btn.primary {
+		background: var(--ink);
+		border-color: var(--ink);
+		color: #ffffff;
+	}
+
+	.sfr-btn.primary:hover {
+		background: #2b2b29;
+	}
+
+	.spot-chips-block {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.spot-former-row {
+		padding-top: 10px;
+		border-top: 1px dashed var(--rule);
+		width: 100%;
+	}
+
+	.spot-footer-row {
+		display: flex;
+		justify-content: flex-end;
+	}
+
+	.storefront-spotlight .htb-rail-wrap:first-child,
+	.storefront-spotlight .spot-former-row:first-child {
+		padding-top: 0;
+		border-top: none;
+	}
+
+	.era-section.in-spotlight {
+		margin-top: 0;
+		padding-top: 10px;
+		border-top: 1px dashed var(--rule);
+	}
+
+	.storefront-spotlight .era-section.in-spotlight:first-child {
+		padding-top: 0;
+		border-top: none;
 	}
 
 	.htb-group {
@@ -7201,13 +7562,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-		padding-top: 8px;
+		padding-top: 10px;
 		border-top: 1px dashed var(--rule);
-	}
-
-	.htb-rail-wrap.solo {
-		padding-top: 0;
-		border-top: none;
 	}
 
 	.htb-rail-head {
@@ -7308,10 +7664,6 @@
 	.rf-link.muted {
 		color: var(--ink-muted);
 		font-weight: 500;
-	}
-
-	.notable-strip.in-details {
-		margin-top: 2px;
 	}
 
 	.htb-rail-stat {
@@ -7604,14 +7956,12 @@
 		background: var(--amber);
 	}
 
-	.block-context-note {
-		margin: -2px 0 2px;
-		display: flex;
+	.block-context-inline {
+		display: inline-flex;
 		align-items: center;
-		gap: 7px;
+		gap: 6px;
 		font-size: 12px;
 		color: var(--muted);
-		line-height: 1.35;
 	}
 
 	.bc-dot {
@@ -7622,16 +7972,20 @@
 		background: var(--muted);
 	}
 
-	.block-context-note.tone-better .bc-dot {
+	.block-context-inline.tone-better .bc-dot {
 		background: var(--green);
 	}
 
-	.block-context-note.tone-worse .bc-dot {
+	.block-context-inline.tone-worse .bc-dot {
 		background: var(--red);
 	}
 
-	.block-context-note.tone-mixed .bc-dot {
+	.block-context-inline.tone-mixed .bc-dot {
 		background: var(--amber);
+	}
+
+	.block-context-inline.tone-slate .bc-dot {
+		background: #475f78;
 	}
 
 	.ms-plain {
@@ -7683,23 +8037,6 @@
 		color: var(--ink);
 	}
 
-	.res-strip {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		flex-wrap: wrap;
-		padding: 12px 16px;
-	}
-
-	.rs-left {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		flex-wrap: wrap;
-		min-width: 0;
-	}
-
 	.rs-tag {
 		font-family: var(--font-mono);
 		font-size: 10px;
@@ -7714,17 +8051,6 @@
 		white-space: nowrap;
 	}
 
-	.rs-copy {
-		font-size: 12.5px;
-		color: var(--muted);
-		line-height: 1.45;
-	}
-
-	.rs-copy strong {
-		color: var(--ink);
-		font-weight: 600;
-	}
-
 	.rs-link {
 		font-family: var(--font-mono);
 		font-size: 11px;
@@ -7736,13 +8062,6 @@
 
 	.rs-link:hover {
 		color: var(--accent);
-	}
-
-	.rs-btn {
-		background: none;
-		border: none;
-		padding: 0;
-		cursor: pointer;
 	}
 
 	.status-pill.tone-listing {
@@ -7763,12 +8082,6 @@
 		border: 1px solid var(--rule);
 	}
 
-	.status-pill.tone-listing-specs {
-		background: #fefce8;
-		color: #713f12;
-		border: 1px solid rgba(161, 98, 7, 0.24);
-	}
-
 	.xr-full-link {
 		display: inline-block;
 		margin-top: 4px;
@@ -7783,37 +8096,317 @@
 		color: var(--accent);
 	}
 
-	/* 1. Editorial 2-Column Hero */
-	.hero-split {
+	/* 1. Full-Width Editorial Header */
+	.bldg-header {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		min-width: 0;
+	}
+
+	/* 2. Full-Width Visual Mosaic Showcase */
+	.bldg-showcase {
+		width: 100%;
+		min-width: 0;
+	}
+
+	/* 3. Asymmetric 2-Column Workspace + Sticky Right Dossier Sidebar */
+	.bldg-workspace {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 480px;
-		grid-template-rows: auto 1fr;
-		grid-template-areas:
-			'head media'
-			'details media';
-		gap: 10px 20px;
+		grid-template-columns: minmax(0, 1fr) 356px;
+		gap: 20px;
 		align-items: start;
 	}
 
-	.hero-header {
-		grid-area: head;
+	.bldg-main {
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
+		gap: 12px;
 		min-width: 0;
 	}
 
-	.hero-details {
-		grid-area: details;
+	.bldg-sidebar {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+		min-width: 0;
+		position: sticky;
+		top: 68px;
+		align-self: start;
+	}
+
+	.sidebar-card {
+		padding: 13px 15px;
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
-		min-width: 0;
 	}
 
-	.hero-media {
-		grid-area: media;
+	.sb-card-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
+	.sb-bbl {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		color: var(--muted-light);
+		letter-spacing: 0.03em;
+	}
+
+	.sb-signals {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		padding-top: 10px;
+		border-top: 1px solid var(--rule);
+	}
+
+	.sb-res-copy {
+		margin: 0;
+		font-size: 12.5px;
+		line-height: 1.48;
+		color: var(--muted);
+	}
+
+	.sb-res-copy strong {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	/* Compact Sidebar Occupancy Spark-Bar Widget */
+	.sb-occ-badge {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 700;
+		padding: 1.5px 7px;
+		border-radius: 4px;
+		background: var(--quiet);
+		color: var(--ink);
+	}
+
+	.sb-occ-badge.tone-better {
+		background: var(--green-bg);
+		color: var(--green);
+	}
+
+	.sb-occ-badge.tone-worse {
+		background: var(--red-bg);
+		color: var(--red);
+	}
+
+	.sb-occ-badge.tone-chronic {
+		background: #fce8eb;
+		color: #8f1422;
+	}
+
+	.sb-occ-detail {
+		margin: -4px 0 0;
+		font-size: 11.5px;
+		line-height: 1.4;
+		color: var(--muted);
+	}
+
+	.sb-occ-strip {
+		display: grid;
+		grid-template-columns: repeat(var(--occ-cols, 7), minmax(0, 1fr));
+		gap: 4px;
+	}
+
+	.sb-yr-col {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 3px;
+		padding: 5px 2px 4px;
+		border-radius: 6px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		cursor: pointer;
 		min-width: 0;
+		transition: border-color 0.12s ease, background 0.12s ease;
+	}
+
+	.sb-yr-col:hover:not(:disabled) {
+		border-color: var(--ink);
+		background: var(--panel);
+	}
+
+	.sb-yr-col:disabled {
+		cursor: default;
+		opacity: 0.72;
+	}
+
+	.sb-yr-col.drawer-open {
+		border-color: var(--ink);
+		background: var(--panel);
+		box-shadow: 0 0 0 1px var(--ink);
+	}
+
+	.sb-yr-col.live-pill {
+		border-color: rgba(14, 124, 79, 0.28);
+		background: #f5fbf8;
+	}
+
+	.sb-yr-bar {
+		width: 14px;
+		height: 24px;
+		border-radius: 3px;
+		background: #e7e5e0;
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+		justify-content: flex-end;
+	}
+
+	.sb-seg {
+		display: block;
+		width: 100%;
+	}
+
+	.sb-seg.occ {
+		background: #1b8057;
+	}
+
+	.sb-seg.vac {
+		background: #d9381e;
+	}
+
+	.sb-seg.live {
+		background: #0d9488;
+	}
+
+	.sb-seg.live.live-closed {
+		background: #c4281c;
+	}
+
+	.sb-seg.live.live-mixed {
+		background: #c27803;
+	}
+
+	.sb-seg.live.live-redev {
+		background: #64748b;
+	}
+
+	.sb-seg.empty {
+		background: transparent;
+	}
+
+	.sb-yr-lbl {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 700;
+		color: var(--ink);
+		line-height: 1;
+	}
+
+	.sb-yr-val {
+		font-family: var(--font-mono);
+		font-size: 9px;
+		font-weight: 600;
+		color: var(--muted);
+		line-height: 1;
+	}
+
+	.sb-yr-col.state-open .sb-yr-val {
+		color: var(--green);
+	}
+
+	.sb-yr-col.state-vacant .sb-yr-val {
+		color: var(--red);
+	}
+
+	.sb-yr-dots {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		height: 5px;
+	}
+
+	.sb-occ-foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.sb-occ-hint {
+		font-family: var(--font-mono);
+		font-size: 9.5px;
+		color: var(--muted-light);
+	}
+
+	.sb-lease-check {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		width: 100%;
+		padding: 8px 10px;
+		margin-top: 2px;
+		border-radius: 6px;
+		border: 1px dashed var(--line);
+		background: var(--page);
+		color: var(--ink-soft);
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 600;
+		cursor: pointer;
+		transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+	}
+
+	.sb-lease-check:hover {
+		border-color: var(--ink);
+		border-style: solid;
+		background: var(--panel);
+		color: var(--ink);
+	}
+
+	.unit-drawer.in-sidebar {
+		padding: 9px 10px;
+		gap: 7px;
+	}
+
+	.unit-drawer.in-sidebar .ud-row {
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 4px;
+		padding: 6px 8px;
+	}
+
+	.ud-jump.sidebar-jump {
+		align-self: flex-start;
+		padding: 2px 0 0;
+	}
+
+	/* Sidebar Official NYC Records */
+	.sb-rec-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.sb-rec-links a {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		font-weight: 500;
+		color: var(--ink-soft);
+		text-decoration: none;
+		padding: 4px 8px;
+		border-radius: 5px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+	}
+
+	.sb-rec-links a:hover {
+		border-color: var(--ink);
+		color: var(--ink);
+		background: var(--panel);
 	}
 
 	.back-link {
@@ -8297,17 +8890,18 @@
 	}
 
 	.story-box {
-		padding: 12px 14px;
+		padding: 11px 14px;
 		background: var(--panel);
 		border: 1px solid var(--rule);
 		border-left: 3px solid var(--ink);
 		border-radius: var(--radius-sm);
 		display: flex;
 		flex-direction: column;
-		gap: 5px;
+		gap: 6px;
 	}
 
 	.story-box p {
+		margin: 0;
 		font-size: 13px;
 		line-height: 1.48;
 		color: var(--ink-soft);
@@ -8352,10 +8946,6 @@
 
 	.story-box.status-redev .fn-kicker {
 		color: #354f69;
-	}
-
-	.block-context-note.tone-slate .bc-dot {
-		background: #475f78;
 	}
 
 	.story-box.ai-loading {
@@ -8707,9 +9297,9 @@
 
 	.mini-specs {
 		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 10px 16px;
-		padding: 4px 14px 4px 17px;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 11px 14px;
+		padding: 0;
 	}
 
 	.ms-cell {
@@ -8737,82 +9327,10 @@
 		text-overflow: ellipsis;
 	}
 
-	.ext-links {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 14px;
-		margin-top: 2px;
-	}
-
-	.ext-links a {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--muted);
-		text-decoration: none;
-	}
-
-	.ext-links a:hover {
-		color: var(--accent);
-	}
-
-	/* 2. Visual Storefront Occupancy & Trajectory Chart */
-	.timeline-card {
-		padding: 14px 16px;
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-	}
-
-	.tl-head {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: 12px;
-		flex-wrap: wrap;
-	}
-
-	.tl-title-wrap {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	.tl-verdict {
-		display: flex;
-		align-items: baseline;
-		flex-wrap: wrap;
-		gap: 8px;
-		font-size: 12.5px;
-		color: var(--ink-soft);
-	}
-
-	.tl-verdict strong {
-		font-family: var(--font-mono);
-		font-size: 12px;
-		font-weight: 700;
-	}
-
-	.tl-verdict.tone-better strong {
-		color: var(--green);
-	}
-
-	.tl-verdict.tone-worse strong {
-		color: var(--red);
-	}
-
-	.tl-verdict.tone-chronic strong {
-		color: #8f1422;
-	}
-
-	.tl-verdict.tone-steady strong {
-		color: var(--ink);
-	}
-
 	.tl-legend {
 		display: inline-flex;
 		align-items: center;
-		gap: 12px;
+		gap: 10px;
 		font-family: var(--font-mono);
 		font-size: 10px;
 		color: var(--muted);
@@ -8837,142 +9355,6 @@
 
 	.sw.vacant {
 		background: var(--red);
-	}
-
-	.tl-click-hint {
-		padding-left: 6px;
-		border-left: 1px solid var(--rule);
-		color: var(--muted-light);
-	}
-
-	.timeline-card.compact-strip {
-		padding: 12px 16px;
-		gap: 10px;
-	}
-
-	.occ-pill-strip {
-		display: grid;
-		grid-template-columns: repeat(var(--occ-cols, 7), minmax(0, 1fr));
-		gap: 6px;
-	}
-
-	.occ-pill {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		padding: 6px 8px;
-		border-radius: 7px;
-		border: 1px solid var(--rule);
-		background: var(--page);
-		text-align: left;
-		cursor: pointer;
-		min-width: 0;
-		transition: border-color 0.12s ease, background 0.12s ease;
-	}
-
-	.occ-pill:hover:not(:disabled) {
-		border-color: var(--ink);
-		background: var(--panel);
-	}
-
-	.occ-pill:disabled {
-		cursor: default;
-		opacity: 0.78;
-	}
-
-	.occ-pill.drawer-open {
-		border-color: var(--ink);
-		background: var(--panel);
-		box-shadow: 0 0 0 1px var(--ink);
-	}
-
-	.occ-pill.live-pill {
-		border-color: rgba(14, 124, 79, 0.28);
-		background: #f5fbf8;
-	}
-
-	.op-top {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 4px;
-	}
-
-	.op-yr {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 700;
-		color: var(--ink);
-	}
-
-	.op-dots {
-		display: inline-flex;
-		align-items: center;
-		gap: 2.5px;
-	}
-
-	.op-bar {
-		width: 100%;
-		height: 6px;
-		border-radius: 99px;
-		background: #e7e5e0;
-		overflow: hidden;
-		display: flex;
-	}
-
-	.op-seg {
-		display: block;
-		height: 100%;
-	}
-
-	.op-seg.occ {
-		background: #1b8057;
-	}
-
-	.op-seg.vac {
-		background: #d9381e;
-	}
-
-	.op-seg.live {
-		background: #0d9488;
-	}
-
-	.op-seg.live.live-closed {
-		background: #c4281c;
-	}
-
-	.op-seg.live.live-mixed {
-		background: #c27803;
-	}
-
-	.op-seg.live.live-redev {
-		background: #64748b;
-	}
-
-	.op-seg.empty {
-		background: transparent;
-	}
-
-	.op-sub {
-		font-family: var(--font-mono);
-		font-size: 9.5px;
-		font-weight: 600;
-		color: var(--muted);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
-	.occ-pill.state-open .op-sub {
-		color: var(--green);
-	}
-
-	.occ-pill.state-vacant .op-sub {
-		color: var(--red);
-	}
-
-	.occ-pill.state-mixed .op-sub {
-		color: var(--ink);
 	}
 
 	/* Inline Unit Breakdown Drawer (opens on demand when clicking any year pill) */
@@ -9294,12 +9676,6 @@
 
 	.hg-chip.danger span {
 		color: var(--red);
-	}
-
-	.ext-links.under-media {
-		margin-top: 8px;
-		padding-top: 0;
-		border-top: 0;
 	}
 
 	.evidence-card {
@@ -10206,26 +10582,26 @@
 		background: rgba(220, 38, 38, 0.08);
 	}
 
-	@media (max-width: 960px) {
-		.hero-split {
+	@media (max-width: 1020px) {
+		.bldg-workspace {
 			grid-template-columns: 1fr;
-			grid-template-rows: auto;
-			grid-template-areas:
-				'head'
-				'media'
-				'details';
+			gap: 14px;
+		}
+		.bldg-sidebar {
+			position: static;
+			display: grid;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
 			gap: 12px;
-		}
-		.loading-hero {
-			grid-template-columns: 1fr;
-		}
-		.occ-pill-strip {
-			grid-template-columns: repeat(4, minmax(0, 1fr));
-			gap: 5px;
 		}
 		.ev-row {
 			flex-direction: column;
 			gap: 3px;
+		}
+	}
+
+	@media (max-width: 720px) {
+		.bldg-sidebar {
+			grid-template-columns: 1fr;
 		}
 	}
 
@@ -10239,14 +10615,6 @@
 	.owner-link:hover {
 		color: var(--accent);
 		border-bottom-color: var(--accent);
-	}
-
-	.notable-strip {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 6px;
-		margin-top: 8px;
 	}
 
 	.ns-pill {
@@ -10390,13 +10758,13 @@
 	}
 
 	.story-foot {
-		margin-top: 10px;
-		padding-top: 8px;
-		border-top: 1px solid var(--rule);
+		margin-top: 2px;
+		padding-top: 0;
+		border-top: 0;
 		display: flex;
 		align-items: flex-start;
 		justify-content: space-between;
-		gap: 10px 14px;
+		gap: 8px 14px;
 		flex-wrap: wrap;
 	}
 
@@ -10434,59 +10802,6 @@
 		color: var(--ink-soft);
 		font-size: 9.5px;
 		font-weight: 600;
-	}
-
-	.more-records-disclosure {
-		position: relative;
-		display: inline-block;
-	}
-
-	.more-records-disclosure summary {
-		list-style: none;
-		cursor: pointer;
-		color: var(--muted);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 500;
-	}
-
-	.more-records-disclosure summary::-webkit-details-marker {
-		display: none;
-	}
-
-	.more-records-disclosure summary:hover {
-		color: var(--ink);
-	}
-
-	.mrd-menu {
-		position: absolute;
-		right: 0;
-		top: calc(100% + 6px);
-		z-index: 30;
-		min-width: 170px;
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		padding: 6px;
-		border-radius: 8px;
-		border: 1px solid var(--rule);
-		background: #ffffff;
-		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-	}
-
-	.mrd-menu a {
-		padding: 5px 8px;
-		border-radius: 5px;
-		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--ink-soft);
-		text-decoration: none;
-		white-space: nowrap;
-	}
-
-	.mrd-menu a:hover {
-		background: var(--quiet);
-		color: var(--ink);
 	}
 
 	.nearby-dining-strip {
@@ -10598,12 +10913,6 @@
 		.mini-specs {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 			gap: 10px 14px;
-		}
-		.occ-ratio {
-			font-size: 9.5px;
-			max-width: 100%;
-			overflow: hidden;
-			text-overflow: ellipsis;
 		}
 		.ev-tabs {
 			flex-wrap: nowrap;

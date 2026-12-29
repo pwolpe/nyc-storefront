@@ -12,6 +12,7 @@
 		suggestions: SuggestedBuildingQuestion[];
 		buildContext: () => string;
 		proseTargets?: ProseLinkTarget[];
+		docked?: boolean;
 	}
 
 	let {
@@ -22,7 +23,8 @@
 		placeholder = 'Ask about debt, permits, tenants, history, or asking rent…',
 		suggestions,
 		buildContext,
-		proseTargets = []
+		proseTargets = [],
+		docked = false
 	}: Props = $props();
 
 	let query = $state('');
@@ -121,6 +123,7 @@
 
 <div
 	class="ask-box"
+	class:is-docked={docked}
 	bind:this={boxEl}
 	role="region"
 	aria-label="Ask AI about {focusLabel || address}"
@@ -132,15 +135,20 @@
 		}
 	}}
 >
-	<div class="ask-top">
-		<span class="ask-kicker">
-			<span class="ask-spark" aria-hidden="true">✦</span>
-			{focusLabel ? `Ask about ${focusLabel}` : 'Ask this building'}
-		</span>
-		<span class="ask-sub">NYC records + live web</span>
-	</div>
+	{#if !docked}
+		<div class="ask-top">
+			<span class="ask-kicker">
+				<span class="ask-spark" aria-hidden="true">✦</span>
+				{focusLabel ? `Ask about ${focusLabel}` : 'Ask this building'}
+			</span>
+			<span class="ask-sub">NYC records + live web</span>
+		</div>
+	{/if}
 
 	<form class="ask-form" onsubmit={handleSubmit}>
+		{#if docked}
+			<span class="ask-spark docked-spark" aria-hidden="true">✦</span>
+		{/if}
 		<input
 			type="text"
 			bind:value={query}
@@ -211,18 +219,50 @@
 <style>
 	.ask-box {
 		border: 1px solid var(--rule, rgba(24, 24, 27, 0.14));
-		border-radius: var(--radius-sm, 8px);
-		background: var(--surface, #ffffff);
-		padding: 10px 14px 11px 16px;
+		border-radius: var(--radius-lg, 12px);
+		background: var(--panel, #ffffff);
+		box-shadow: var(--shadow-sm, 0 1px 2px rgba(17, 17, 17, 0.05));
+		padding: 13px 15px;
 		display: flex;
 		flex-direction: column;
-		gap: 7px;
+		gap: 8px;
 		transition: border-color 0.14s ease, box-shadow 0.14s ease;
 	}
 
 	.ask-box:focus-within {
 		border-color: rgba(24, 24, 27, 0.32);
 		box-shadow: 0 2px 8px rgba(17, 17, 17, 0.06);
+	}
+
+	.ask-box.is-docked {
+		border: none;
+		border-top: 1px solid var(--rule);
+		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
+		padding: 8px 0 0;
+		margin-top: 2px;
+		gap: 6px;
+	}
+
+	.ask-box.is-docked:focus-within {
+		border-color: var(--rule);
+		box-shadow: none;
+	}
+
+	.ask-box.is-docked .ask-form {
+		background: var(--page, #f8f8f7);
+		border-color: var(--rule, rgba(24, 24, 27, 0.14));
+		padding: 3px 4px 3px 10px;
+	}
+
+	.ask-box.is-docked .ask-form:focus-within {
+		background: #ffffff;
+		border-color: var(--ink);
+	}
+
+	.docked-spark {
+		margin-right: 2px;
 	}
 
 	.ask-top {

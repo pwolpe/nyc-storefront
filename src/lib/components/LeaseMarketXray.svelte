@@ -49,6 +49,7 @@
 		managingAgentHref?: string | null;
 		ownerName?: string | null;
 		offMarketHints?: string[];
+		hidePhotoStrip?: boolean;
 		onRun: () => void;
 		onEnrich?: () => void;
 	}
@@ -82,6 +83,7 @@
 		managingAgentHref = null,
 		ownerName = null,
 		offMarketHints = [],
+		hidePhotoStrip = false,
 		onRun,
 		onEnrich
 	}: Props = $props();
@@ -755,7 +757,7 @@
 						<p class="lx-summary">{data.candidates[0].snippet}</p>
 					{/if}
 
-					{#if visiblePhotos.length > 0}
+					{#if !hidePhotoStrip && visiblePhotos.length > 0}
 						<div class="lx-photos-wrap" class:has-scroll={visiblePhotos.length > 4}>
 							<div class="lx-photos" role="list" aria-label="Listing interior and storefront photos">
 								{#each visiblePhotos as photo, idx (photo.url)}

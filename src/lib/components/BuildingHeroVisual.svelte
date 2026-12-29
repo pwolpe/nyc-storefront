@@ -75,6 +75,8 @@
 	const activeListingPhoto = $derived(
 		visibleListingPhotos[listingPhotoIdx] ?? visibleListingPhotos[0] ?? null
 	);
+	let listingLightboxIdx = $state<number | null>(null);
+	let preferredMapMode = $state<'parcel' | 'aerial'>('aerial');
 
 	const hasVacantStorefront = $derived(
 		(dossier.dofHistory[0]?.vacant ?? 0) > 0 ||
@@ -99,6 +101,7 @@
 		void _bbl;
 		listingPhotoIdx = 0;
 		brokenListingPhotoUrls = {};
+		listingLightboxIdx = null;
 	});
 
 	$effect(() => {
@@ -119,6 +122,12 @@
 	function stepListingPhoto(delta: number) {
 		if (visibleListingPhotos.length <= 1) return;
 		listingPhotoIdx = (listingPhotoIdx + delta + visibleListingPhotos.length) % visibleListingPhotos.length;
+	}
+
+	function stepListingLightbox(delta: number) {
+		if (listingLightboxIdx === null || visibleListingPhotos.length <= 1) return;
+		listingLightboxIdx =
+			(listingLightboxIdx + delta + visibleListingPhotos.length) % visibleListingPhotos.length;
 	}
 
 	let mode = $state<ViewMode>(
@@ -222,6 +231,9 @@
 		userPickedMode = true;
 		heroHoldActive = false;
 		crossfadeUnderlaySrc = null;
+		if (next === 'parcel' || next === 'aerial') {
+			preferredMapMode = next;
+		}
 		mode = next;
 	}
 
@@ -350,13 +362,16 @@
 		return () => controller.abort();
 	});
 
+	let heroVisualEl = $state<HTMLDivElement | null>(null);
 	let lastHandledHistoricNonce = 0;
 	$effect(() => {
 		const n = focusHistoricNonce;
 		if (n > 0 && n !== lastHandledHistoricNonce && historicPhoto?.available && historicPhoto.imageUrl) {
 			lastHandledHistoricNonce = n;
+			userPickedMode = true;
 			mode = 'compare';
 			wipePct = 62;
+			heroVisualEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 		}
 	});
 
@@ -1084,6 +1099,174 @@
 		}
 	});
 
+	const aerialPreview = $derived.by(() => {
+		if (dossier.lat === null || dossier.lng === null) return null;
+		const zoom = 18;
+		const n = Math.pow(2, zoom);
+		const latRad = (dossier.lat * Math.PI) / 180;
+		const xFloat = ((dossier.lng + 180) / 360) * n;
+		const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+		const cx = Math.floor(xFloat);
+		const cy = Math.floor(yFloat);
+		const fracX = xFloat - cx;
+		const fracY = yFloat - cy;
+		const tiles: Array<{ key: string; url: string }> = [];
+		for (let dy = -1; dy <= 1; dy++) {
+			for (let dx = -1; dx <= 1; dx++) {
+				tiles.push({
+					key: `${cx + dx}:${cy + dy}`,
+					url: `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${cy + dy}/${cx + dx}`
+				});
+			}
+		}
+		return {
+			tiles,
+			offsetX: Math.round(256 + fracX * 256),
+			offsetY: Math.round(256 + fracY * 256)
+		};
+	});
+
+	type FixedRailSlot =
+		| {
+				key: string;
+				kind: 'listing';
+				src: string;
+				alt: string;
+				title: string;
+				sub: string;
+				active: boolean;
+		  }
+		| {
+				key: string;
+				kind: 'street';
+				src: string;
+				alt: string;
+				title: string;
+				sub: string;
+				active: boolean;
+		  }
+		| {
+				key: string;
+				kind: 'live';
+				src: string;
+				alt: string;
+				title: string;
+				sub: string;
+				active: boolean;
+		  }
+		| {
+				key: string;
+				kind: 'compare';
+				src: string;
+				alt: string;
+				title: string;
+				sub: string;
+				active: boolean;
+		  }
+		| {
+				key: string;
+				kind: 'map';
+				title: string;
+				sub: string;
+				active: boolean;
+		  };
+
+	const railSlots = $derived.by<FixedRailSlot[]>(() => {
+		const out: FixedRailSlot[] = [];
+
+		const pushListingSlot = () => {
+			if (visibleListingPhotos.length === 0) return;
+			const first = visibleListingPhotos[0];
+			out.push({
+				key: 'slot:listing',
+				kind: 'listing',
+				src: cachedListingPhotoSrc(first.url),
+				alt: first.alt || `Commercial listing photo of ${dossier.address}`,
+				title:
+					visibleListingPhotos.length === 1
+						? 'Listing Photo'
+						: `Listing (${visibleListingPhotos.length})`,
+				sub: listingBroker || 'For lease',
+				active: mode === 'listing'
+			});
+		};
+
+		if (shouldDefaultToListing) pushListingSlot();
+
+		if (hasStreetTab) {
+			out.push({
+				key: 'slot:street',
+				kind: 'street',
+				src: svImageSrc,
+				alt: `Street View facade of ${dossier.address}`,
+				title: 'Street View',
+				sub: shortCaptureDate || 'Facade',
+				active: mode === 'street'
+			});
+		}
+
+		if (placePhotoSrc) {
+			const bizName =
+				(effectiveLivePlaceMeta &&
+					(cleanPlaceDisplayName(effectiveLivePlaceMeta.name) || effectiveLivePlaceMeta.name)) ||
+				'Storefront';
+			const ratingBit = effectiveLivePlaceMeta?.rating
+				? ` · ${effectiveLivePlaceMeta.rating.toFixed(1)}★`
+				: '';
+			out.push({
+				key: 'slot:live',
+				kind: 'live',
+				src: placePhotoSrc,
+				alt: `Live photo of ${bizName}`,
+				title: 'Live Photo',
+				sub: `${bizName}${ratingBit}`,
+				active: mode === 'live'
+			});
+		}
+
+		if (!shouldDefaultToListing) pushListingSlot();
+
+		if (hasCompareTab && historicPhoto?.imageUrl) {
+			out.push({
+				key: 'slot:compare',
+				kind: 'compare',
+				src: historicPhoto.imageUrl,
+				alt: `1980s NYC Municipal Archives tax photo of ${dossier.address}`,
+				title: `${historicPhoto.yearLabel || '1980s'} ↔ Now`,
+				sub: 'Tax photo slider',
+				active: mode === 'compare'
+			});
+		}
+
+		if (dossier.lat !== null && dossier.lng !== null && aerialPreview) {
+			out.push({
+				key: 'slot:map',
+				kind: 'map',
+				title: 'Map & Aerial',
+				sub: mode === 'parcel' ? 'Surveyed lot' : 'Satellite + parcel',
+				active: mode === 'parcel' || mode === 'aerial'
+			});
+		}
+
+		return out;
+	});
+
+	function handleRailSlotClick(slot: FixedRailSlot) {
+		if (slot.kind === 'listing') {
+			selectMode('listing');
+		} else if (slot.kind === 'street') {
+			selectMode('street');
+		} else if (slot.kind === 'live') {
+			selectMode('live');
+		} else if (slot.kind === 'compare') {
+			if (mode !== 'compare') wipePct = 55;
+			selectMode('compare');
+		} else if (slot.kind === 'map') {
+			if (mode === 'parcel' || mode === 'aerial') return;
+			selectMode(preferredMapMode);
+		}
+	}
+
 	onDestroy(() => {
 		altAbort?.abort();
 		if (crossfadeTimer) clearTimeout(crossfadeTimer);
@@ -1094,119 +1277,17 @@
 	});
 </script>
 
-<div class="hero-visual surface" class:has-audit={showAuditStrip}>
-	<!-- Visual Viewport (100% unobstructed storefront photo / map) -->
-	<div class="hv-frame">
-		<!-- Sleek Mode Switcher -->
+<div
+	class="hero-visual surface"
+	bind:this={heroVisualEl}
+	class:has-audit={showAuditStrip}
+>
+	<div class="hv-stage-layout" class:has-rail={railSlots.length > 1}>
+		<!-- Primary Visual Stage (clean, unobstructed hero viewport) -->
+		<div class="hv-frame">
 		<div class="hv-controls">
-			<div class="hv-tabs" role="tablist" aria-label="Building visual mode">
-				{#if visibleListingPhotos.length > 0 && shouldDefaultToListing}
-					<button
-						type="button"
-						role="tab"
-						aria-selected={mode === 'listing'}
-						class="hv-tab listing-tab"
-						class:active={mode === 'listing'}
-						onclick={() => selectMode('listing')}
-						use:cite={{
-							source: 'context_listings',
-							detail: `${visibleListingPhotos.length} storefront & interior ${visibleListingPhotos.length === 1 ? 'photo' : 'photos'}${listingBroker ? ` via ${listingBroker}` : ''}`,
-							href: listingUrl ?? undefined,
-							hrefLabel: listingBroker ? `Open on ${listingBroker} ↗` : 'Open listing ↗'
-						}}
-					>
-						Listing ({visibleListingPhotos.length})
-					</button>
-				{/if}
-				{#if hasStreetTab}
-					<button
-						type="button"
-						role="tab"
-						aria-selected={mode === 'street'}
-						class="hv-tab"
-						class:active={mode === 'street'}
-						onclick={() => selectMode('street')}
-						use:cite={{
-							source:
-								(activeAlt?.provider ?? effectiveAiSv?.provider) === 'mapillary'
-									? 'mapillary'
-									: (activeAlt?.provider ?? effectiveAiSv?.provider) === 'kartaview'
-										? 'kartaview'
-										: 'google_street_view',
-							detail: shortCaptureDate ? `Captured ${shortCaptureDate}` : 'Street facade view'
-						}}
-					>
-						Street View
-					</button>
-				{/if}
-				{#if placePhotoSrc}
-					<button
-						type="button"
-						role="tab"
-						aria-selected={mode === 'live'}
-						class="hv-tab live-tab"
-						class:active={mode === 'live'}
-						onclick={() => selectMode('live')}
-						use:cite={{
-							source: 'google_places',
-							field: 'places.photos',
-							detail: effectiveLivePlaceMeta?.name ? `Recent business photo for ${effectiveLivePlaceMeta.name}` : 'Recent Google Places photo',
-							href: effectiveLivePlaceMeta?.mapsUrl,
-							hrefLabel: 'Open on Google Maps ↗'
-						}}
-					>
-						<span class="live-tab-dot" aria-hidden="true"></span>
-						Live Photo
-					</button>
-				{/if}
-				{#if visibleListingPhotos.length > 0 && !shouldDefaultToListing}
-					<button
-						type="button"
-						role="tab"
-						aria-selected={mode === 'listing'}
-						class="hv-tab listing-tab"
-						class:active={mode === 'listing'}
-						onclick={() => selectMode('listing')}
-						use:cite={{
-							source: 'context_listings',
-							detail: `${visibleListingPhotos.length} storefront & interior ${visibleListingPhotos.length === 1 ? 'photo' : 'photos'}${listingBroker ? ` via ${listingBroker}` : ''}`,
-							href: listingUrl ?? undefined,
-							hrefLabel: listingBroker ? `Open on ${listingBroker} ↗` : 'Open listing ↗'
-						}}
-					>
-						Listing ({visibleListingPhotos.length})
-					</button>
-				{/if}
-				{#if hasCompareTab}
-					<button
-						type="button"
-						role="tab"
-						aria-selected={mode === 'compare'}
-						class="hv-tab compare-tab"
-						class:active={mode === 'compare'}
-						onclick={() => selectMode('compare')}
-						use:cite={{
-							source: 'archives_1980s',
-							detail: '1980s NYC Municipal Archives tax photo compared against today’s street view',
-							href: historicPhoto?.archiveUrl,
-							hrefLabel: 'View on 80s.nyc ↗'
-						}}
-					>
-						1980s ↔ Now
-					</button>
-				{/if}
-				{#if dossier.lat !== null && dossier.lng !== null}
-					<button
-						type="button"
-						role="tab"
-						aria-selected={mode === 'parcel'}
-						class="hv-tab"
-						class:active={mode === 'parcel'}
-						onclick={() => selectMode('parcel')}
-						use:cite={{ source: 'mappluto', detail: 'NYC tax lot parcel boundary & footprint' }}
-					>
-						Parcel
-					</button>
+			{#if (mode === 'parcel' || mode === 'aerial') && dossier.lat !== null && dossier.lng !== null}
+				<div class="hv-tabs" role="tablist" aria-label="Map layer mode">
 					<button
 						type="button"
 						role="tab"
@@ -1214,12 +1295,23 @@
 						class="hv-tab"
 						class:active={mode === 'aerial'}
 						onclick={() => selectMode('aerial')}
-						use:cite={{ source: 'mappluto', detail: 'NYC orthophoto aerial imagery with lot pin' }}
 					>
 						Aerial
 					</button>
-				{/if}
-			</div>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={mode === 'parcel'}
+						class="hv-tab"
+						class:active={mode === 'parcel'}
+						onclick={() => selectMode('parcel')}
+					>
+						Parcel
+					</button>
+				</div>
+			{:else}
+				<span></span>
+			{/if}
 
 			{#if mode === 'compare' && historicPhoto?.archiveUrl}
 				<a
@@ -1386,6 +1478,25 @@
 						<button type="button" class="hv-alt-btn" onclick={() => stepListingPhoto(1)} aria-label="Next listing photo">
 							Next →
 						</button>
+						<button
+							type="button"
+							class="hv-alt-btn"
+							onclick={() => (listingLightboxIdx = listingPhotoIdx)}
+							aria-label="Open all listing photos in fullscreen gallery"
+						>
+							All ({visibleListingPhotos.length}) ⤢
+						</button>
+					</div>
+				{:else}
+					<div class="hv-listing-nav">
+						<button
+							type="button"
+							class="hv-alt-btn"
+							onclick={() => (listingLightboxIdx = listingPhotoIdx)}
+							aria-label="View listing photo fullscreen"
+						>
+							Expand ⤢
+						</button>
 					</div>
 				{/if}
 			</div>
@@ -1450,6 +1561,96 @@
 		{:else}
 			<div class="hv-empty">Location coordinates unavailable for this BBL</div>
 		{/if}
+		</div>
+
+		{#if railSlots.length > 1}
+			<div class="hv-rail" role="tablist" aria-label="Building visual views">
+				{#each railSlots as slot (slot.key)}
+					<button
+						type="button"
+						role="tab"
+						aria-selected={slot.active}
+						class="hv-rail-card kind-{slot.kind}"
+						class:active={slot.active}
+						onclick={() => handleRailSlotClick(slot)}
+						use:cite={slot.kind === 'listing'
+							? {
+									source: 'context_listings',
+									detail: `${visibleListingPhotos.length} storefront & interior ${visibleListingPhotos.length === 1 ? 'photo' : 'photos'}${listingBroker ? ` via ${listingBroker}` : ''}`,
+									href: listingUrl ?? undefined,
+									hrefLabel: listingBroker ? `Open on ${listingBroker} ↗` : 'Open listing ↗'
+								}
+							: slot.kind === 'live'
+								? {
+										source: 'google_places',
+										field: 'places.photos',
+										detail: effectiveLivePlaceMeta?.name ? `Recent business photo for ${effectiveLivePlaceMeta.name}` : 'Recent Google Places photo',
+										href: effectiveLivePlaceMeta?.mapsUrl,
+										hrefLabel: 'Open on Google Maps ↗'
+									}
+								: slot.kind === 'compare'
+									? {
+											source: 'archives_1980s',
+											detail: '1980s NYC Municipal Archives tax photo compared against today’s street view',
+											href: historicPhoto?.archiveUrl,
+											hrefLabel: 'View on 80s.nyc ↗'
+										}
+									: slot.kind === 'street'
+										? {
+												source:
+													(activeAlt?.provider ?? effectiveAiSv?.provider) === 'mapillary'
+														? 'mapillary'
+														: (activeAlt?.provider ?? effectiveAiSv?.provider) === 'kartaview'
+															? 'kartaview'
+															: 'google_street_view',
+												detail: shortCaptureDate ? `Captured ${shortCaptureDate}` : 'Street facade view'
+											}
+										: {
+												source: 'mappluto',
+												detail: 'NYC orthophoto aerial imagery and surveyed tax lot parcel boundary'
+											}}
+					>
+						{#if slot.kind === 'map' && aerialPreview}
+							<div class="hv-aerial-wrap" aria-hidden="true">
+								<div
+									class="hv-aerial-grid"
+									style="transform: translate(-{aerialPreview.offsetX}px, -{aerialPreview.offsetY}px);"
+								>
+									{#each aerialPreview.tiles as at (at.key)}
+										<img src={at.url} alt="" loading="lazy" draggable="false" />
+									{/each}
+								</div>
+								<span class="hv-aerial-pin" style="--pin-color: {parcelColor};"></span>
+							</div>
+						{:else if slot.kind !== 'map'}
+							<img
+								src={slot.src}
+								alt={slot.alt}
+								class="hv-rail-img"
+								loading="lazy"
+								draggable="false"
+								onerror={() => {
+									if (slot.kind === 'compare') historicImgFailed = true;
+								}}
+							/>
+						{/if}
+						<div class="hv-rail-scrim" aria-hidden="true"></div>
+						{#if slot.active}
+							<span class="hv-rail-active-pill" aria-hidden="true">Viewing</span>
+						{/if}
+						<div class="hv-rail-meta">
+							<strong class="hv-rail-title">
+								{#if slot.kind === 'live'}
+									<span class="live-tab-dot" aria-hidden="true"></span>
+								{/if}
+								<span>{slot.title}</span>
+							</strong>
+							<span class="hv-rail-sub">{slot.sub}</span>
+						</div>
+					</button>
+				{/each}
+			</div>
+		{/if}
 	</div>
 
 	<!-- Verified Post-Photo Status Strip (live reconciliation takes priority; else exception-only Decision 2 Street View audit) -->
@@ -1482,6 +1683,41 @@
 	{/if}
 </div>
 
+{#if listingLightboxIdx !== null && visibleListingPhotos[listingLightboxIdx]}
+	{@const cur = visibleListingPhotos[listingLightboxIdx]}
+	<div
+		class="hv-lightbox"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Listing photo gallery"
+		tabindex="-1"
+		onclick={(e) => {
+			if (e.target === e.currentTarget) listingLightboxIdx = null;
+		}}
+		onkeydown={(e) => {
+			if (e.key === 'Escape') listingLightboxIdx = null;
+			if (e.key === 'ArrowRight') stepListingLightbox(1);
+			if (e.key === 'ArrowLeft') stepListingLightbox(-1);
+		}}
+	>
+		<div class="hv-lb-inner">
+			<img src={cachedListingPhotoSrc(cur.url)} alt={cur.alt || `${dossier.address} listing photo`} />
+			<div class="hv-lb-bar">
+				<span>
+					{listingLightboxIdx + 1} / {visibleListingPhotos.length}{#if cur.alt} · {cur.alt}{/if}{#if listingBroker} · {listingBroker}{/if}
+				</span>
+				<div class="hv-lb-btns">
+					{#if visibleListingPhotos.length > 1}
+						<button type="button" onclick={() => stepListingLightbox(-1)}>← Prev</button>
+						<button type="button" onclick={() => stepListingLightbox(1)}>Next →</button>
+					{/if}
+					<button type="button" onclick={() => (listingLightboxIdx = null)}>Close ×</button>
+				</div>
+			</div>
+		</div>
+	</div>
+{/if}
+
 <style>
 	.hero-visual {
 		position: relative;
@@ -1491,24 +1727,296 @@
 		background: var(--panel);
 	}
 
+	.hv-stage-layout {
+		display: grid;
+		grid-template-columns: 1fr;
+		background: var(--panel);
+	}
+
+	.hv-stage-layout.has-rail {
+		grid-template-columns: minmax(0, 1fr) 268px;
+	}
+
 	.hv-frame {
 		position: relative;
 		width: 100%;
-		height: 316px;
+		height: 412px;
 		background: #eaeae5;
+		overflow: hidden;
 		flex: none;
 	}
 
-	.hero-visual.has-audit .hv-frame {
-		height: 280px;
+	.hv-rail {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 6px;
+		height: 412px;
+		background: var(--page);
+		border-left: 1px solid var(--rule);
+	}
+
+	.hv-rail-card {
+		position: relative;
+		flex: 1 1 0;
+		min-height: 0;
+		width: 100%;
+		padding: 0;
+		margin: 0;
+		border: 2px solid transparent;
+		border-radius: 7px;
+		background: #1f2328;
+		overflow: hidden;
+		cursor: pointer;
+		text-align: left;
+		display: block;
+		opacity: 0.88;
+		transition: opacity 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+	}
+
+	.hv-rail-card:hover {
+		opacity: 1;
+		border-color: rgba(17, 17, 17, 0.38);
+	}
+
+	.hv-rail-card.active {
+		opacity: 1;
+		border-color: var(--ink);
+		box-shadow: 0 2px 8px rgba(17, 17, 17, 0.16);
+	}
+
+	.hv-rail-img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+		transition: transform 0.25s ease;
+	}
+
+	.hv-rail-card:hover .hv-rail-img {
+		transform: scale(1.03);
+	}
+
+	.hv-rail-scrim {
+		position: absolute;
+		inset: 0;
+		background: linear-gradient(
+			180deg,
+			rgba(17, 17, 17, 0.08) 0%,
+			rgba(17, 17, 17, 0.14) 40%,
+			rgba(17, 17, 17, 0.78) 100%
+		);
+		pointer-events: none;
+	}
+
+	.hv-rail-card.active .hv-rail-scrim {
+		background: linear-gradient(
+			180deg,
+			rgba(17, 17, 17, 0.04) 0%,
+			rgba(17, 17, 17, 0.1) 42%,
+			rgba(17, 17, 17, 0.74) 100%
+		);
+	}
+
+	.hv-rail-active-pill {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		z-index: 3;
+		font-family: var(--font-mono);
+		font-size: 9px;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		padding: 2px 6px;
+		border-radius: 4px;
+		background: var(--ink);
+		color: #ffffff;
+		border: 1px solid rgba(255, 255, 255, 0.24);
+	}
+
+	.hv-rail-meta {
+		position: absolute;
+		left: 8px;
+		right: 8px;
+		bottom: 6px;
+		z-index: 3;
+		display: flex;
+		flex-direction: column;
+		gap: 0;
+		pointer-events: none;
+	}
+
+	.hv-rail-title {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 700;
+		color: #ffffff;
+		line-height: 1.25;
+		text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.hv-rail-sub {
+		font-size: 10.5px;
+		font-weight: 500;
+		color: rgba(255, 255, 255, 0.84);
+		line-height: 1.2;
+		text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.hv-aerial-wrap {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		background: #1e242b;
+	}
+
+	.hv-aerial-grid {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		width: 768px;
+		height: 768px;
+		display: grid;
+		grid-template-columns: repeat(3, 256px);
+		grid-template-rows: repeat(3, 256px);
+		pointer-events: none;
+	}
+
+	.hv-aerial-grid img {
+		width: 256px;
+		height: 256px;
+		display: block;
+		user-select: none;
+	}
+
+	.hv-aerial-pin {
+		position: absolute;
+		left: 50%;
+		top: 50%;
+		width: 12px;
+		height: 12px;
+		border-radius: 50%;
+		background: var(--pin-color, #ff4200);
+		border: 2px solid #ffffff;
+		box-shadow: 0 0 0 3px rgba(255, 66, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.55);
+		transform: translate(-50%, -50%);
+		z-index: 2;
+		pointer-events: none;
+	}
+
+	.hv-lightbox {
+		position: fixed;
+		inset: 0;
+		z-index: 1000;
+		background: rgba(12, 12, 14, 0.88);
+		backdrop-filter: blur(6px);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 20px;
+	}
+
+	.hv-lb-inner {
+		max-width: min(1040px, 94vw);
+		max-height: 90vh;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.hv-lb-inner img {
+		max-width: 100%;
+		max-height: calc(90vh - 54px);
+		object-fit: contain;
+		border-radius: 8px;
+		background: #111111;
+		box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+	}
+
+	.hv-lb-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		color: #f4f4f2;
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+	}
+
+	.hv-lb-btns {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		flex: none;
+	}
+
+	.hv-lb-btns button {
+		border: 1px solid rgba(255, 255, 255, 0.24);
+		background: rgba(255, 255, 255, 0.1);
+		color: #ffffff;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 600;
+		padding: 5px 10px;
+		border-radius: 5px;
+		cursor: pointer;
+	}
+
+	.hv-lb-btns button:hover {
+		background: rgba(255, 255, 255, 0.22);
+	}
+
+	@media (max-width: 860px) {
+		.hv-stage-layout.has-rail {
+			grid-template-columns: 1fr;
+		}
+		.hv-frame {
+			height: 270px;
+		}
+		.hv-rail {
+			flex-direction: row;
+			height: 82px;
+			border-left: 0;
+			border-top: 1px solid var(--rule);
+			overflow-x: auto;
+			scrollbar-width: thin;
+		}
+		.hv-rail-card {
+			min-width: 112px;
+		}
+		.hv-rail-active-pill {
+			display: none;
+		}
 	}
 
 	@media (max-width: 640px) {
 		.hv-frame {
-			height: 220px;
+			height: 230px;
 		}
-		.hero-visual.has-audit .hv-frame {
-			height: 210px;
+		.hv-rail {
+			height: 72px;
+			gap: 5px;
+			padding: 5px;
+		}
+		.hv-rail-card {
+			min-width: 96px;
+		}
+		.hv-rail-title {
+			font-size: 10px;
+		}
+		.hv-rail-sub {
+			display: none;
 		}
 	}
 
@@ -1569,32 +2077,12 @@
 		color: #ffffff;
 	}
 
-	.hv-tab.live-tab {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-	}
-
 	.live-tab-dot {
 		width: 6px;
 		height: 6px;
 		border-radius: 50%;
-		background: #0e7c4f;
-		flex: none;
-	}
-
-	.hv-tab.live-tab.active .live-tab-dot {
 		background: #4ade80;
-	}
-
-	.hv-tab.listing-tab {
-		color: #92400e;
-		font-weight: 600;
-	}
-
-	.hv-tab.listing-tab.active {
-		background: #b45309;
-		color: #ffffff;
+		flex: none;
 	}
 
 	.hv-listing-nav {
