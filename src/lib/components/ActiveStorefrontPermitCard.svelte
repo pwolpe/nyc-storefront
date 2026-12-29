@@ -39,6 +39,32 @@
 		const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 		return norm(addr) !== norm(buildingAddress);
 	};
+
+	const extractStreetKey = (addr: string | null) => {
+		if (!addr) return '';
+		return addr
+			.toLowerCase()
+			.replace(/^\s*\d+(?:\s*1\/2|-\d+|[a-z])?\s+/i, '')
+			.replace(/\bstreet\b/g, 'st')
+			.replace(/\bavenue\b/g, 'ave')
+			.replace(/\bboulevard\b/g, 'blvd')
+			.replace(/\bplace\b/g, 'pl')
+			.replace(/\broad\b/g, 'rd')
+			.replace(/\bwest\b/g, 'w')
+			.replace(/\beast\b/g, 'e')
+			.replace(/\bnorth\b/g, 'n')
+			.replace(/\bsouth\b/g, 's')
+			.replace(/\b(\d+)(?:st|nd|rd|th)\b/g, '$1')
+			.replace(/[^a-z0-9]+/g, ' ')
+			.trim();
+	};
+
+	const isCrossStreetDoorway = (addr: string | null) => {
+		if (!addr || !isDifferentDoorway(addr)) return false;
+		const a = extractStreetKey(addr);
+		const b = extractStreetKey(buildingAddress);
+		return Boolean(a && b && a !== b);
+	};
 </script>
 
 <section
@@ -110,8 +136,14 @@
 						<strong>{pm.workType}</strong>{#if pm.extraTrades.length > 0}{' + '}{pm.extraTrades.join(', ')}{/if}
 					</span>
 					{#if pm.workOnFloor || (pm.permitAddress && isDifferentDoorway(pm.permitAddress))}
-						<span class="ds-loc">
-							{#if pm.permitAddress && isDifferentDoorway(pm.permitAddress)}{pm.permitAddress}{#if pm.workOnFloor}{' · '}{/if}{/if}{#if pm.workOnFloor}{pm.workOnFloor}{/if}
+						{@const crossStreet = isCrossStreetDoorway(pm.permitAddress)}
+						<span
+							class="ds-loc"
+							title={crossStreet && pm.permitAddress
+								? `${pm.permitAddress} is a side-street entrance on the same NYC tax lot as ${buildingAddress}`
+								: undefined}
+						>
+							{#if pm.permitAddress && isDifferentDoorway(pm.permitAddress)}{pm.permitAddress}{#if crossStreet}{' (side doorway)'}{/if}{#if pm.workOnFloor}{' · '}{/if}{/if}{#if pm.workOnFloor}{pm.workOnFloor}{/if}
 						</span>
 					{/if}
 					{#if pm.isPendingFiling}

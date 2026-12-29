@@ -213,7 +213,7 @@ async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | nu
 }
 
 const dossierCache = new PersistentCache<BuildingDossier>(
-	'building-dossier-v19',
+	'building-dossier-v20',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
@@ -563,8 +563,8 @@ async function fetchFreshDossier(
 		),
 		fetchJsonSafe<Record<string, string>>(oathUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(c311Url, 3200),
-		fetchJsonSafe<Record<string, string>>(dobNowUrl, 4500),
-		fetchJsonSafe<Record<string, string>>(dobNowFilingsUrl, 4200),
+		fetchJsonSafe<Record<string, string>>(dobNowUrl, 6500, undefined, 1),
+		fetchJsonSafe<Record<string, string>>(dobNowFilingsUrl, 5500, undefined, 1),
 		fetchJsonSafe<Record<string, string>>(dobLegacyUrl, 4500),
 		fetchJsonSafe<Record<string, string>>(dohmhUrl, 3500),
 		fetchJsonSafe<Record<string, string>>(dcwpUrl, 3500),
