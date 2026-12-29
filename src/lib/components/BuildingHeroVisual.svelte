@@ -313,7 +313,9 @@
 			altLoaded = false;
 			mode = avail ? 'street' : 'parcel';
 			if (!avail && hasCoords) {
-				void loadAlternates(true);
+				untrack(() => {
+					void loadAlternates(true);
+				});
 			}
 		}
 	});

@@ -4189,14 +4189,18 @@
 		if (!dossier) return false;
 		const rp = residentialProfile;
 		const resCount = rp?.residentialUnitCount ?? dossier.unitsRes ?? 0;
-		const isCondoOrCoop = rp?.ownershipKind === 'condo' || rp?.ownershipKind === 'coop';
+		const isCondoOrCoop =
+			rp?.ownershipKind === 'condo' ||
+			rp?.ownershipKind === 'coop' ||
+			Boolean(dossier.isCondo);
 		const latestDof = dossier.dofHistory[0];
-		const tinyAlwaysOpenCommercial =
-			Boolean(latestDof && latestDof.total <= 2) &&
+		const noOrTinyAlwaysOpenCommercial =
+			(!latestDof || latestDof.total <= 2) &&
 			dossier.dofHistory.every((y) => y.vacant === 0) &&
 			!closingSignal &&
 			!openingSignal;
-		return resCount >= 20 && isCondoOrCoop && tinyAlwaysOpenCommercial;
+		const hasRealStackingPlan = Boolean(rp?.hasStructuredGrid && resCount >= 4);
+		return isCondoOrCoop && noOrTinyAlwaysOpenCommercial && (resCount >= 20 || hasRealStackingPlan);
 	});
 
 	const notableSignals = $derived.by(() => {

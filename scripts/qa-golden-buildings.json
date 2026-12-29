@@ -1,0 +1,76 @@
+[
+  {
+    "id": "75-grand-st",
+    "label": "75 Grand St — Multi-bay corner + partial lease + cross-street 31½ Greene buildout",
+    "path": "/building/1002290022/75-grand-st",
+    "expectBayMap": true,
+    "expectDobSlip": true,
+    "mustIncludeText": ["31½ Greene", "Grand St", "Greene St"],
+    "clickPermitBays": true,
+    "checkLeaseContext": true
+  },
+  {
+    "id": "115-7th-ave-s",
+    "label": "115–117 7th Ave S — Active restaurant buildout + LPC + 7th Ave S normalization",
+    "path": "/building/1006100016/115-7-avenue-south",
+    "expectDobSlip": true,
+    "mustIncludeText": ["La Pecora Bianca"],
+    "clickPermitBays": true
+  },
+  {
+    "id": "100-8th-ave",
+    "label": "100 8th Ave / 262 W 15th St — Corner lot Marshal eviction + active deli & florist",
+    "path": "/building/1007640071/100-8-avenue",
+    "expectBayMap": true,
+    "mustIncludeText": ["262 W 15th"]
+  },
+  {
+    "id": "79-macdougal-st",
+    "label": "79 MacDougal St — Shared-address multi-restaurant (Dante + Somssi)",
+    "path": "/building/1005260028/79-macdougal-st",
+    "mustIncludeText": ["Dante", "Somssi"]
+  },
+  {
+    "id": "188-bleecker-st",
+    "label": "188 Bleecker St — Multi-doorway corner (87 MacDougal Dame + 89 MacDougal Mermaid)",
+    "path": "/building/1005260025/188-bleecker-st",
+    "expectBayMap": true,
+    "mustIncludeText": ["Dame", "Mermaid Oyster Bar"]
+  },
+  {
+    "id": "52-gansevoort-st",
+    "label": "52 Gansevoort St — Meatpacking Historic District + Pastis multi-bay lot",
+    "path": "/building/1006430049/52-gansevoort-st",
+    "mustIncludeText": ["Pastis"]
+  },
+  {
+    "id": "306-w-13-st",
+    "label": "306 W 13 St — Corner storefront for lease + ACRIS lender (Signature Bank)",
+    "path": "/building/1006160043/306-west-13-street",
+    "expectDobSlip": false,
+    "checkOwnershipTabText": "Signature Bank"
+  },
+  {
+    "id": "214-w-15-st",
+    "label": "214 W 15 St — Pure residential condo with 6-KPI stacking plan (no orphan row)",
+    "path": "/building/1007647505/214-west-15-street",
+    "expectBayMap": false,
+    "expectDobSlip": false,
+    "expectPromotedStackingPlan": true,
+    "expectNoOrphanKpi": true
+  },
+  {
+    "id": "71-murray-st",
+    "label": "71 Murray St — Boutique 11-unit full-floor Tribeca condo (RM, 1 retail condo + 2 historical OATH) must promote Stacking Plan",
+    "path": "/building/1001327503/71-murray-street",
+    "expectPromotedStackingPlan": true,
+    "expectNoOrphanKpi": true
+  },
+  {
+    "id": "about",
+    "label": "/about — Public data source sync & page integrity",
+    "path": "/about",
+    "isStaticPage": true,
+    "mustIncludeText": ["Recorded Parties", "Pre-Permit Job Filings"]
+  }
+]

@@ -9,3 +9,4 @@ assets-raw
 !.env.example
 .DS_Store
 scripts/data/geosearch-bbl-cache.json
+tmp-qa-shots

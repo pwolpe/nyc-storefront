@@ -1,0 +1,404 @@
+#!/usr/bin/env node
+/**
+ * Golden-Building Browser QA & Invariant Suite (Playwright)
+ *
+ * Opens curated "weird & representative" NYC building pages in a real headless
+ * browser (desktop 1440x900 + mobile 390x844), clicks through interactive UI
+ * promises (Frontage Bay Map permit tiles, Ownership tab, etc.), and asserts
+ * layout, content, and cross-component invariants.
+ *
+ * Usage:
+ *   npm run qa:buildings                         # spins up local `node build` automatically
+ *   npm run qa:buildings -- --url http://localhost:5173
+ *   npm run qa:buildings -- --url https://nycstorefront.com --shots
+ *   npm run qa:buildings -- --only 75-grand-st
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { chromium } from 'playwright-core';
+
+const ROOT = process.cwd();
+const GOLDEN_PATH = path.join(ROOT, 'scripts/qa-golden-buildings.json');
+const SHOTS_DIR = path.join(ROOT, 'tmp-qa-shots');
+
+const args = process.argv.slice(2);
+const flagVal = (name) => {
+	const idx = args.indexOf(name);
+	return idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('--') ? args[idx + 1] : null;
+};
+const TARGET_URL = flagVal('--url');
+const ONLY_ID = flagVal('--only');
+const SAVE_SHOTS = args.includes('--shots');
+
+const DANGLING_CITE_RE =
+	/\b(?:as\s+(?:detailed|reported|listed|noted|shown|seen)|matching\s+records)\s+(?:on|by|via)\./i;
+const FLOWERY_CLICHE_RE =
+	/\b(?:standing\s+proudly|boasts\b|nestled\b|vibrant\b|charming\b|bustling\b|timeless\b|beloved\b)\b/i;
+const TEMPLATE_LEAK_RE = /\b(?:undefined|NaN)\b|\[object Object\]/;
+
+function resolveChromeExecutable() {
+	if (process.env.PLAYWRIGHT_CHROME_PATH && fs.existsSync(process.env.PLAYWRIGHT_CHROME_PATH)) {
+		return process.env.PLAYWRIGHT_CHROME_PATH;
+	}
+	const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+	if (fs.existsSync(macChrome)) return macChrome;
+	const cacheRoot = path.join(process.env.HOME || '', 'Library/Caches/ms-playwright');
+	if (fs.existsSync(cacheRoot)) {
+		const dirs = fs.readdirSync(cacheRoot).filter((d) => d.startsWith('chromium')).sort().reverse();
+		for (const d of dirs) {
+			const candidates = [
+				path.join(cacheRoot, d, 'chrome-mac/Chromium.app/Contents/MacOS/Chromium'),
+				path.join(cacheRoot, d, 'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
+				path.join(cacheRoot, d, 'chrome-linux/chrome')
+			];
+			for (const c of candidates) {
+				if (fs.existsSync(c)) return c;
+			}
+		}
+	}
+	return undefined;
+}
+
+async function waitForHealth(baseUrl, timeoutMs = 20000) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		try {
+			const r = await fetch(`${baseUrl}/health`);
+			if (r.ok) return true;
+		} catch {}
+		await new Promise((r) => setTimeout(r, 350));
+	}
+	return false;
+}
+
+async function startLocalProdServer(port = 4179) {
+	const buildEntry = path.join(ROOT, 'build/index.js');
+	if (!fs.existsSync(buildEntry)) {
+		throw new Error('Missing build/index.js — run `npm run build` first (or pass `--url http://localhost:5173`).');
+	}
+	const nodeArgs = fs.existsSync(path.join(ROOT, '.env'))
+		? ['--env-file=.env', 'build/index.js']
+		: ['build/index.js'];
+	const child = spawn(process.execPath, nodeArgs, {
+		cwd: ROOT,
+		env: {
+			...process.env,
+			PORT: String(port),
+			HOST: '127.0.0.1',
+			ORIGIN: `http://127.0.0.1:${port}`,
+			PROTOCOL_HEADER: '',
+			HOST_HEADER: ''
+		},
+		stdio: ['ignore', 'pipe', 'pipe']
+	});
+	const baseUrl = `http://127.0.0.1:${port}`;
+	const ok = await waitForHealth(baseUrl, 20000);
+	if (!ok) {
+		child.kill('SIGTERM');
+		throw new Error(`Local production server did not become healthy at ${baseUrl}/health`);
+	}
+	return { child, baseUrl };
+}
+
+function stripStreetSuffix(label) {
+	return label
+		.toLowerCase()
+		.replace(/\s+/g, '')
+		.replace(/(?:st|street|aves?|avenue|blvd|boulevard|pl|place|rd|road|pkwy|ln|sq)$/, '');
+}
+
+async function checkGridForOrphanLastRow(page, selector) {
+	return page.evaluate((sel) => {
+		const grids = [...document.querySelectorAll(sel)];
+		const issues = [];
+		for (const g of grids) {
+			const kids = [...g.children].filter((el) => {
+				const st = window.getComputedStyle(el);
+				return st.display !== 'none' && el.getBoundingClientRect().height > 0;
+			});
+			if (kids.length < 4) continue;
+			const rows = new Map();
+			for (const el of kids) {
+				const top = Math.round(el.getBoundingClientRect().top / 6) * 6;
+				rows.set(top, (rows.get(top) || 0) + 1);
+			}
+			const sortedTops = [...rows.keys()].sort((a, b) => a - b);
+			if (sortedTops.length >= 2) {
+				const firstRowCount = rows.get(sortedTops[0]);
+				const lastRowCount = rows.get(sortedTops[sortedTops.length - 1]);
+				if (firstRowCount >= 3 && lastRowCount === 1) {
+					issues.push(`${sel}: ${kids.length} items rendered with a 1-item orphan last row (first row had ${firstRowCount})`);
+				}
+			}
+		}
+		return issues;
+	}, selector);
+}
+
+async function auditCase(browser, baseUrl, item) {
+	const failures = [];
+	const warnings = [];
+	const fullUrl = `${baseUrl}${item.path}`;
+
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+	const page = await context.newPage();
+
+	const pageErrors = [];
+	const api5xx = [];
+	page.on('pageerror', (err) => pageErrors.push(err.message));
+	page.on('response', (res) => {
+		if (res.url().includes('/api/') && res.status() >= 500) {
+			api5xx.push(`${res.status()} ${res.url()}`);
+		}
+	});
+
+	try {
+		const resp = await page.goto(fullUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+		if (!resp || resp.status() !== 200) {
+			failures.push(`HTTP ${resp ? resp.status() : 'no response'} on ${item.path}`);
+			return { failures, warnings };
+		}
+
+		// Wait for client hydration + non-blocking ACRIS / residential / bay map settling
+		await page.waitForTimeout(2600);
+
+		// 1. Runtime & API cleanliness
+		if (pageErrors.length > 0) failures.push(`Uncaught pageerror: ${pageErrors.join(' | ')}`);
+		if (api5xx.length > 0) failures.push(`API 5xx responses: ${api5xx.join(' | ')}`);
+
+		// 2. Desktop layout: zero horizontal overflow
+		const desktopOverflow = await page.evaluate(
+			() => document.documentElement.scrollWidth - window.innerWidth
+		);
+		if (desktopOverflow > 2) {
+			failures.push(`Desktop horizontal overflow: +${desktopOverflow}px at 1440x900`);
+		}
+
+		// 3. Content sanity checks
+		const bodyText = await page.evaluate(() => document.body.innerText || '');
+		const leakMatch = bodyText.match(TEMPLATE_LEAK_RE);
+		if (leakMatch) {
+			failures.push(`Rendered template leak found in page text: "${leakMatch[0]}"`);
+		}
+		const danglingMatch = bodyText.match(DANGLING_CITE_RE);
+		if (danglingMatch) {
+			failures.push(`Dangling stripped-citation phrase: "${danglingMatch[0]}"`);
+		}
+		for (const needle of item.mustIncludeText || []) {
+			if (!bodyText.toLowerCase().includes(needle.toLowerCase())) {
+				failures.push(`Missing expected text "${needle}"`);
+			}
+		}
+
+		if (!item.isStaticPage) {
+			// 4. Field Note above-the-fold & factual-tone checks (MacBook Air 1440x900)
+			const storyBox = page.locator('.story-box').first();
+			if ((await storyBox.count()) > 0) {
+				const rect = await storyBox.boundingBox();
+				if (rect && rect.y > 760) {
+					failures.push(`Field Note pushed below the fold on 1440x900 (top=${Math.round(rect.y)}px > 760px)`);
+				}
+				const noteText = await storyBox.innerText();
+				const cliche = noteText.match(FLOWERY_CLICHE_RE);
+				if (cliche) {
+					warnings.push(`Field Note cliché detected (AGENTS.md Rule #2): "${cliche[0]}"`);
+				}
+			}
+
+			// 5. Frontage Bay Map invariants
+			const bayMap = page.locator('.bay-map');
+			const hasBayMap = (await bayMap.count()) > 0;
+			if (item.expectBayMap === true && !hasBayMap) {
+				failures.push('Expected Frontage Bay Map (.bay-map) to render, but it is missing');
+			}
+			if (item.expectBayMap === false && hasBayMap) {
+				failures.push('Expected Frontage Bay Map (.bay-map) to stay hidden on this building, but it rendered');
+			}
+
+			if (hasBayMap) {
+				// No phantom duplicate street headers (e.g. "W 13th" vs "W 13th St" or "7th Ave" vs "7th Ave S")
+				const streetNames = await bayMap.locator('.bm-street:not(.is-lotwide) .bm-street-name').allInnerTexts();
+				const seenStems = new Map();
+				for (const name of streetNames) {
+					const stem = stripStreetSuffix(name);
+					if (seenStems.has(stem)) {
+						failures.push(`Duplicate/phantom street group in Bay Map: "${seenStems.get(stem)}" vs "${name}"`);
+					} else {
+						seenStems.set(stem, name);
+					}
+				}
+
+				// Unique bay doorway labels
+				const doorLabels = await bayMap.locator('.bm-street:not(.is-lotwide) .bm-door').allInnerTexts();
+				const seenDoors = new Set();
+				for (const dl of doorLabels) {
+					const key = dl.trim().toLowerCase();
+					if (seenDoors.has(key)) {
+						failures.push(`Duplicate doorway tile in Bay Map: "${dl}"`);
+					}
+					seenDoors.add(key);
+				}
+
+				// CLICK-THROUGH PROMISE INVARIANT:
+				// Every bay tile advertising a buildout/permit/sign filing must reveal <section class="dob-slip"> when clicked!
+				if (item.clickPermitBays) {
+					const tiles = bayMap.locator('.bm-street:not(.is-lotwide) .bm-tile');
+					const count = await tiles.count();
+					let clickedCount = 0;
+					for (let i = 0; i < count; i++) {
+						const tile = tiles.nth(i);
+						const txt = await tile.innerText();
+						if (/\b(?:buildout|sign\s+plans|active\s+permit|plans\s+approved|dob\s+review)\b/i.test(txt)) {
+							clickedCount++;
+							await tile.click();
+							await page.waitForTimeout(400);
+							const slipVisible = await page.locator('section.dob-slip').isVisible().catch(() => false);
+							if (!slipVisible) {
+								failures.push(
+									`Broken UI promise: clicked Bay Map tile "${txt.replace(/\s+/g, ' ')}" but active permit slip (<section class="dob-slip">) was NOT visible`
+								);
+							}
+						}
+					}
+					if (clickedCount > 0) {
+						await bayMap.locator('.bm-whole-btn').click();
+						await page.waitForTimeout(300);
+					}
+				}
+			}
+
+			// 6. Active DOB Permit slip presence expectation
+			const hasDobSlip = (await page.locator('section.dob-slip').count()) > 0;
+			if (item.expectDobSlip === true && !hasDobSlip) {
+				failures.push('Expected Active Storefront Permit slip (section.dob-slip) to render, but it is missing');
+			}
+			if (item.expectDobSlip === false && hasDobSlip) {
+				failures.push('Expected no Active Storefront Permit slip on this building, but section.dob-slip rendered');
+			}
+
+			// 7. Lease context check on multi-bay partial listings
+			if (item.checkLeaseContext) {
+				const hasContextCue =
+					bodyText.includes('Partial building') || bodyText.includes('Exact bay not specified');
+				if (!hasContextCue) {
+					failures.push('Expected multi-bay lease context cue ("Partial building" or "Exact bay not specified")');
+				}
+			}
+
+			// 8. Promoted Stacking Plan + Condo / KPI orphan-row layout invariants
+			if (item.expectPromotedStackingPlan) {
+				const stackingVisible = await page
+					.locator('.stacking-wrap, .sp-card, .kpi-strip')
+					.first()
+					.isVisible()
+					.catch(() => false);
+				if (!stackingVisible) {
+					failures.push(
+						'Expected Residential Stacking Plan to be promoted visibly on load (not hidden inside Ownership tab)'
+					);
+				}
+			}
+			if (item.expectNoOrphanKpi) {
+				const kpiOrphans = await checkGridForOrphanLastRow(page, '.kpi-strip');
+				const compOrphans = await checkGridForOrphanLastRow(page, '.comps-grid');
+				failures.push(...kpiOrphans, ...compOrphans);
+			}
+
+			// 9. Ownership & Money tab (ACRIS parties) check when requested
+			if (item.checkOwnershipTabText) {
+				const ownerTab = page.locator('button[role="tab"]', { hasText: /Ownership/i }).first();
+				if ((await ownerTab.count()) > 0) {
+					await ownerTab.click();
+					await page.waitForTimeout(600);
+					const tabText = await page.evaluate(() => document.body.innerText || '');
+					if (!tabText.toLowerCase().includes(item.checkOwnershipTabText.toLowerCase())) {
+						failures.push(`Ownership tab missing expected ACRIS party "${item.checkOwnershipTabText}"`);
+					}
+				}
+			}
+		}
+
+		// 10. Save desktop screenshot on --shots or failure
+		if (SAVE_SHOTS || failures.length > 0) {
+			fs.mkdirSync(SHOTS_DIR, { recursive: true });
+			await page.screenshot({ path: path.join(SHOTS_DIR, `${item.id}-desktop.png`), fullPage: false });
+		}
+
+		// 11. Mobile viewport (390x844) overflow check
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.waitForTimeout(250);
+		const mobileOverflow = await page.evaluate(
+			() => document.documentElement.scrollWidth - window.innerWidth
+		);
+		if (mobileOverflow > 2) {
+			failures.push(`Mobile horizontal overflow: +${mobileOverflow}px at 390x844`);
+		}
+	} finally {
+		await context.close();
+	}
+
+	return { failures, warnings };
+}
+
+async function main() {
+	const golden = JSON.parse(fs.readFileSync(GOLDEN_PATH, 'utf8'));
+	const cases = ONLY_ID ? golden.filter((g) => g.id === ONLY_ID) : golden;
+	if (cases.length === 0) {
+		console.error(`No golden case matched --only ${ONLY_ID}`);
+		process.exit(1);
+	}
+
+	let serverChild = null;
+	let baseUrl = TARGET_URL;
+	if (!baseUrl) {
+		const started = await startLocalProdServer();
+		serverChild = started.child;
+		baseUrl = started.baseUrl;
+	}
+
+	const executablePath = resolveChromeExecutable();
+	const browser = await chromium.launch({
+		headless: true,
+		...(executablePath ? { executablePath } : {})
+	});
+
+	console.log(`\nRunning Golden-Building QA Suite (${cases.length} pages) against ${baseUrl}\n`);
+
+	let totalFailures = 0;
+	let totalWarnings = 0;
+
+	try {
+		for (const item of cases) {
+			const t0 = Date.now();
+			const { failures, warnings } = await auditCase(browser, baseUrl, item);
+			const ms = Date.now() - t0;
+			if (failures.length === 0) {
+				console.log(`  PASS  ${item.id} (${ms}ms) — ${item.label}`);
+			} else {
+				console.log(`  FAIL  ${item.id} (${ms}ms) — ${item.label}`);
+				for (const f of failures) console.log(`        ✖ ${f}`);
+				totalFailures += failures.length;
+			}
+			for (const w of warnings) {
+				console.log(`        ⚠ ${w}`);
+				totalWarnings++;
+			}
+		}
+	} finally {
+		await browser.close();
+		if (serverChild) serverChild.kill('SIGTERM');
+	}
+
+	console.log(
+		`\nSummary: ${cases.length} checked, ${totalFailures} failure(s), ${totalWarnings} warning(s).${
+			SAVE_SHOTS || totalFailures > 0 ? ` Screenshots in ${path.relative(ROOT, SHOTS_DIR)}/` : ''
+		}\n`
+	);
+	process.exit(totalFailures > 0 ? 1 : 0);
+}
+
+main().catch((err) => {
+	console.error(err);
+	process.exit(1);
+});
