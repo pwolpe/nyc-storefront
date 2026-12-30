@@ -482,6 +482,8 @@
 	// if a slow cold call finishes after the hold, preload the winning image and crossfade smoothly with zero flash.
 	const HERO_HOLD_MS = 1600;
 
+	const isListingMode = $derived(mode === 'listing');
+
 	$effect(() => {
 		const targetBbl = dossier.bbl;
 		if (!/^[1-5]\d{9}$/.test(targetBbl)) {
@@ -493,7 +495,8 @@
 			return;
 		}
 		// Skip the AI hero-photo lookup while defaulting to broker listing photos (runs immediately if user switches to Street View / Live Photo)
-		if (mode === 'listing') {
+		// Depend ONLY on the boolean `isListingMode` so switching street -> live never re-triggers this effect.
+		if (isListingMode) {
 			heroHoldActive = false;
 			return;
 		}

@@ -10,11 +10,16 @@
 	}
 
 	let { work, buildingAddress, activeStopWorkOrders = 0, onViewAllPermits }: Props = $props();
-	let showAll = $state(false);
+	let showDetails = $state(false);
 	const allPending = $derived(work.permits.length > 0 && work.permits.every((p) => p.isPendingFiling));
 	const hasIssuedAndPending = $derived(
 		work.permits.some((p) => !p.isPendingFiling) && work.permits.some((p) => p.isPendingFiling)
 	);
+	const filingTotal = $derived(Math.max(work.rawFilingCount || 0, work.permits.length));
+	const primaryContractor = $derived(work.permits.find((p) => p.contractor)?.contractor ?? null);
+	const primaryArchitect = $derived(work.permits.find((p) => p.architect)?.architect ?? null);
+	const primaryTenantClue = $derived(work.permits.find((p) => p.tenantClue)?.tenantClue ?? null);
+	const primaryDoorway = $derived(work.permits.find((p) => p.permitAddress && isDifferentDoorway(p.permitAddress))?.permitAddress ?? null);
 
 	function formatMonthYear(raw: string | null | undefined): string {
 		if (!raw) return '—';
@@ -32,7 +37,7 @@
 		return `$${Math.round(n).toLocaleString('en-US')}`;
 	}
 
-	const visiblePermits = $derived(showAll ? work.permits : work.permits.slice(0, 2));
+	const visiblePermits = $derived(work.permits);
 	const primaryPermit = $derived(work.permits[0]);
 	const isDifferentDoorway = (addr: string | null) => {
 		if (!addr) return false;
@@ -129,71 +134,120 @@
 	</div>
 
 	<div class="ds-body">
-		{#each visiblePermits as pm (pm.id)}
-			<div class="ds-item">
-				<div class="ds-meta-row">
-					<span class="ds-trade">
-						<strong>{pm.workType}</strong>{#if pm.extraTrades.length > 0}{' + '}{pm.extraTrades.join(', ')}{/if}
+		<!-- Crisp plain-English project takeaway up front -->
+		<div class="ds-digest">
+			<div class="ds-digest-head">
+				<p class="ds-headline">{work.summaryHeadline}</p>
+				{#if primaryDoorway}
+					{@const crossStreet = isCrossStreetDoorway(primaryDoorway)}
+					<span
+						class="ds-loc"
+						title={crossStreet
+							? `${primaryDoorway} is a side-street entrance on the same NYC tax lot as ${buildingAddress}`
+							: undefined}
+					>
+						{primaryDoorway}{#if crossStreet}{' (side doorway)'}{/if}
 					</span>
-					{#if pm.workOnFloor || (pm.permitAddress && isDifferentDoorway(pm.permitAddress))}
-						{@const crossStreet = isCrossStreetDoorway(pm.permitAddress)}
-						<span
-							class="ds-loc"
-							title={crossStreet && pm.permitAddress
-								? `${pm.permitAddress} is a side-street entrance on the same NYC tax lot as ${buildingAddress}`
-								: undefined}
-						>
-							{#if pm.permitAddress && isDifferentDoorway(pm.permitAddress)}{pm.permitAddress}{#if crossStreet}{' (side doorway)'}{/if}{#if pm.workOnFloor}{' · '}{/if}{/if}{#if pm.workOnFloor}{pm.workOnFloor}{/if}
-						</span>
-					{/if}
-					{#if pm.isPendingFiling}
-						<span class="ds-pending-pill" title="Filed in NYC DOB NOW; permit not yet issued">
-							{pm.filingStatusLabel || 'Under DOB Review'}
-						</span>
-					{/if}
-					{#if pm.tenantClue}
-						<span class="ds-tenant" title="Named directly in the official NYC DOB permit scope">
-							Named: {pm.tenantClue}
-						</span>
-					{/if}
-					<span class="ds-dates">
-						{#if work.permits.length > 1 && pm.permitNumber}
-							<code>{pm.permitNumber}</code> ·
-						{/if}
-						{pm.isPendingFiling ? 'Updated' : 'Issued'} {formatMonthYear(pm.date)}{#if work.permits.length > 1 && pm.estimatedCost && pm.estimatedCost >= 1000}{' · '}{moneyFmt(pm.estimatedCost)}{/if}
-					</span>
-				</div>
-
-				{#if pm.scope}
-					<p class="ds-scope">{pm.scope}</p>
 				{/if}
-
-				{#if pm.contractor || pm.architect || pm.ownerName}
+				{#if primaryTenantClue}
+					<span class="ds-tenant" title="Named directly in the official NYC DOB permit scope">
+						Named: {primaryTenantClue}
+					</span>
+				{/if}
+			</div>
+			{#if work.summarySubline}
+				<p class="ds-subline">{work.summarySubline}</p>
+			{/if}
+			<div class="ds-digest-meta">
+				{#if primaryContractor || primaryArchitect}
 					<div class="ds-parties">
-						{#if pm.contractor}
-							<span>Contractor: <strong>{pm.contractor}</strong></span>
+						{#if primaryContractor}
+							<span>Contractor: <strong>{primaryContractor}</strong></span>
 						{/if}
-						{#if pm.contractor && pm.architect}
+						{#if primaryContractor && primaryArchitect}
 							<span class="ds-sep" aria-hidden="true">·</span>
 						{/if}
-						{#if pm.architect}
-							<span>Architect/Eng: <strong>{pm.architect}</strong></span>
-						{/if}
-						{#if (pm.contractor || pm.architect) && pm.ownerName}
-							<span class="ds-sep" aria-hidden="true">·</span>
-						{/if}
-						{#if pm.ownerName}
-							<span>Owner contact: <strong>{pm.ownerName}</strong></span>
+						{#if primaryArchitect}
+							<span>Architect/Eng: <strong>{primaryArchitect}</strong></span>
 						{/if}
 					</div>
 				{/if}
+				<button
+					type="button"
+					class="ds-details-toggle"
+					aria-expanded={showDetails}
+					onclick={() => (showDetails = !showDetails)}
+				>
+					{showDetails
+						? 'Hide official DOB details ▴'
+						: `Inspect ${filingTotal === 1 ? 'official DOB filing' : `${filingTotal} official DOB filings`} ▾`}
+				</button>
 			</div>
-		{/each}
+		</div>
 
-		{#if work.permits.length > 2}
-			<button type="button" class="ds-more-btn" onclick={() => (showAll = !showAll)}>
-				{showAll ? 'Show fewer active permits' : `Show all ${work.permits.length} active storefront permits ▾`}
-			</button>
+		{#if showDetails}
+			<div class="ds-raw-list">
+				{#each visiblePermits as pm (pm.id)}
+					<div class="ds-item">
+						<div class="ds-meta-row">
+							<span class="ds-trade">
+								<strong>{pm.workType}</strong>{#if pm.extraTrades.length > 0}{' + '}{pm.extraTrades.join(', ')}{/if}
+							</span>
+							{#if pm.workOnFloor || (pm.permitAddress && isDifferentDoorway(pm.permitAddress))}
+								{@const crossStreet = isCrossStreetDoorway(pm.permitAddress)}
+								<span
+									class="ds-loc"
+									title={crossStreet && pm.permitAddress
+										? `${pm.permitAddress} is a side-street entrance on the same NYC tax lot as ${buildingAddress}`
+										: undefined}
+								>
+									{#if pm.permitAddress && isDifferentDoorway(pm.permitAddress)}{pm.permitAddress}{#if crossStreet}{' (side doorway)'}{/if}{#if pm.workOnFloor}{' · '}{/if}{/if}{#if pm.workOnFloor}{pm.workOnFloor}{/if}
+								</span>
+							{/if}
+							{#if pm.isPendingFiling}
+								<span class="ds-pending-pill" title="Filed in NYC DOB NOW; permit not yet issued">
+									{pm.filingStatusLabel || 'Under DOB review'}
+								</span>
+							{/if}
+							{#if pm.tenantClue}
+								<span class="ds-tenant" title="Named directly in the official NYC DOB permit scope">
+									Named: {pm.tenantClue}
+								</span>
+							{/if}
+							<span class="ds-dates">
+								{#if pm.permitNumber}
+									<code>{pm.permitNumber}</code> ·
+								{/if}
+								{pm.isPendingFiling ? 'Updated' : 'Issued'} {formatMonthYear(pm.date)}{#if pm.estimatedCost && pm.estimatedCost >= 1000}{' · '}{moneyFmt(pm.estimatedCost)}{/if}
+							</span>
+						</div>
+
+						{#if pm.scope}
+							<p class="ds-scope">{pm.scope}</p>
+						{/if}
+
+						{#if pm.contractor || pm.architect || pm.ownerName}
+							<div class="ds-parties">
+								{#if pm.contractor}
+									<span>Contractor: <strong>{pm.contractor}</strong></span>
+								{/if}
+								{#if pm.contractor && pm.architect}
+									<span class="ds-sep" aria-hidden="true">·</span>
+								{/if}
+								{#if pm.architect}
+									<span>Architect/Eng: <strong>{pm.architect}</strong></span>
+								{/if}
+								{#if (pm.contractor || pm.architect) && pm.ownerName}
+									<span class="ds-sep" aria-hidden="true">·</span>
+								{/if}
+								{#if pm.ownerName}
+									<span>Owner contact: <strong>{pm.ownerName}</strong></span>
+								{/if}
+							</div>
+						{/if}
+					</div>
+				{/each}
+			</div>
 		{/if}
 	</div>
 
@@ -431,22 +485,68 @@
 		color: var(--line);
 	}
 
-	.ds-more-btn {
-		align-self: flex-start;
+	.ds-digest {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+	}
+
+	.ds-digest-head {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 6px 8px;
+	}
+
+	.ds-headline {
+		margin: 0;
+		font-size: 13.5px;
+		font-weight: 600;
+		line-height: 1.4;
+		color: var(--ink);
+	}
+
+	.ds-subline {
+		margin: 0;
+		font-size: 12.5px;
+		line-height: 1.45;
+		color: var(--ink-soft);
+	}
+
+	.ds-digest-meta {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 6px 12px;
+		margin-top: 2px;
+	}
+
+	.ds-details-toggle {
 		border: 1px solid var(--rule);
 		background: var(--page);
 		color: var(--ink-soft);
 		font-family: var(--font-mono);
 		font-size: 10.5px;
 		font-weight: 600;
-		padding: 4px 9px;
+		padding: 3px 9px;
 		border-radius: 5px;
 		cursor: pointer;
+		white-space: nowrap;
 	}
 
-	.ds-more-btn:hover {
+	.ds-details-toggle:hover {
 		border-color: var(--ink);
 		color: var(--ink);
+	}
+
+	.ds-raw-list {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		margin-top: 4px;
+		padding-top: 10px;
+		border-top: 1px dashed var(--rule);
 	}
 
 	.ds-foot {

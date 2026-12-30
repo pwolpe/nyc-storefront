@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	extractPermitTenantClue,
+	formatDobStatusPlain,
+	formatPermitFloorPlain,
 	formatPermitScope,
 	isActiveStorefrontPermit,
-	selectActiveStorefrontWork
+	selectActiveStorefrontWork,
+	translateDobScopePlain
 } from '../src/lib/storefrontPermits.ts';
 
 const NOW = new Date('2026-12-29T18:00:00Z');
@@ -303,4 +306,77 @@ test('selectActiveStorefrontWork scopes permits to a specific doorway on multi-b
 
 	const only75 = selectActiveStorefrontWork(permits, [], NOW, '75 Grand St');
 	assert.equal(only75, null);
+});
+
+test('Plain-English DOB translator & project bundler make cryptic multi-filing jobs intelligible', () => {
+	assert.equal(formatPermitFloorPlain('Cellar, Floor Number(s) 001 through 001'), '1st Floor & Cellar');
+	assert.equal(formatPermitFloorPlain('Basement/Sub-basement, Floor Number(s) 001 through 001'), '1st Floor & Basement');
+	assert.equal(formatPermitFloorPlain('Open Space'), 'Exterior');
+	assert.equal(formatDobStatusPlain('Plans approved by NYC DOB; work permit not yet pulled', true), 'Plans approved (permit not yet pulled)');
+	assert.equal(
+		translateDobScopePlain('Providing pollution control precipitation for existing pizza oven exhaust duct'),
+		'Pizza oven exhaust smoke & odor filter'
+	);
+	assert.equal(
+		translateDobScopePlain('HEREBY FILING FOR THE RELOCATION AND INSTALLATION OF PLUMBING FIXTURES. NO CHANGE TO USE OCCUPANCY OR EGRESS.'),
+		'Plumbing fixture relocation & new hookups'
+	);
+	assert.equal(
+		translateDobScopePlain('INSTALLATION OF AN ILLUMINATED BUSINESS ACCESSORY SIGN . NO CHANGE IN USE, EGRESS OR OCCUPANCY.'),
+		'Illuminated storefront sign installation'
+	);
+
+	// Bobwhite Counter: 4 sub-filings under M01436548 collapse into 1 readable $62.5k project
+	const bobwhitePermits = [
+		{
+			date: '2026-12-04',
+			expiredDate: null,
+			jobType: 'M01436548-P1',
+			jobFilingNumber: 'M01436548-P1',
+			workType: 'General Construction',
+			workOnFloor: 'Cellar, Floor Number(s) 001 through 001',
+			status: 'Plans Approved',
+			description: 'Filed Cellar, Floor Number(s) 001 through 001 Alteration (General Construction) — Plans approved by NYC DOB; work permit not yet pulled.',
+			estimatedCost: 40000,
+			owner: '301 W 17 LLC',
+			permitAddress: '143 8th Ave',
+			isPendingFiling: true
+		},
+		{
+			date: '2026-11-27',
+			expiredDate: null,
+			jobType: 'M01436548-P3',
+			jobFilingNumber: 'M01436548-P3',
+			workType: 'Plumbing',
+			workOnFloor: 'Cellar, Floor Number(s) 001 through 001',
+			status: 'Plans Approved',
+			description: 'Filed Cellar, Floor Number(s) 001 through 001 Alteration (Plumbing) — Plans approved by NYC DOB; work permit not yet pulled.',
+			estimatedCost: 22500,
+			owner: '301 W 17 LLC',
+			permitAddress: '143 8th Ave',
+			isPendingFiling: true
+		},
+		{
+			date: '2026-10-19',
+			expiredDate: '2027-10-19',
+			jobType: 'M01436548-I1-GC',
+			jobFilingNumber: 'M01436548-I1',
+			workType: 'General Construction',
+			workOnFloor: 'Cellar, Floor Number(s) 001 through 001',
+			status: 'Permit Issued',
+			description: 'Interior renovation of an existing commercial space. No changes to use, occupancy, or egress.',
+			estimatedCost: 40000,
+			owner: '301 W 17 LLC',
+			permitAddress: '143 8th Ave',
+			isPendingFiling: false
+		}
+	];
+	const bobWork = selectActiveStorefrontWork(bobwhitePermits, [], NOW, '143 8th Ave');
+	assert.ok(bobWork);
+	assert.equal(bobWork.permits.length, 1);
+	assert.equal(bobWork.rawFilingCount, 3);
+	assert.equal(bobWork.totalEstimatedCost, 40000);
+	assert.match(bobWork.summaryHeadline, /1st Floor & Cellar interior storefront buildout/i);
+	assert.match(bobWork.summarySubline, /General Construction permit active/i);
+	assert.match(bobWork.summarySubline, /Plumbing plans approved/i);
 });

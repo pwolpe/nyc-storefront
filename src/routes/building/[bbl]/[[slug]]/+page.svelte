@@ -116,7 +116,12 @@
 	import LinkedProse from '$lib/components/LinkedProse.svelte';
 	import BuildingAskBar from '$lib/components/BuildingAskBar.svelte';
 	import { generateBuildingQuestions } from '$lib/buildingQuestions';
-	import { selectActiveStorefrontWork } from '$lib/storefrontPermits';
+	import {
+		formatDobStatusPlain,
+		formatPermitFloorPlain,
+		selectActiveStorefrontWork,
+		translateDobScopePlain
+	} from '$lib/storefrontPermits';
 	import { buildFrontageBayMap } from '$lib/frontageBayMap';
 	import {
 		expandStreetVariants,
@@ -1165,7 +1170,7 @@
 
 	// Auto-run unified web-grounded Field Note / Building Note with 2-phase NDJSON streaming.
 	// IMPORTANT:
-	// 1. Depend ONLY on `dossierBbl`, `focusedFrontage?.slug`, and `activeTenantBriefKey`
+	// 1. Depend ONLY on primitive keys (`dossierBbl`, `focusedSpaceSlug`, and `activeTenantBriefKey`)
 	//    (untracking all other state reads) so streaming updates NEVER abort and re-trigger the effect.
 	// 2. Decouple BBL-level lot ground truth (`earlyPlaces` / `lotTruthClientCache`, keyed strictly by BBL)
 	//    from per-lens prose (`aiFieldNote` / `fieldNoteClientCache`). Switching tabs on the SAME building
@@ -1173,7 +1178,7 @@
 	//    or `liveReconciliation`!
 	$effect(() => {
 		const targetBbl = dossierBbl;
-		const focusSlug = focusedFrontage?.slug ?? '';
+		const focusSlug = focusedSpaceSlug;
 		const tenantBriefKey = activeTenantBriefKey;
 		if (!targetBbl || targetBbl !== bbl) {
 			aiFieldNote = null;
@@ -1200,6 +1205,17 @@
 					: prev?.resolution ?? null;
 			const nextRec = incoming.rec ?? prev?.rec ?? null;
 			if (nextPlaces.length > 0 || nextResolution || nextRec) {
+				// Avoid redundant reactive writes if lot truth is already identical
+				const currentState = untrack(() => earlyPlaces);
+				if (
+					currentState &&
+					currentState.bbl === targetBbl &&
+					currentState.places === nextPlaces &&
+					currentState.rec === nextRec &&
+					currentState.resolution === nextResolution
+				) {
+					return;
+				}
 				const merged = {
 					bbl: targetBbl,
 					places: nextPlaces,
@@ -1216,13 +1232,17 @@
 		const currentLot = untrack(() => earlyPlaces);
 		if (!currentLot || currentLot.bbl !== targetBbl) {
 			const cachedLot = lotTruthClientCache.get(targetBbl);
-			earlyPlaces = cachedLot ?? null;
+			if (cachedLot !== currentLot) {
+				earlyPlaces = cachedLot ?? null;
+			}
 		}
 
 		const cacheKey = buildBriefCacheKey(targetBbl, focusSlug, tenantBriefKey);
 		const cachedFn = fieldNoteClientCache.get(cacheKey);
 		if (cachedFn) {
-			aiFieldNote = cachedFn;
+			if (untrack(() => aiFieldNote !== cachedFn)) {
+				aiFieldNote = cachedFn;
+			}
 			aiFieldLoading = false;
 			aiFieldStreaming = false;
 			aiFieldVerifying = false;
@@ -1755,6 +1775,11 @@
 		}
 		return null;
 	});
+
+	// Primitive string derivation breaks the reactive cycle between `focusedFrontage` (object depending
+	// on `buildingFrontages` -> `activeLivePlaces` -> `earlyPlaces`) and the Field Note `$effect`
+	// which updates `earlyPlaces` (prevents Svelte 5 `effect_update_depth_exceeded` 23s client freezes!).
+	const focusedSpaceSlug = $derived(focusedFrontage?.slug ?? '');
 
 	const isFocusedCornerDifferentStreet = $derived.by(() => {
 		if (!focusedFrontage || !ssrDossier) return false;
@@ -6568,23 +6593,27 @@
 										{@const rows = showAllRows || healthSubFilter === 'permits' ? dossier.permits : dossier.permits.slice(0, 5)}
 										<ul class="ev-list">
 											{#each rows as pm}
+												{@const cleanFloor = formatPermitFloorPlain(pm.workOnFloor)}
+												{@const plainDesc = pm.description && pm.description.toUpperCase() !== pm.jobType.toUpperCase()
+													? translateDobScopePlain(pm.description, pm.workType, pm.isPendingFiling)
+													: ''}
 												<li class="ev-row">
 													<div class="er-main">
 														<span class="er-date" data-cite>{pm.date || '—'}</span>
 														<span class="er-agency" use:cite={{ source: 'dob_permits', field: `job_type: ${pm.jobType}`, asOf: pm.date || undefined }}>
 															{explainPermitType(pm.jobType, pm.workType)}
 														</span>
-														{#if pm.description && pm.description.toUpperCase() !== pm.jobType.toUpperCase()}
-															<span class="er-desc">{pm.description}</span>
+														{#if plainDesc}
+															<span class="er-desc" title={pm.description}>{plainDesc}</span>
 														{/if}
 													</div>
 													<div class="er-meta">
-														{#if pm.workOnFloor}<span>{pm.workOnFloor}</span>{/if}
+														{#if cleanFloor}<span>{cleanFloor}</span>{/if}
 														{#if pm.estimatedCost && pm.estimatedCost >= 1000}<span>{moneyFmt(pm.estimatedCost)}</span>{/if}
 														{#if pm.expiredDate}<span>thru {formatMonthYear(pm.expiredDate)}</span>{/if}
 														{#if pm.contractor}<span>{pm.contractor}</span>{/if}
 														{#if pm.architect}<span>{pm.architect}</span>{/if}
-														<span class:er-badge={pm.isPendingFiling} data-cite>{pm.status}</span>
+														<span class:er-badge={pm.isPendingFiling} data-cite>{formatDobStatusPlain(pm.status, pm.isPendingFiling)}</span>
 													</div>
 												</li>
 											{/each}

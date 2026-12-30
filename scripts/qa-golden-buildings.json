@@ -96,6 +96,13 @@
     "minStoryBeats": 2
   },
   {
+    "id": "114-8th-ave-hungry-spicy",
+    "label": "114 8th Ave (space-scoped) — Zero Svelte effect_update_depth_exceeded freeze & plain-English DOB slip",
+    "path": "/building/1007650001/104-8th-ave?space=114-8th-ave",
+    "mustIncludeText": ["114 8th Ave"],
+    "minStoryBeats": 2
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",

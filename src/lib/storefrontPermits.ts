@@ -11,6 +11,7 @@ export interface ActiveStorefrontPermit {
 	workOnFloor: string | null;
 	permitAddress: string | null;
 	scope: string;
+	plainSummary: string;
 	rawDescription: string;
 	tenantClue: string | null;
 	estimatedCost: number | null;
@@ -20,6 +21,8 @@ export interface ActiveStorefrontPermit {
 	ownerBusiness: string | null;
 	isPendingFiling: boolean;
 	filingStatusLabel: string | null;
+	filingCount: number;
+	hasApprovedSubPlans: boolean;
 }
 
 export interface ActiveStorefrontWorkSummary {
@@ -27,6 +30,12 @@ export interface ActiveStorefrontWorkSummary {
 	lpcPermits: BuildingLpcPermit[];
 	latestExpiry: string | null;
 	totalEstimatedCost: number | null;
+	/** Total number of individual DOB permit/filing records rolled into this summary */
+	rawFilingCount: number;
+	/** One-line plain-English takeaway synthesizing all active storefront filings */
+	summaryHeadline: string;
+	/** Concise plain-English status/trade breakdown shown beneath the headline */
+	summarySubline: string;
 }
 
 const INACTIVE_STATUS_RE =
@@ -83,6 +92,242 @@ const PRESERVED_ACRONYMS = new Set([
 function isoDateDaysAgo(now: Date, days: number): string {
 	const d = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
 	return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Translates verbose NYC DOB floor strings into concise plain English
+ * (e.g. "Cellar, Floor Number(s) 001 through 001" -> "1st floor & cellar").
+ */
+export function formatPermitFloorPlain(raw: string | null | undefined): string | null {
+	const s = (raw || '').replace(/\s+/g, ' ').trim();
+	if (!s) return null;
+	const hasCellar = /\bcellar\b/i.test(s);
+	const hasBasement = /\b(?:sub-?basement|basement)\b/i.test(s);
+	const hasRoof = /\broof\b/i.test(s);
+	const hasMezz = /\bmezz(?:anine)?\b/i.test(s);
+	const hasGround = /\b(?:ground|grnd|gnd|1st|first|001)\b|floor\s+number\(s\)\s+0*1\s+through\s+0*1\b/i.test(s);
+
+	if (/^open\s+space$/i.test(s)) return 'Exterior';
+
+	const parts: string[] = [];
+	if (hasGround) parts.push('1st Floor');
+	if (hasMezz) parts.push('Mezzanine');
+	if (hasCellar) parts.push('Cellar');
+	else if (hasBasement) parts.push('Basement');
+	if (hasRoof) parts.push('Roof');
+
+	if (parts.length > 0) {
+		return parts.length === 1
+			? parts[0]
+			: parts.length === 2
+				? `${parts[0]} & ${parts[1]}`
+				: `${parts.slice(0, -1).join(', ')} & ${parts[parts.length - 1]}`;
+	}
+
+	return s
+		.replace(/\bFloor Number\(s\)\s*0*(\d+)\s+through\s+0*\1\b/gi, 'Floor $1')
+		.replace(/\bFloor Number\(s\)\s*0*(\d+)\s+through\s+0*(\d+)\b/gi, 'Floors $1–$2')
+		.trim();
+}
+
+/**
+ * Translates cryptic NYC DOB filing status text into plain English.
+ */
+export function formatDobStatusPlain(status: string | null | undefined, isPendingFiling = false): string {
+	const raw = (status || '').trim();
+	if (!raw) return isPendingFiling ? 'Under DOB review' : 'Permit active';
+	if (/plans?\s+approved|approved\s+by\s+nyc\s+dob/i.test(raw)) return 'Plans approved (permit not yet pulled)';
+	if (/objections?/i.test(raw)) return 'DOB requested revisions';
+	if (/chief\s+plan\s+examiner|assistant\s+chief/i.test(raw)) return 'Under senior DOB review';
+	if (/plan\s+examiner|under\s+dob\s+review|in\s+review|pending/i.test(raw)) return 'Under DOB review';
+	if (/permit\s+issued|issued/i.test(raw)) return 'Permit active';
+	return raw;
+}
+
+/**
+ * Translates raw NYC DOB boilerplate into a concise, intelligible plain-English phrase
+ * suitable for both the Active Storefront Permit summary and the Permits & Health log.
+ */
+export function translateDobScopePlain(
+	raw: string | null | undefined,
+	workType?: string | null,
+	isPendingFiling = false
+): string {
+	const src = (raw || '').replace(/\s+/g, ' ').trim();
+	const wt = (workType || '').trim();
+	if (!src) {
+		return wt ? `${wt.toLowerCase()} work` : 'storefront alteration';
+	}
+
+	const lower = src.toLowerCase();
+
+	// 1. High-clarity pattern translations for common NYC DOB storefront jargon
+	if (/pollution\s+control\s+precipit|precipitator/i.test(lower)) {
+		if (/pizza\s+oven/i.test(lower)) return 'Pizza oven exhaust smoke & odor filter';
+		if (/kitchen|exhaust|duct/i.test(lower)) return 'Commercial kitchen exhaust smoke & odor filter';
+		return 'Exhaust smoke & odor filtration unit';
+	}
+	if (/\b(?:illuminated\s+)?business\s+accessory\s+sign\b|\baccessory\s+sign\b/i.test(lower)) {
+		return /illuminated|lighted|neon|led/i.test(lower)
+			? 'Illuminated storefront sign installation'
+			: 'Storefront sign installation';
+	}
+	if (/\b(?:s\/s|stainless)?\s*hood\b.*\bductwork\b|\bkitchen\s+exhaust\s+system\b/i.test(lower)) {
+		return 'Commercial kitchen hood & exhaust ductwork';
+	}
+	if (/\brelocation\s+and\s+installation\s+of\s+plumbing\s+fixtures\b|\bplumbing\s+fixtures\b/i.test(lower)) {
+		return 'Plumbing fixture relocation & new hookups';
+	}
+	if (/\bstorefront\s+infill\b|\bnew\s+storefront\b|\breplace(?:ment)?\s+of\s+storefront\b/i.test(lower)) {
+		return 'New storefront facade & glazing';
+	}
+	if (/\bawnings?\b.*\bsignage\b|\bsignage\b.*\bawnings?\b/i.test(lower)) {
+		return 'New storefront awning & signage';
+	}
+
+	// Synthetic pre-permit filing descriptions generated by our /api/building endpoint
+	if (isPendingFiling && /^filed\s+/i.test(src)) {
+		const tradeWord = wt && !/^alteration$/i.test(wt) ? wt.toLowerCase() : 'storefront alteration';
+		if (/objections?/i.test(lower)) return `${tradeWord} plans (DOB requested revisions)`;
+		if (/plans?\s+approved/i.test(lower)) return `${tradeWord} plans approved (permit not yet pulled)`;
+		if (/chief\s+plan\s+examiner/i.test(lower)) return `${tradeWord} plans under senior DOB review`;
+		return `${tradeWord} plans filed for DOB review`;
+	}
+
+	// Interior demo + interior partitions/finishes combos
+	const isDemo = /\bdemolition\s+of\s+interior\b|\binterior\s+demolition\b|\bpartial\s+demo/i.test(lower);
+	const isPartitions = /\b(?:interior\s+)?partitions?\b/i.test(lower);
+	const isFinishes = /\b(?:ceilings?|flooring|floors?|painting|doors?|frames?)\b/i.test(lower);
+	const isRestaurant = /\brestaurant\b|\beating\s+and\s+drinking\b|\bkitchen\b|\bcafe\b|\bbakery\b/i.test(lower);
+
+	if (isDemo && isPartitions) {
+		return 'Interior demolition of walls, floors & ceilings';
+	}
+	if (!isDemo && isPartitions && isFinishes && /\bconstruction\s+of\s+interior\s+partitions/i.test(lower)) {
+		return 'New interior walls, floors, ceilings & doors';
+	}
+	if (/\binterior\s+renovation\s+of\s+(?:an?\s+)?existing\s+(?:ground[\s-]?floor\s+)?(?:commercial|retail)\s+space\b/i.test(lower) && src.length < 130) {
+		return 'Interior commercial space buildout';
+	}
+	if (/\binterior\s+renovation\s+of\s+(?:the\s+)?existing\s+(?:ground[\s-]?floor\s+)?restaurant\s+space\b/i.test(lower)) {
+		const extras: string[] = [];
+		if (isPartitions) extras.push('interior walls');
+		if (/ceiling/i.test(lower)) extras.push('ceilings');
+		if (/floor/i.test(lower)) extras.push('flooring');
+		if (/paint/i.test(lower)) extras.push('painting');
+		return extras.length >= 2
+			? `Restaurant renovation (${extras.join(', ')})`
+			: 'Ground-floor restaurant interior renovation';
+	}
+
+	// 2. Clean remaining DOB boilerplate from free-text descriptions
+	let cleaned = formatPermitScope(src)
+		.replace(/^Hereby\s+filing\s+(?:for|to)\s+(?:the\s+)?/i, '')
+		.replace(/^Application\s+filed\s+(?:for|to)\s+(?:the\s+)?/i, '')
+		.replace(/\s*,?\s*all\s+as\s+shown\s+on\s+(?:plans?|drawings?)\s*(?:filed\s+herewith)?/gi, '')
+		.replace(/\s*,?\s*as\s+shown\s+on\s+(?:plans?|drawings?)\s*(?:filed\s+herewith)?/gi, '')
+		.replace(/\s*under\s+this\s+application\.?/gi, '')
+		.replace(/\s*no\s+change(?:s)?\s+(?:in|to)\s+use[^.]*\.?/gi, '')
+		.replace(/\s+([.,;:])/g, '$1')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/\.+$/, '');
+
+	if (!cleaned) {
+		cleaned = isRestaurant ? 'Restaurant interior renovation' : wt ? `${wt} work` : 'Storefront alteration';
+	}
+	return cleaned[0].toUpperCase() + cleaned.slice(1);
+}
+
+function moneyShort(n: number): string {
+	if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+	if (n >= 10_000) return `$${Math.round(n / 1000)}k`;
+	return `$${Math.round(n).toLocaleString('en-US')}`;
+}
+
+function buildWorkOverview(permits: ActiveStorefrontPermit[]): {
+	summaryHeadline: string;
+	summarySubline: string;
+} {
+	if (permits.length === 0) {
+		return { summaryHeadline: '', summarySubline: '' };
+	}
+
+	const first = permits[0];
+	const allPending = permits.every((p) => p.isPendingFiling);
+	const namedTenant = permits.find((p) => p.tenantClue)?.tenantClue ?? null;
+
+	// Case 1: Single bundled project (may combine multiple trades / sub-filings under one DOB job)
+	if (permits.length === 1) {
+		const floor = first.workOnFloor ? first.workOnFloor.toLowerCase() : null;
+		const tenantSuffix = namedTenant ? ` for ${namedTenant}` : '';
+		let headline = first.plainSummary;
+
+		// Make generic single-project headlines richer with floor & tenant context
+		if (/^interior\s+commercial\s+space\s+buildout$/i.test(headline)) {
+			headline = floor ? `${first.workOnFloor} interior storefront buildout` : 'Interior storefront buildout';
+		} else if (/^new\s+interior\s+walls/i.test(headline)) {
+			headline = floor ? `${first.workOnFloor} interior buildout — ${headline.toLowerCase()}` : headline;
+		} else if (floor && !headline.toLowerCase().includes(floor) && !/sign/i.test(headline) && headline.length < 58) {
+			headline = `${first.workOnFloor} ${headline[0].toLowerCase()}${headline.slice(1)}`;
+		}
+		if (tenantSuffix && !headline.toLowerCase().includes(namedTenant!.toLowerCase())) {
+			headline = `${headline}${tenantSuffix}`;
+		}
+
+		const bits: string[] = [];
+		if (allPending) {
+			bits.push(formatDobStatusPlain(first.filingStatusLabel, true));
+		} else {
+			bits.push(`${first.workType} permit active`);
+			if (first.extraTrades.length > 0) {
+				bits.push(
+					first.hasApprovedSubPlans
+						? `${first.extraTrades.join(' & ')} plans approved`
+						: `plus ${first.extraTrades.join(' & ')}`
+				);
+			}
+		}
+		if (first.filingCount > 1) {
+			bits.push(`${first.filingCount} filings combined`);
+		}
+		return {
+			summaryHeadline: headline,
+			summarySubline: bits.join(' · ')
+		};
+	}
+
+	// Case 2: Multiple distinct active storefront jobs on this building — synthesize into one scannable overview
+	const shortClauses: string[] = [];
+	const seenClause = new Set<string>();
+	for (const p of permits) {
+		const raw = p.plainSummary.replace(/\.$/, '').trim();
+		const low = raw.toLowerCase();
+		if (seenClause.has(low)) continue;
+		seenClause.add(low);
+		const costBit = p.estimatedCost && p.estimatedCost >= 1000 ? ` (${moneyShort(p.estimatedCost)})` : '';
+		shortClauses.push(`${raw}${costBit}`);
+		if (shortClauses.length >= 3) break;
+	}
+
+	const issuedCount = permits.filter((p) => !p.isPendingFiling).length;
+	const pendingCount = permits.filter((p) => p.isPendingFiling).length;
+	const uniqueDoors = [...new Set(permits.map((p) => p.permitAddress).filter(Boolean))];
+
+	const headline =
+		uniqueDoors.length === 1
+			? `${permits.length} active storefront filings at ${uniqueDoors[0]}`
+			: `${permits.length} active storefront projects across this building`;
+
+	const statusPart =
+		issuedCount > 0 && pendingCount > 0
+			? `${issuedCount} active ${issuedCount === 1 ? 'permit' : 'permits'}, ${pendingCount} in DOB review`
+			: allPending
+				? `${pendingCount} filings in DOB review`
+				: `${issuedCount} active permits`;
+
+	const subline = `${shortClauses.join('; ')} · ${statusPart}`;
+	return { summaryHeadline: headline, summarySubline: subline };
 }
 
 /**
@@ -291,8 +536,14 @@ export function selectActiveStorefrontWork(
 	}
 
 	const bundled: ActiveStorefrontPermit[] = [];
+	let rawFilingCount = 0;
 	for (const [key, items] of groups.entries()) {
+		rawFilingCount += items.length;
 		items.sort((a, b) => {
+			// Prefer issued permits over pending sub-filings when choosing the primary description
+			const aPend = a.isPendingFiling ? 1 : 0;
+			const bPend = b.isPendingFiling ? 1 : 0;
+			if (aPend !== bPend) return aPend - bPend;
 			const rDiff = tradeRank(a.workType) - tradeRank(b.workType);
 			if (rDiff !== 0) return rDiff;
 			return (b.date || '').localeCompare(a.date || '');
@@ -315,17 +566,23 @@ export function selectActiveStorefrontWork(
 			.filter((c): c is number => typeof c === 'number' && c > 0)
 			.sort((a, b) => b - a)[0] ?? null;
 		const rawBestFloor = items.find((i) => i.workOnFloor)?.workOnFloor ?? null;
-		const bestFloor = rawBestFloor
-			? rawBestFloor
-					.replace(/\bFloor Number\(s\)\s*0*1\s+through\s+0*1\b/gi, '1st Floor')
-					.replace(/\s+/g, ' ')
-					.trim()
-			: null;
+		const bestFloor = formatPermitFloorPlain(rawBestFloor);
 		const bestContractor = items.find((i) => i.contractor)?.contractor ?? null;
 		const bestArchitect = items.find((i) => i.architect)?.architect ?? null;
 		const bestOwnerName = items.find((i) => i.ownerName)?.ownerName ?? null;
 		const bestAddr = items.find((i) => i.permitAddress)?.permitAddress ?? null;
 		const isPendingFiling = items.every((i) => Boolean(i.isPendingFiling));
+		const hasApprovedSubPlans = items.some(
+			(i) => i.isPendingFiling && /plans?\s+approved/i.test(`${i.status || ''} ${i.description || ''}`)
+		);
+
+		// Combine interior demo + interior buildout within the same DOB job into one clearer phrase
+		const hasDemoSub = items.some((i) => /\bdemolition\s+of\s+interior\b|\binterior\s+demolition\b/i.test(i.description || ''));
+		const hasBuildSub = items.some((i) => /\bconstruction\s+of\s+interior\s+partitions\b|\binterior\s+renovation\b/i.test(i.description || ''));
+		const plainSummary =
+			hasDemoSub && hasBuildSub
+				? 'Interior gut & buildout (demolition plus new walls, floors, ceilings & doors)'
+				: translateDobScopePlain(primary.description, primary.workType, isPendingFiling);
 
 		bundled.push({
 			id: key,
@@ -338,6 +595,7 @@ export function selectActiveStorefrontWork(
 			workOnFloor: bestFloor,
 			permitAddress: bestAddr,
 			scope: formatPermitScope(primary.description),
+			plainSummary,
 			rawDescription: primary.description,
 			tenantClue: isPendingFiling ? null : extractPermitTenantClue(primary.description),
 			estimatedCost: bestCost,
@@ -346,7 +604,9 @@ export function selectActiveStorefrontWork(
 			ownerName: bestOwnerName,
 			ownerBusiness: primary.owner || null,
 			isPendingFiling,
-			filingStatusLabel: isPendingFiling ? primary.status || 'Under DOB Review' : null
+			filingStatusLabel: isPendingFiling ? formatDobStatusPlain(primary.status, true) : null,
+			filingCount: items.length,
+			hasApprovedSubPlans
 		});
 	}
 
@@ -378,11 +638,15 @@ export function selectActiveStorefrontWork(
 		.map((p) => p.estimatedCost)
 		.filter((c): c is number => typeof c === 'number' && c > 0);
 	const totalEstimatedCost = costs.length > 0 ? costs.reduce((s, c) => s + c, 0) : null;
+	const { summaryHeadline, summarySubline } = buildWorkOverview(bundled);
 
 	return {
 		permits: bundled,
 		lpcPermits: matchedLpc,
 		latestExpiry,
-		totalEstimatedCost
+		totalEstimatedCost,
+		rawFilingCount,
+		summaryHeadline,
+		summarySubline
 	};
 }
