@@ -266,6 +266,16 @@ async function auditCase(browser, baseUrl, item) {
 				}
 			}
 		}
+		if (Array.isArray(item.mustNotHaveLineageStop) && item.mustNotHaveLineageStop.length > 0) {
+			const stopNames = (
+				await page.locator('.htb-rail .htb-stop-name').allInnerTexts().catch(() => [])
+			).map((s) => s.trim().toLowerCase());
+			for (const forbidden of item.mustNotHaveLineageStop) {
+				if (stopNames.includes(forbidden.toLowerCase())) {
+					failures.push(`Forbidden lineage stop "${forbidden}" rendered in WHAT USED TO BE HERE`);
+				}
+			}
+		}
 		if (item.expectRoomLineage) {
 			const hasLineage = await page.locator('.htb-rail-wrap').first().isVisible().catch(() => false);
 			if (!hasLineage) {

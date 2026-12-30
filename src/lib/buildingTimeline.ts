@@ -495,9 +495,20 @@ export function buildRoomLineage(opts: {
 	for (const t of opts.formerTenants) {
 		if (!isEligibleLineageFormer(t, Boolean(opts.isExactSpace))) continue;
 		if (!t.name || t.name.length < 2) continue;
-		// Skip former entries that are just earlier records of a currently active tenant or co-tenant (e.g. Caffe Dante vs Dante)
-		if (opts.activeTenants.some((a) => tenantNamesMatch(a.name, t.name))) continue;
-		if (coTenants.some((c) => tenantNamesMatch(c.name, t.name))) continue;
+		// Skip former entries that are just earlier records or OATH spelling variants of a currently active tenant or co-tenant
+		// (e.g. "Caffe Dante" vs "Dante", or OATH "Balthazar-Baker" vs active "Balthazar" / "Balthazar Bakery")
+		const normFormer = normTenantKey(t.name);
+		const isActiveVariant = (activeName: string) => {
+			if (tenantNamesMatch(activeName, t.name)) return true;
+			const normActive = normTenantKey(activeName);
+			return (
+				normActive.length >= 6 &&
+				normFormer.length >= 6 &&
+				(normFormer.startsWith(normActive) || normActive.startsWith(normFormer))
+			);
+		};
+		if (opts.activeTenants.some((a) => isActiveVariant(a.name))) continue;
+		if (coTenants.some((c) => isActiveVariant(c.name))) continue;
 		// If focused on a specific restaurant on a shared-address lot, skip predecessors explicitly tagged for a co-tenant
 		if (
 			focusedName &&

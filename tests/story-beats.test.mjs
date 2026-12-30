@@ -115,4 +115,48 @@ test('isEligibleLineageFormer & buildRoomLineage include named OATH bakeries (Lu
 		lineage.chronologicalSteps.map((s) => s.name),
 		['Lulu Cake Boutique', 'Empire Cake', "Luc's Pizzeria"]
 	);
+
+	// Active tenant OATH spelling variant ("Balthazar-Baker" vs active "Balthazar") must not appear as former predecessor
+	const balthazarLineage = buildRoomLineage({
+		activeTenants: [
+			{
+				name: 'Balthazar',
+				category: 'French',
+				source: 'DOHMH',
+				status: 'active',
+				firstDate: '2020-01-01',
+				lastDate: '2026-11-10',
+				inspections: 8,
+				address: '80 Spring St'
+			}
+		],
+		formerTenants: [
+			{
+				name: 'Balthazar-Baker',
+				category: 'Storefront Business',
+				source: 'OATH',
+				status: 'former',
+				firstDate: '2022-12-17',
+				lastDate: '2022-12-18',
+				inspections: 0,
+				address: '80 Spring St'
+			},
+			{
+				name: 'Tannery / Industrial Space',
+				category: 'Wholesale',
+				source: 'WEB_ARCHIVE',
+				status: 'former',
+				firstDate: '1980-01-01',
+				lastDate: '1996-12-31',
+				inspections: 0,
+				address: '80 Spring St'
+			}
+		],
+		isExactSpace: true
+	});
+	assert.ok(balthazarLineage);
+	assert.deepEqual(
+		balthazarLineage.chronologicalSteps.map((s) => s.name),
+		['Tannery / Industrial Space', 'Balthazar']
+	);
 });

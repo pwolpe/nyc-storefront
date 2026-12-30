@@ -77,10 +77,10 @@
   },
   {
     "id": "balthazar-80-spring",
-    "label": "Balthazar (80 Spring St / 524 Broadway) — Chronological Highlights, no stray parens, no Industrial placeholder",
+    "label": "Balthazar (80 Spring St / 524 Broadway) — Chronological Highlights, no stray parens, no Industrial/self-dup stops",
     "path": "/building/1004830017/524-broadway?tenant=Balthazar",
     "mustIncludeText": ["Balthazar"],
-    "mustNotIncludeInSpotlight": ["Industrial"],
+    "mustNotHaveLineageStop": ["Industrial", "Balthazar-Baker"],
     "minStoryBeats": 2
   },
   {
