@@ -30,6 +30,8 @@ jobs:
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -83,4 +85,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add static/data/nyc-openings-index.json static/data/nyc-closings-index.json static/data/nyc-tenants-index.json static/data/nyc-tenants-history.json static/data/nyc-dining-radar.json static/data/nyc-safety-index.json
           git commit -m "Daily filings sync: ${COUNT} post-DOF commercial signals"
-          git push origin main
+          for attempt in 1 2 3; do
+            git pull --rebase --autostash -X theirs origin main
+            if git push origin main; then
+              exit 0
+            fi
+            echo "Push attempt ${attempt} rejected; rebasing onto latest origin/main..."
+            sleep 2
+          done
+          exit 1
