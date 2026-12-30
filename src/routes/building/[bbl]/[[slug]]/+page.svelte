@@ -2603,13 +2603,15 @@
 		});
 	});
 
+	const onLotLivePlaces = $derived.by(() => {
+		const lotAddrs = buildingFrontages.map((f) => f.display);
+		return lotAddrs.length > 0
+			? activeLivePlaces.filter((p) => isPlaceAddressOnLot(p.formattedAddress, lotAddrs))
+			: activeLivePlaces;
+	});
+
 	const partitionedTenants = $derived.by(() => {
 		const latest = dossier?.dofHistory?.[0];
-		const lotAddrs = buildingFrontages.map((f) => f.display);
-		const onLotLivePlaces =
-			lotAddrs.length > 0
-				? activeLivePlaces.filter((p) => isPlaceAddressOnLot(p.formattedAddress, lotAddrs))
-				: activeLivePlaces;
 		return partitionBuildingTenants({
 			tenants: mergedTenants,
 			livePlaces: onLotLivePlaces,
@@ -3254,9 +3256,12 @@
 
 	const tenantEras = $derived.by(() => {
 		if (!dossier) return [];
+		// Pass `mergedTenants` (carrying web-confirmed & off-lot demotions) + `onLotLivePlaces`
+		// so closed or relocated storefronts (e.g. Pier 23, Som Bo) never contradict the Field Note
+		// by rendering as green active chips in "STOREFRONT TENANTS".
 		return buildTenantEras(
-			dossier,
-			activeLivePlaces,
+			{ ...dossier, tenants: mergedTenants },
+			onLotLivePlaces,
 			liveReconciliation,
 			chartYearList,
 			webFormerTenants,

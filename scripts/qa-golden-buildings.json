@@ -103,6 +103,13 @@
     "minStoryBeats": 2
   },
   {
+    "id": "212-9th-ave-penn-south",
+    "label": "212 9th Ave (Penn South superblock) — Compact mega-lot Bay Map (above-the-fold Field Note), no dangling 'by', no Pier 23 active contradiction",
+    "path": "/building/1007470001/212-9th-ave",
+    "expectBayMap": true,
+    "mustIncludeText": ["Dallas BBQ", "unnamed bays"]
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",

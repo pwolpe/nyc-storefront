@@ -33,7 +33,7 @@ const ONLY_ID = flagVal('--only');
 const SAVE_SHOTS = args.includes('--shots');
 
 const DANGLING_CITE_RE =
-	/\b(?:as\s+(?:detailed|reported|listed|noted|shown|seen)|matching\s+records)\s+(?:on|by|via)\.|(?:according\s+to|per|via)\s+(?:and|or)\./i;
+	/\b(?:as\s+(?:detailed|reported|listed|noted|shown|seen)|matching\s+records)\s+(?:on|by|via)\.|(?:according\s+to|per|via)\s+(?:and|or)\.|\b(?:built|constructed|designed|developed|opened|founded)\s+(?:in\s+\d{4}\s+)?by\s+(?:operates?|is|was|has|spans?|houses?|under)\b/i;
 const FLOWERY_CLICHE_RE =
 	/\b(?:standing\s+proudly|boasts?\b|boasting\b|nestled\b|vibrant\b|charming\b|bustling\b|timeless\b|beloved\b|iconic\b|rich\s+(?:history|tradition)|long-running\s+tradition)\b/i;
 const TEMPLATE_LEAK_RE = /\b(?:undefined|NaN)\b|\[object Object\]/;
@@ -505,6 +505,31 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 					failures.push(
 						`Universal scope leak: sibling-doorway tenant(s) [${bayScopeLeak.join(', ')}] leaked into focused doorway Spotlight`
 					);
+				}
+			}
+
+			// (v) Cross-card closure contradiction: if Field Note states a named business closed / previously
+			//     housed here, that same business must NOT render as a green active chip in STOREFRONT TENANTS.
+			const activeEraNames = await page
+				.locator('.storefront-spotlight .era-chip.status-active .era-name, .storefront-spotlight .era-chip.status-live .era-name')
+				.allInnerTexts()
+				.catch(() => []);
+			if (activeEraNames.length > 0) {
+				const fnTextRaw = await page.locator('.story-box .fn-summary').first().innerText().catch(() => '');
+				const fnLow = fnTextRaw.toLowerCase();
+				for (const activeName of activeEraNames) {
+					const clean = activeName.trim();
+					if (clean.length < 4) continue;
+					const esc = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+					const closedRe = new RegExp(
+						`(?:previously\\s+housed|formerly\\s+housed|former\\s+site\\s+of)\\s+${esc}\\b|\\b${esc}\\b[^.]{0,80}\\b(?:closure\\s+in\\s+20\\d{2}|closed\\s+in\\s+20\\d{2}|shuttered\\s+in\\s+20\\d{2})`,
+						'i'
+					);
+					if (closedRe.test(fnLow)) {
+						failures.push(
+							`Universal closure contradiction: Field Note says "${clean}" closed/previously occupied space, but STOREFRONT TENANTS renders it as active`
+						);
+					}
 				}
 			}
 

@@ -222,6 +222,12 @@ test('sanitizeFactualProse deterministically removes AGENTS.md Rule #2 clichés 
 	assert.ok(clean.includes('located in SoHo'));
 	assert.ok(clean.includes('has an active terrace'));
 	assert.ok(!/\ba\s+active\b/i.test(clean), 'Should fix indefinite article a -> an before active');
+
+	const dangling = 'This 21-story residential co-op complex built in 1963 by operates under Mutual Redevelopment Houses Inc.';
+	assert.equal(
+		sanitizeFactualProse(dangling),
+		'This 21-story residential co-op complex built in 1963 and operates under Mutual Redevelopment Houses Inc.'
+	);
 });
 
 test('normalizeFrontageAddress strips DOF store-number suffixes (ST1..ST5) without mangling St Marks or 1st St', () => {

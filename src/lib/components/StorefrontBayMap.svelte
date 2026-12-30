@@ -8,6 +8,34 @@
 	}
 
 	let { model, onSelectSpace, onJumpToLease }: Props = $props();
+
+	const MEGA_LOT_THRESHOLD = 12;
+	let showAllBays = $state(false);
+	const isMegaLot = $derived(model.totalDoorways > MEGA_LOT_THRESHOLD);
+
+	const isNotableBay = (bay: FrontageBayMapModel['streetGroups'][number]['bays'][number]) =>
+		bay.isSelected ||
+		bay.tone !== 'neutral' ||
+		Boolean(bay.tenantName) ||
+		Boolean(bay.secondaryNote) ||
+		bay.isPrimary;
+
+	const displayStreetGroups = $derived.by(() => {
+		if (!isMegaLot || showAllBays) return model.streetGroups;
+		const filtered = model.streetGroups
+			.map((grp) => ({
+				...grp,
+				bays: grp.bays.filter(isNotableBay)
+			}))
+			.filter((grp) => grp.bays.length > 0);
+		// If every bay happened to be neutral, keep the first row so the map never looks empty
+		return filtered.length > 0 ? filtered : model.streetGroups.slice(0, 1);
+	});
+
+	const visibleBayCount = $derived(
+		displayStreetGroups.reduce((sum, g) => sum + g.bays.length, 0)
+	);
+	const hiddenBayCount = $derived(Math.max(0, model.totalDoorways - visibleBayCount));
 </script>
 
 <section
@@ -27,6 +55,19 @@
 		</div>
 
 		<div class="bm-head-right">
+			{#if isMegaLot && (hiddenBayCount > 0 || showAllBays)}
+				<button
+					type="button"
+					class="bm-expand-btn"
+					aria-expanded={showAllBays}
+					onclick={() => (showAllBays = !showAllBays)}
+					title={showAllBays
+						? 'Collapse generic unnamed commercial bays'
+						: `Show ${hiddenBayCount} additional unnamed commercial bays on this superblock lot`}
+				>
+					{showAllBays ? 'Hide unnamed bays ▴' : `+ ${hiddenBayCount} unnamed bays ▾`}
+				</button>
+			{/if}
 			<button
 				type="button"
 				role="tab"
@@ -45,7 +86,7 @@
 	</div>
 
 	<div class="bm-streets" role="tablist">
-		{#each model.streetGroups as grp (grp.streetKey)}
+		{#each displayStreetGroups as grp (grp.streetKey)}
 			<div class="bm-street" class:is-side={!grp.isPrimaryStreet}>
 				<div class="bm-street-head">
 					<span class="bm-street-name">{grp.streetLabel}</span>
@@ -170,6 +211,28 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
+		flex-wrap: wrap;
+	}
+
+	.bm-expand-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 3px 9px;
+		border-radius: 999px;
+		border: 1px solid var(--rule);
+		background: var(--page);
+		color: var(--ink-soft);
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+
+	.bm-expand-btn:hover {
+		border-color: var(--ink);
+		color: var(--ink);
 	}
 
 	.bm-whole-btn {

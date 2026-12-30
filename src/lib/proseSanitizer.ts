@@ -71,6 +71,15 @@ export function sanitizeFactualProse(text: string | null | undefined): string {
 		});
 	}
 
+	// Fix dangling prepositions left behind when an inline citation/architect link is stripped mid-sentence
+	// (e.g. "built in 1963 by operates under..." -> "built in 1963 and operates under...")
+	s = s
+		.replace(
+			/\b((?:built|constructed|designed|developed|completed|opened|founded)\s+(?:in\s+\d{4}\s+)?)by\s+(?=(?:operates?|is|are|was|were|has|have|features?|spans?|houses?|offers?|includes?|serves?|under)\b)/gi,
+			'$1and '
+		)
+		.replace(/\b(?:by|from|via|per)\s+(?=[.,;:]|\s*$)/gi, '');
+
 	// Fix "a an" / "an a" edge cases if an adjective was removed
 	s = s
 		.replace(/\b(a)\s+([aeiou][a-z]+)/gi, (_, art: string, word: string) => {
