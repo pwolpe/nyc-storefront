@@ -129,6 +129,10 @@
       "SINGLE-OWNER RENTAL",
       "does not publish individual apartment rolls",
       "GSL Enterprises"
+    ],
+    "checkCiteSelectors": [
+      ".owner-principal",
+      ".money-owner-card strong"
     ]
   },
   {

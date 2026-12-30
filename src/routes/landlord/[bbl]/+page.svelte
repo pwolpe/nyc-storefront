@@ -6,6 +6,8 @@
 	import { numFmt, pct } from '$lib/format';
 	import { managingAgentHref } from '$lib/managingAgent';
 	import { formatHpdOfficersSummary } from '$lib/buildingViewModel';
+	import { cite } from '$lib/cite';
+	import type { SourceId } from '$lib/dataSources';
 	import {
 		getMergedLiveReconciliations,
 		xrayClientCache,
@@ -117,6 +119,12 @@
 	const vacRate = $derived(
 		xray && xray.totalStorefronts > 0 ? xray.vacantStorefronts / xray.totalStorefronts : 0
 	);
+
+	const xraySrc = $derived.by((): SourceId => {
+		if (xray?.matchedVia === 'NYS DOS Registry') return 'nys_dos';
+		if (xray?.matchedVia === 'NYC Owner Name') return 'mappluto';
+		return 'hpd_registrations';
+	});
 </script>
 
 <svelte:head>
@@ -148,17 +156,41 @@
 				<div class="head-row">
 					<div>
 						<span class="kicker">Owner Portfolio Summary · Matched via {xray.matchedVia}</span>
-						<h1>{xray.entityName}</h1>
+						<h1
+							use:cite={{
+								source: xraySrc,
+								field: xray.matchedVia,
+								detail: `Resolved from ${xray.matchedVia} for BBL ${bbl} (${xray.plutoOwner})`
+							}}
+						>
+							{xray.entityName}
+						</h1>
 						{#if xray.officers && xray.officers.length > 0}
 							{@const officersLine = formatHpdOfficersSummary(xray.officers)}
 							{#if officersLine}
-								<p class="sub" title="Corporate officers/principals listed on the building's annual NYC HPD registration (distinct from managing agent; HPD does not publish equity percentages)">
+								<p
+									class="sub"
+									use:cite={{
+										source: 'hpd_registrations',
+										field: 'Registered LLC officers (HPD)',
+										detail: 'Corporate officers/principals listed on the building’s annual NYC HPD registration (distinct from managing agent; HPD does not publish equity percentages).'
+									}}
+								>
 									HPD Officers: {officersLine}
 								</p>
 							{/if}
 						{/if}
 						{#if xray.businessAddress}
-							<p class="sub">Registered office: {xray.businessAddress}</p>
+							<p
+								class="sub"
+								use:cite={{
+									source: xraySrc,
+									field: 'Registered business address',
+									detail: `Business office address filed via ${xray.matchedVia}`
+								}}
+							>
+								Registered office: {xray.businessAddress}
+							</p>
 						{/if}
 						{#if xray.managingAgent && xray.managingAgent.toLowerCase() !== xray.entityName.toLowerCase()}
 							<p class="sub">

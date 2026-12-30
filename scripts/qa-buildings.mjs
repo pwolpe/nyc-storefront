@@ -704,6 +704,26 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 					failures.push('Expected Ownership & Money tab button, but it was not found');
 				}
 			}
+
+			// 9b. Provenance hover tooltip check when requested
+			if (Array.isArray(item.checkCiteSelectors) && item.checkCiteSelectors.length > 0) {
+				for (const sel of item.checkCiteSelectors) {
+					const el = page.locator(sel).first();
+					if ((await el.count()) === 0) {
+						failures.push(`Provenance check: selector "${sel}" not found`);
+						continue;
+					}
+					await el.scrollIntoViewIfNeeded().catch(() => {});
+					await el.hover();
+					await page.waitForTimeout(750);
+					const provVisible = await page.locator('.prov-card').first().isVisible().catch(() => false);
+					if (!provVisible) {
+						failures.push(`Provenance check: hovering "${sel}" did not open .prov-card citation tooltip`);
+					}
+					await page.keyboard.press('Escape').catch(() => {});
+					await page.waitForTimeout(150);
+				}
+			}
 		}
 
 		// 10. Save desktop screenshot on --shots or failure

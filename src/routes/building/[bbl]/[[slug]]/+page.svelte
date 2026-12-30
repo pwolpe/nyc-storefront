@@ -3143,6 +3143,12 @@
 
 	const hpdOfficersSummary = $derived(formatHpdOfficersSummary(xray?.officers));
 
+	const xraySourceId = $derived.by((): SourceId => {
+		if (xray?.matchedVia === 'NYS DOS Registry') return 'nys_dos';
+		if (xray?.matchedVia === 'NYC Owner Name') return 'mappluto';
+		return 'hpd_registrations';
+	});
+
 	const heroLotWideActive = $derived(
 		isSpaceScopedView && spaceLedger ? spaceLedger.lotWideActive.slice(0, 4) : []
 	);
@@ -5192,7 +5198,15 @@
 						<div class="xr-head">
 							<div class="xr-entity">
 								<span class="xr-kicker">LANDLORD X-RAY · {xray.matchedVia.toUpperCase()}</span>
-								<strong>{xray.entityName}</strong>
+								<strong
+									use:cite={{
+										source: xraySourceId,
+										field: xray.matchedVia,
+										detail: `Resolved via ${xray.matchedVia} for BBL ${dossier.bbl} (${xray.plutoOwner})`
+									}}
+								>
+									{xray.entityName}
+								</strong>
 								{#if hpdOfficersSummary}
 									<span
 										class="xr-addr"
@@ -5206,7 +5220,16 @@
 									</span>
 								{/if}
 								{#if xray.businessAddress}
-									<span class="xr-addr">Registered office: {xray.businessAddress}</span>
+									<span
+										class="xr-addr"
+										use:cite={{
+											source: xraySourceId,
+											field: 'Registered business address',
+											detail: `Business office address filed via ${xray.matchedVia}`
+										}}
+									>
+										Registered office: {xray.businessAddress}
+									</span>
 								{/if}
 								<a
 									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
@@ -6398,8 +6421,23 @@
 								{#if xray}
 									<div class="money-owner-card">
 										<div>
-											<strong>{xray.entityName}</strong>
-											<span class="moc-sub">
+											<strong
+												use:cite={{
+													source: xraySourceId,
+													field: xray.matchedVia,
+													detail: `Resolved via ${xray.matchedVia} for BBL ${dossier.bbl} (${xray.plutoOwner})`
+												}}
+											>
+												{xray.entityName}
+											</strong>
+											<span
+												class="moc-sub"
+												use:cite={{
+													sources: [xraySourceId, 'dof_storefronts'],
+													field: 'Linked portfolio & storefront vacancy',
+													detail: `Buildings linked via ${xray.matchedVia} cross-referenced against NYC DOF storefront filings`
+												}}
+											>
 												Matched via {xray.matchedVia} · {xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'building' : 'buildings'}
 												{#if xray.totalStorefronts > 0}
 													· {xray.vacantStorefronts}/{xray.totalStorefronts} storefronts empty ({pct(xray.vacantStorefronts / xray.totalStorefronts, 0)})
@@ -6418,7 +6456,16 @@
 												</span>
 											{/if}
 											{#if xray.businessAddress}
-												<span class="moc-sub">Office: {xray.businessAddress}</span>
+												<span
+													class="moc-sub"
+													use:cite={{
+														source: xraySourceId,
+														field: 'Registered business address',
+														detail: `Business office address filed via ${xray.matchedVia}`
+													}}
+												>
+													Office: {xray.businessAddress}
+												</span>
 											{/if}
 										</div>
 									</div>
@@ -10981,6 +11028,13 @@
 		margin-left: 4px;
 		color: var(--muted);
 		font-weight: 500;
+		cursor: help;
+		border-bottom: 1px dotted transparent;
+		transition: border-color 0.12s ease;
+	}
+
+	.owner-principal:hover {
+		border-bottom-color: var(--line);
 	}
 
 	.ns-pill {
