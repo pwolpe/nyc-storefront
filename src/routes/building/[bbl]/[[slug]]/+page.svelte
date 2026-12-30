@@ -34,6 +34,7 @@
 	import {
 		computeBuildingRoomLineage,
 		formatLineageStepTenure,
+		isPlaceAddressOnLot,
 		mergeWebFormerTenants,
 		selectBriefPayloadTenants,
 		selectHeroFormerStorefronts
@@ -2570,15 +2571,23 @@
 			dossierTenants: dossier.tenants,
 			webFormerTenants,
 			focusedFrontageDisplay: focusedFrontage ? focusedFrontage.display : null,
-			focusedTenantDisplay: prePlacesTenantScope?.active ? prePlacesTenantScope.displayName : null
+			focusedTenantDisplay: prePlacesTenantScope?.active ? prePlacesTenantScope.displayName : null,
+			livePlaces: activeLivePlaces,
+			lotFrontages: buildingFrontages.map((f) => f.display),
+			tenantResolution: activeTenantResolution
 		});
 	});
 
 	const partitionedTenants = $derived.by(() => {
 		const latest = dossier?.dofHistory?.[0];
+		const lotAddrs = buildingFrontages.map((f) => f.display);
+		const onLotLivePlaces =
+			lotAddrs.length > 0
+				? activeLivePlaces.filter((p) => isPlaceAddressOnLot(p.formattedAddress, lotAddrs))
+				: activeLivePlaces;
 		return partitionBuildingTenants({
 			tenants: mergedTenants,
-			livePlaces: activeLivePlaces,
+			livePlaces: onLotLivePlaces,
 			isGroundFloorPlace: isRealGroundFloorPlace,
 			resolution: activeTenantResolution,
 			latestDofVacant: latest?.vacant ?? 0,

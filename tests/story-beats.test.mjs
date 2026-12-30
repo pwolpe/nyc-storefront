@@ -48,12 +48,14 @@ test('parseFormerTenantLines rejects generic 1-word placeholders like Industrial
 		'Summary prose here.',
 		'FORMER: 1980-1996 | Industrial | Warehouse',
 		'FORMER: 1980-1996 | Leather warehouse | Wholesale tannery | before Balthazar',
-		'FORMER: 2012-2025 | Empire Cake | Bakery | before Luc\'s Pizzeria'
+		'FORMER: 2012-2025 | Empire Cake | Bakery | before Luc\'s Pizzeria',
+		'2007-2009 | Nooch Restaurant | Restaurant | before Bobwhite Counter'
 	].join('\n');
-	const { formerTenants } = parseFormerTenantLines(raw);
+	const { body, formerTenants } = parseFormerTenantLines(raw);
+	assert.equal(body, 'Summary prose here.');
 	assert.deepEqual(
 		formerTenants.map((t) => t.name),
-		['Leather warehouse', 'Empire Cake']
+		['Leather warehouse', 'Empire Cake', 'Nooch Restaurant']
 	);
 });
 

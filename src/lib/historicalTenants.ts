@@ -312,7 +312,9 @@ export function parseFormerTenantLines(text: string): {
 			.trim();
 
 	for (const line of lines) {
-		const m = line.match(/^\s*(?:[-*•]\s*)?FORMER\s*:\s*([^|]+)\|([^|]+)(?:\|([^|]+))?(?:\|(.+))?$/i);
+		const m =
+			line.match(/^\s*(?:[-*•]\s*)?FORMER\s*:\s*([^|]+)\|([^|]+)(?:\|([^|]+))?(?:\|(.+))?$/i) ||
+			line.match(/^\s*(?:[-*•]\s*)?((?:18|19|20)\d{2}(?:\s*[-–—]\s*(?:18|19|20)\d{2})?)\s*\|\s*([^|]+)\|([^|]+)(?:\|(.+))?$/i);
 		if (m) {
 			const rawSpan = stripCitations(m[1]);
 			const name = stripCitations(m[2]).slice(0, 64);

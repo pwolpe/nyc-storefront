@@ -17,6 +17,7 @@ import {
 	resolveFocusedTenantScope
 } from '$lib/buildingSpaces';
 import { cleanStrayClosingParens, sortStoryBeatsNewestFirst } from '$lib/buildingTimeline';
+import { isPlaceAddressOnLot } from '$lib/buildingViewModel';
 import { sanitizeFactualProse } from '$lib/proseSanitizer';
 import {
 	buildingBriefCache as briefCache,
@@ -1060,9 +1061,13 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 		// Build final post-Places Space Ledger using the EXACT same Decision-2-resolved partition as the UI
 		const latestDofForPart = structuredDofForLedger[0];
+		const onLotClientPlaces =
+			allFrontageAddrs.length > 0
+				? clientPlaces.filter((p) => isPlaceAddressOnLot(p.formattedAddress, allFrontageAddrs))
+				: clientPlaces;
 		const resolvedPart = partitionBuildingTenants({
 			tenants: normalizedPayloadTenants,
-			livePlaces: clientPlaces,
+			livePlaces: onLotClientPlaces,
 			isGroundFloorPlace: isRealGroundFloorPlace,
 			resolution: tenantResolution,
 			latestDofVacant: latestDofForPart?.vacant ?? 0,
@@ -1616,6 +1621,38 @@ ${parsed.summary}`;
 				: scopedActiveTenants.length === 1
 					? scopedActiveTenants[0].name
 					: null;
+			const isOperationalOnPlaces = (bizName: string) =>
+				livePlaces.some(
+					(p) =>
+						p.businessStatus === 'OPERATIONAL' &&
+						areTenantsEquivalent(p.name, bizName, tenantResolution) &&
+						isPlaceAddressOnLot(p.formattedAddress, allFrontageAddrs)
+				);
+			const relocatedOffLotAddress = (bizName: string): string | null => {
+				const offLot = livePlaces.find(
+					(p) =>
+						p.businessStatus === 'OPERATIONAL' &&
+						areTenantsEquivalent(p.name, bizName, tenantResolution) &&
+						Boolean(p.formattedAddress) &&
+						!isPlaceAddressOnLot(p.formattedAddress, allFrontageAddrs)
+				);
+				return offLot?.formattedAddress?.split(',')[0]?.trim() || null;
+			};
+			// Detect stale DOHMH / SLA rows at the same doorway OR lot-wide unassigned pool
+			// (NYC DOHMH takes 6–12 months to purge closed restaurants after a new tenant takes over,
+			// e.g. Som Bo 2017–2025 -> Bobwhite Counter 2026).
+			const candidateStalePool = [
+				...scopedActiveTenants,
+				...(isMultiSpaceScoped ? spaceLedger.lotWideActive : [])
+			];
+			const staleSameDoorCandidates: BuildingTenantItem[] = [];
+			for (const t of candidateStalePool) {
+				if (t.awaitingInspection) continue;
+				if (currentTenantLabel && areTenantsEquivalent(t.name, currentTenantLabel, tenantResolution)) continue;
+				if (isOperationalOnPlaces(t.name)) continue;
+				if (staleSameDoorCandidates.some((s) => areTenantsEquivalent(s.name, t.name, tenantResolution))) continue;
+				staleSameDoorCandidates.push(t);
+			}
 			const hasNewStorefrontInScope = scopedActiveTenants.some(
 				(t) => t.awaitingInspection || (t.firstDate || '') >= '2023-01-01'
 			);
@@ -1630,6 +1667,14 @@ ${parsed.summary}`;
 				const inScoped = scopedFormerRestaurants.some((f) => yearNum(f.years) >= 2016);
 				return inParsed || inScoped;
 			})();
+			const hasUnresolvedStaleCandidate =
+				hasNewStorefrontInScope &&
+				staleSameDoorCandidates.some(
+					(s) =>
+						!(parsed.formerTenants || []).some((f) =>
+							areTenantsEquivalent(f.name, s.name, tenantResolution)
+						)
+				);
 			const summaryIndicatesLongIncumbent =
 				!hasNewStorefrontInScope &&
 				/\b(?:since|opened\s+in|operating\s+since|dating\s+(?:back\s+)?to)\s+(?:[A-Z][a-z]+\s+)?(19\d{2}|200\d|201\d)\b/i.test(
@@ -1643,22 +1688,32 @@ ${parsed.summary}`;
 				targetAddress &&
 				/^\d+/.test(targetAddress) &&
 				(hasNewStorefrontInScope || isTenantScoped || Boolean(focusAddress)) &&
-				!hasRecentKnownPredecessor &&
+				(!hasRecentKnownPredecessor || hasUnresolvedStaleCandidate) &&
 				!summaryIndicatesLongIncumbent
 			) {
 				try {
-					const predSystem = `You are a strictly factual NYC commercial storefront researcher. Your ONLY job is to identify what ground-floor business (bakery, cafe, restaurant, bar, deli, retail shop, bookstore, pharmacy, gallery, salon, or other commercial tenant) operated at the exact given NYC street address immediately prior to the current/incoming tenant or vacancy.
+					const staleHint =
+						staleSameDoorCandidates.length > 0
+							? `\nNote: Older NYC health/license records still list ${staleSameDoorCandidates
+									.map((t) => {
+										const movedTo = relocatedOffLotAddress(t.name);
+										return `"${t.name}" (${(t.firstDate || '').slice(0, 4)}–${(t.lastDate || '').slice(0, 4)}${movedTo ? `; Google Maps now places it at ${movedTo}` : ''})`;
+									})
+									.join(', ')} at "${targetAddress}". Verify whether ${staleSameDoorCandidates.length === 1 ? 'it' : 'any of them'} closed or relocated away from "${targetAddress}" before ${currentTenantLabel ? `"${currentTenantLabel}"` : 'the new tenant'} — if so, emit a FORMER: line for it with its operating years and mention it in NOTE:!`
+							: '';
+
+					const predSystem = `You are a strictly factual NYC commercial storefront researcher. Your ONLY job is to identify what ground-floor business(es) (bakery, cafe, restaurant, bar, deli, retail shop, bookstore, pharmacy, gallery, salon, or other commercial tenant) operated at the exact given NYC street address prior to the current/incoming tenant or vacancy.
 
 RULES:
 - Search strictly by the exact street address in NYC (e.g. "${targetAddress}" NYC ${payload.borough || 'Manhattan'}) — NEVER confuse it with neighboring house numbers on the same block.
 - Report ONLY verified facts supported by web results. Never guess or invent a business name, and never output generic labels like "Industrial" or "Commercial".
 - Keep prose plain, neutral, and concise (zero adjectives like beloved, iconic, vibrant, charming).
-- Output strictly in this format (or output only "NONE" if no prior business at this exact street number can be verified):
+- Output strictly in this format (up to 3 FORMER: lines newest-first, or output only "NONE" if no prior business at this exact street number can be verified):
 FORMER: YYYY-YYYY | Exact Business Name | Category
-NOTE: <1 short factual sentence max 22 words naming the prior business and approximate operating years or closing, e.g. "The storefront previously housed Empire Cake, a bakery that operated at 112 8th Avenue until 2025.">`;
+NOTE: <1 short factual sentence max 22 words naming the most recent prior business and approximate operating years or closing, e.g. "The storefront previously housed Empire Cake, a bakery that operated at 112 8th Avenue until 2025.">`;
 
 					const predUser = `Exact NYC street address: "${targetAddress}"${shortFocusAddress && shortFocusAddress !== targetAddress ? ` (also written "${shortFocusAddress}")` : ''}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
-${currentTenantLabel ? `Do NOT report the current/incoming tenant "${currentTenantLabel}". Identify what ground-floor business operated at "${targetAddress}" BEFORE "${currentTenantLabel}".` : `Identify the most recent prior ground-floor business that operated at "${targetAddress}".`}`;
+${currentTenantLabel ? `Do NOT report the current/incoming tenant "${currentTenantLabel}". Identify what ground-floor business(es) operated at "${targetAddress}" BEFORE "${currentTenantLabel}".` : `Identify the most recent prior ground-floor business(es) that operated at "${targetAddress}".`}${staleHint}`;
 
 					const predAi = await callOpenRouter({
 						apiKey,
@@ -1666,22 +1721,33 @@ ${currentTenantLabel ? `Do NOT report the current/incoming tenant "${currentTena
 						system: predSystem,
 						user: predUser,
 						temperature: 0.1,
-						maxTokens: 220,
+						maxTokens: 240,
 						timeoutMs: 12000
 					});
 
 					const predRaw = (predAi.text || '').trim();
 					if (predRaw && !/^NONE\b/i.test(predRaw)) {
 						const { body: predBody, formerTenants: rawPredFormer } = parseFormerTenantLines(predRaw);
-						const allCurrentNames = [
-							...resolvedPart.active.map((t) => t.name),
-							...(currentTenantLabel ? [currentTenantLabel] : [])
+						// Only exclude the focused/current tenant and other tenants verified OPERATIONAL on Google Places;
+						// NEVER exclude stale DOHMH rows at the same doorway (e.g. Som Bo before Bobwhite Counter).
+						const verifiedActiveNames = [
+							...(currentTenantLabel ? [currentTenantLabel] : []),
+							...resolvedPart.active
+								.filter(
+									(t) =>
+										t.awaitingInspection ||
+										isOperationalOnPlaces(t.name) ||
+										!staleSameDoorCandidates.some((s) =>
+											areTenantsEquivalent(s.name, t.name, tenantResolution)
+										)
+								)
+								.map((t) => t.name)
 						];
 						const validPredFormer = rawPredFormer
 							.filter(
 								(f) =>
 									f.name &&
-									!allCurrentNames.some((cur) => areTenantsEquivalent(cur, f.name, tenantResolution))
+									!verifiedActiveNames.some((cur) => areTenantsEquivalent(cur, f.name, tenantResolution))
 							)
 							.map((f) => ({
 								...f,

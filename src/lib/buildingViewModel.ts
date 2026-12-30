@@ -5,9 +5,18 @@ import {
 	type RoomLineage,
 	type RoomLineageStep
 } from './buildingTimeline.ts';
-import type { ParsedFormerTenant } from './historicalTenants.ts';
-import { effectiveTenantStatus, isAwaitingInspectionDohmh, tenantNamesMatch } from './tenantStatus.js';
-import type { BuildingStoryBeat, BuildingTenantItem } from './types';
+import {
+	addressMatchesBuildingFrontages,
+	parseHistoricalAddress,
+	type ParsedFormerTenant
+} from './historicalTenants.ts';
+import { areTenantsEquivalent, effectiveTenantStatus, isAwaitingInspectionDohmh, tenantNamesMatch } from './tenantStatus.js';
+import type {
+	BuildingLivePlace,
+	BuildingStoryBeat,
+	BuildingTenantItem,
+	TenantResolutionResult
+} from './types';
 
 function foldKey(s: string): string {
 	return (s || '')
@@ -18,16 +27,99 @@ function foldKey(s: string): string {
 }
 
 /**
+ * Checks whether a live Google Places pin's street address belongs to this tax lot
+ * (tolerant of ±2 adjacent house numbers on the same street for corner/wide lots).
+ */
+export function isPlaceAddressOnLot(
+	placeFormattedAddress: string | null | undefined,
+	lotFrontages: string[]
+): boolean {
+	if (!placeFormattedAddress || lotFrontages.length === 0) return true;
+	const streetPart = placeFormattedAddress.split(',')[0]?.trim() || '';
+	if (!streetPart) return true;
+	if (addressMatchesBuildingFrontages(streetPart, lotFrontages)) return true;
+	const cand = parseHistoricalAddress(streetPart);
+	if (!cand) return true;
+	for (const rawTarget of lotFrontages) {
+		const target = parseHistoricalAddress(rawTarget);
+		if (!target || target.streetCore !== cand.streetCore) continue;
+		for (const cn of cand.houseNums) {
+			const cNum = parseInt(cn, 10);
+			if (!Number.isFinite(cNum)) continue;
+			for (const tn of target.houseNums) {
+				const tNum = parseInt(tn, 10);
+				if (Number.isFinite(tNum) && Math.abs(cNum - tNum) <= 2) return true;
+			}
+		}
+	}
+	return false;
+}
+
+/**
  * Pure canonical merger of NYC city-archive tenants + live web-discovered FORMER: tenants.
  * Shared between `+page.svelte` and offline fixture tests so UI filtering cannot drift from unit tests.
+ *
+ * Also handles stale NYC DOHMH lag deterministically:
+ * 1. If a live `OPERATIONAL` Google Places pin for an active DOHMH/SLA tenant is located at a
+ *    DIFFERENT street address off this tax lot (e.g. `Som Bo` moved from `143 8th Ave` to `153 8th Ave`)
+ *    and no operational pin exists on this lot, demotes the stale DOHMH row to `former`!
+ * 2. When live web ground truth confirms a business closed (`FORMER:`) and Google Places does NOT
+ *    show it operational on this lot, demotes the stale DOHMH row to `former` while preserving its
+ *    authoritative DOHMH date span (`2017–25`).
  */
 export function mergeWebFormerTenants(opts: {
 	dossierTenants: BuildingTenantItem[];
 	webFormerTenants: ParsedFormerTenant[];
 	focusedFrontageDisplay?: string | null;
 	focusedTenantDisplay?: string | null;
+	livePlaces?: BuildingLivePlace[];
+	lotFrontages?: string[];
+	tenantResolution?: TenantResolutionResult | null;
 }): BuildingTenantItem[] {
 	const list: BuildingTenantItem[] = opts.dossierTenants.map((t) => ({ ...t }));
+	const places = opts.livePlaces || [];
+	const lotFrontages = (opts.lotFrontages || []).filter(Boolean);
+	const resolution = opts.tenantResolution ?? null;
+
+	const isVerifiedOperationalOnLot = (name: string) =>
+		places.some(
+			(p) =>
+				p.businessStatus === 'OPERATIONAL' &&
+				areTenantsEquivalent(p.name, name, resolution) &&
+				isPlaceAddressOnLot(p.formattedAddress, lotFrontages)
+		);
+
+	// 1. Deterministic off-lot relocation demotion: if Google Places proves an active DOHMH/SLA
+	//    tenant is now operating at a different address off this lot (e.g. Som Bo -> 153 8th Ave),
+	//    demote the stale city record at this address to `former` automatically!
+	if (lotFrontages.length > 0 && places.length > 0) {
+		for (let i = 0; i < list.length; i++) {
+			const ex = list[i];
+			if (ex.status === 'former' || ex.awaitingInspection) continue;
+			if (ex.source !== 'DOHMH' && ex.source !== 'SLA_ACTIVE' && ex.source !== 'DCWP') continue;
+			if (isVerifiedOperationalOnLot(ex.name)) continue;
+			const offLotPin = places.find(
+				(p) =>
+					p.businessStatus === 'OPERATIONAL' &&
+					areTenantsEquivalent(p.name, ex.name, resolution) &&
+					Boolean(p.formattedAddress) &&
+					!isPlaceAddressOnLot(p.formattedAddress, lotFrontages)
+			);
+			if (offLotPin) {
+				list[i] = {
+					...ex,
+					status: 'former',
+					source:
+						ex.source === 'DOHMH'
+							? 'DOHMH_ARCHIVE'
+							: ex.source === 'SLA_ACTIVE'
+								? 'SLA_ARCHIVE'
+								: ex.source
+				};
+			}
+		}
+	}
+
 	for (const wt of opts.webFormerTenants || []) {
 		const k = foldKey(wt.name);
 		if (!k) continue;
@@ -39,9 +131,38 @@ export function mergeWebFormerTenants(opts: {
 		const inferredReplacedBy = wt.replacedBy || opts.focusedTenantDisplay || null;
 		if (existingIdx !== -1) {
 			const ex = list[existingIdx];
-			if ((inferredReplacedBy && !ex.replacedBy) || (inferredAddr && !ex.address)) {
+			const shouldDemoteStaleActive =
+				ex.status !== 'former' &&
+				!ex.awaitingInspection &&
+				!isVerifiedOperationalOnLot(ex.name);
+			const mergedFirst =
+				ex.firstDate && wt.firstDate
+					? ex.firstDate < wt.firstDate
+						? ex.firstDate
+						: wt.firstDate
+					: ex.firstDate || wt.firstDate;
+			const mergedLast =
+				ex.lastDate && wt.lastDate
+					? ex.lastDate > wt.lastDate
+						? ex.lastDate
+						: wt.lastDate
+					: ex.lastDate || wt.lastDate;
+			if (shouldDemoteStaleActive || (inferredReplacedBy && !ex.replacedBy) || (inferredAddr && !ex.address)) {
 				list[existingIdx] = {
 					...ex,
+					...(shouldDemoteStaleActive
+						? {
+								status: 'former' as const,
+								source:
+									ex.source === 'DOHMH'
+										? ('DOHMH_ARCHIVE' as const)
+										: ex.source === 'SLA_ACTIVE'
+											? ('SLA_ARCHIVE' as const)
+											: ex.source,
+								firstDate: mergedFirst,
+								lastDate: mergedLast
+							}
+						: {}),
 					...(inferredAddr && !ex.address ? { address: inferredAddr } : {}),
 					...(inferredReplacedBy && !ex.replacedBy ? { replacedBy: inferredReplacedBy } : {})
 				};

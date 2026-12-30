@@ -71,6 +71,7 @@
     "label": "104 / 112 8th Ave — Luc's Pizzeria (bakery -> pizzeria lineage: Empire Cake & Lulu Cake Boutique)",
     "path": "/building/1007650001/104-8th-ave?tenant=Luc%27s+Pizzeria",
     "mustIncludeText": ["Luc's Pizzeria", "Empire Cake"],
+    "mustHaveLineageStop": ["Empire Cake", "Luc's Pizzeria"],
     "mustNotIncludeInSpotlight": ["Blue Ginger", "Tutto Bene", "Bocaphe"],
     "expectRoomLineage": true,
     "minStoryBeats": 2
@@ -82,6 +83,16 @@
     "mustIncludeText": ["Balthazar", "1997–now"],
     "mustNotIncludeInSpotlight": ["2020–now"],
     "mustNotHaveLineageStop": ["Industrial", "Balthazar-Baker"],
+    "minStoryBeats": 2
+  },
+  {
+    "id": "bobwhite-143-8th-ave",
+    "label": "143 8th Ave / 307 W 17th St — Bobwhite Counter (stale DOHMH turnover: Som Bo 2017-25 -> Bobwhite Counter)",
+    "path": "/building/1007410030/307-w-17th-st?tenant=Bobwhite+Counter",
+    "mustIncludeText": ["Bobwhite Counter", "Som Bo"],
+    "mustHaveLineageStop": ["Som Bo", "Bobwhite Counter"],
+    "mustNotIncludeInSpotlight": ["Electric Burrito"],
+    "expectRoomLineage": true,
     "minStoryBeats": 2
   },
   {

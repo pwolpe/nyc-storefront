@@ -1,0 +1,302 @@
+{
+  "bbl": "1007410030",
+  "address": "301 West 17 Street",
+  "borough": "Manhattan",
+  "dofHistory": [
+    {
+      "year": 2025,
+      "total": 2,
+      "vacant": 0,
+      "occupied": 2,
+      "units": [
+        {
+          "address": "307 West 17th Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "143 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        }
+      ]
+    },
+    {
+      "year": 2024,
+      "total": 2,
+      "vacant": 0,
+      "occupied": 2,
+      "units": [
+        {
+          "address": "143 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "307 West 17th Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        }
+      ]
+    },
+    {
+      "year": 2023,
+      "total": 2,
+      "vacant": 0,
+      "occupied": 2,
+      "units": [
+        {
+          "address": "301 West 17 Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2025-10-31"
+        },
+        {
+          "address": "301 West 17 Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2034-11-30"
+        }
+      ]
+    }
+  ],
+  "tenants": [
+    {
+      "name": "Electric Burrito",
+      "category": "Mexican",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2024-02-06",
+      "lastDate": "2026-02-03",
+      "inspections": 6,
+      "healthGrade": "A",
+      "healthGradeDate": "2026-02-03",
+      "address": "307 W 17th St",
+      "addresses": [
+        "307 W 17th St"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Som Bo",
+      "category": "Asian/Asian Fusion",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2017-12-05",
+      "lastDate": "2025-11-12",
+      "inspections": 34,
+      "healthGrade": "A",
+      "healthGradeDate": "2025-11-12",
+      "address": "143 8th Ave",
+      "addresses": [
+        "143 8th Ave"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Bobwhite Counter",
+      "category": "Food & Drink",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": null,
+      "lastDate": null,
+      "inspections": 0,
+      "healthGrade": null,
+      "healthGradeDate": null,
+      "address": "143 8th Ave",
+      "awaitingInspection": true,
+      "addresses": [
+        "143 8th Ave"
+      ]
+    },
+    {
+      "name": "Set Shop",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "recent",
+      "firstDate": "2025-01-23",
+      "lastDate": "2025-01-23",
+      "inspections": 0,
+      "address": "143 8th Ave",
+      "addresses": [
+        "143 8th Ave"
+      ]
+    },
+    {
+      "name": "Electric Burrito Chelsea",
+      "category": "Restaurant (SLA Archive)",
+      "source": "SLA_ARCHIVE",
+      "status": "former",
+      "firstDate": "2024-10-02",
+      "lastDate": "2026-09-30",
+      "inspections": 0,
+      "address": "307-309 W 17th St",
+      "addresses": [
+        "307-309 W 17th St"
+      ]
+    },
+    {
+      "name": "Jgam Foods",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2020-09-09",
+      "lastDate": "2021-07-27",
+      "inspections": 0,
+      "address": "309 W 17th St",
+      "addresses": [
+        "309 W 17th St"
+      ]
+    },
+    {
+      "name": "Little Brown NYC Chelsea",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2012-06-02",
+      "lastDate": "2013-09-15",
+      "inspections": 0,
+      "address": "301 W 17th St",
+      "addresses": [
+        "301 W 17th St"
+      ]
+    },
+    {
+      "name": "Energy Kitchen Chelsea",
+      "category": "Restaurant",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2011-02-14",
+      "lastDate": "2013-04-01",
+      "inspections": 0,
+      "address": "309 W 17th St",
+      "addresses": [
+        "309 W 17th St"
+      ]
+    },
+    {
+      "name": "Nooch Restaurant",
+      "category": "Restaurant",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2007-04-11",
+      "lastDate": "2009-06-18",
+      "inspections": 0,
+      "address": "143 8th Ave",
+      "addresses": [
+        "143 8th Ave"
+      ]
+    }
+  ],
+  "permits": [
+    {
+      "date": "2026-12-04",
+      "expiredDate": null,
+      "jobType": "M01436548-P1",
+      "jobFilingNumber": "M01436548-P1",
+      "workType": "General Construction",
+      "workOnFloor": "Cellar, Floor Number(s) 001 through 001",
+      "status": "Plans Approved (Pre-Permit)",
+      "description": "Filed Cellar, Floor Number(s) 001 through 001 Alteration (General Construction) — Plans approved by NYC DOB; work permit not yet pulled.",
+      "estimatedCost": 40000,
+      "contractor": null,
+      "architect": "Yongho Kim, RA · Concept Design Group",
+      "owner": "",
+      "ownerName": null,
+      "permitAddress": "143 8 Avenue",
+      "isPendingFiling": true
+    },
+    {
+      "date": "2026-11-27",
+      "expiredDate": null,
+      "jobType": "M01436548-P3",
+      "jobFilingNumber": "M01436548-P3",
+      "workType": "Plumbing",
+      "workOnFloor": "Cellar, Floor Number(s) 001 through 001",
+      "status": "Plans Approved (Pre-Permit)",
+      "description": "Filed Cellar, Floor Number(s) 001 through 001 Alteration (Plumbing) — Plans approved by NYC DOB; work permit not yet pulled.",
+      "estimatedCost": 22500,
+      "contractor": null,
+      "architect": "Yongho Kim, RA · Concept Design Group",
+      "owner": "",
+      "ownerName": null,
+      "permitAddress": "143 8 Avenue",
+      "isPendingFiling": true
+    },
+    {
+      "date": "2026-10-19",
+      "expiredDate": "2027-10-15",
+      "jobType": "M01436548-I1-GC",
+      "jobFilingNumber": "M01436548-I1",
+      "workType": "General Construction",
+      "workOnFloor": "Cellar, Floor Number(s) 001 through 001",
+      "status": "Permit Issued",
+      "description": "Interior renovation of an existing commercial space.  No changes to use, occupancy, or egress.",
+      "estimatedCost": 40000,
+      "contractor": "Gm Enterprises One Inc.",
+      "architect": "Yongho Kim, RA · Concept Design Group",
+      "owner": "PR",
+      "ownerName": "Judith Kingman",
+      "permitAddress": "143 8 Avenue"
+    },
+    {
+      "date": "2026-09-14",
+      "expiredDate": null,
+      "jobType": "M01436548-P2",
+      "jobFilingNumber": "M01436548-P2",
+      "workType": "Plumbing",
+      "workOnFloor": "Cellar, Floor Number(s) 001 through 001",
+      "status": "Plans Approved (Pre-Permit)",
+      "description": "Filed Cellar, Floor Number(s) 001 through 001 Alteration (Plumbing) — Plans approved by NYC DOB; work permit not yet pulled.",
+      "estimatedCost": 22500,
+      "contractor": null,
+      "architect": "Yongho Kim, RA · Concept Design Group",
+      "owner": "",
+      "ownerName": null,
+      "permitAddress": "143 8 Avenue",
+      "isPendingFiling": true
+    },
+    {
+      "date": "2026-08-05",
+      "expiredDate": "2027-02-02",
+      "jobType": "M01436548-S1-PL",
+      "jobFilingNumber": "M01436548-S1",
+      "workType": "Plumbing",
+      "workOnFloor": "Cellar, Floor Number(s) 001 through 001",
+      "status": "Permit Issued",
+      "description": "Installatiion of new plumbing fixtures, kitchen equipment, and piping on an existing plumbing and gas system.",
+      "estimatedCost": 22500,
+      "contractor": "Cm Plumbing Inc.",
+      "architect": "Yongho Kim, RA · Concept Design Group",
+      "owner": "PR",
+      "ownerName": "Judith Kingman",
+      "permitAddress": "143 8 Avenue"
+    },
+    {
+      "date": "2026-08-04",
+      "expiredDate": "2026-10-15",
+      "jobType": "M01436548-I1-GC",
+      "jobFilingNumber": "M01436548-I1",
+      "workType": "General Construction",
+      "workOnFloor": "Cellar, Floor Number(s) 001 through 001",
+      "status": "Permit Issued",
+      "description": "Interior renovation of an existing commercial space.  No changes to use, occupancy, or egress.",
+      "estimatedCost": 40000,
+      "contractor": "Gm Enterprises One Inc.",
+      "architect": "Yongho Kim, RA · Concept Design Group",
+      "owner": "PR",
+      "ownerName": "Judith Kingman",
+      "permitAddress": "143 8 Avenue"
+    }
+  ]
+}

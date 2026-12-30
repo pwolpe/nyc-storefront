@@ -12,6 +12,7 @@ import { extractTenantOpeningYear } from '../src/lib/buildingTimeline.ts';
 import {
 	computeBuildingRoomLineage,
 	formatLineageStepTenure,
+	isPlaceAddressOnLot,
 	mergeWebFormerTenants,
 	selectBriefPayloadTenants,
 	selectHeroFormerStorefronts
@@ -229,4 +230,103 @@ test('normalizeFrontageAddress strips DOF store-number suffixes (ST1..ST5) witho
 	assert.equal(normalizeFrontageAddress('2021 LEXINGTON AVE ST1')?.compactKey, normalizeFrontageAddress('2021 LEXINGTON AVE')?.compactKey);
 	assert.equal(normalizeFrontageAddress('12 St Marks Pl')?.display, '12 St Marks Pl');
 	assert.equal(normalizeFrontageAddress('45 E 1st St')?.display, '45 E 1st St');
+});
+
+test('Fixture: Bobwhite Counter (1007410030) demotes stale DOHMH Som Bo (2017-25) to former predecessor while protecting operational co-tenants', () => {
+	const fx = loadFixture('bobwhite-1007410030.json');
+	const webFormer = [
+		{
+			name: 'Som Bo',
+			category: 'Asian Fusion',
+			firstDate: '2017-01-01',
+			lastDate: '2025-12-31',
+			address: '143 8th Ave',
+			replacedBy: 'Bobwhite Counter'
+		}
+	];
+	const livePlaces = [
+		{ name: 'Bobwhite Counter', businessStatus: 'OPERATIONAL', isGroundFloorRetail: true, formattedAddress: '143 8th Ave, New York, NY 10011' },
+		{ name: 'Electric Burrito', businessStatus: 'OPERATIONAL', isGroundFloorRetail: true, formattedAddress: '307 W 17th St, New York, NY 10011' }
+	];
+
+	// 1. When Places does NOT show Som Bo operational, stale DOHMH Som Bo is demoted cleanly to former (2017–25)
+	const merged = mergeWebFormerTenants({
+		dossierTenants: fx.tenants,
+		webFormerTenants: webFormer,
+		focusedFrontageDisplay: '143 8th Ave',
+		focusedTenantDisplay: 'Bobwhite Counter',
+		livePlaces
+	});
+	const somBo = merged.find((t) => t.name === 'Som Bo');
+	assert.equal(somBo?.status, 'former');
+	assert.equal(somBo?.source, 'DOHMH_ARCHIVE');
+
+	const part = partitionBuildingTenants({ tenants: merged, livePlaces });
+	const ledger = buildBuildingSpaceLedger({
+		primaryAddress: fx.address,
+		dofHistory: fx.dofHistory,
+		activeTenants: part.active,
+		recentTenants: part.recent,
+		formerTenants: part.former
+	});
+	const focusedSpace = findSpaceForTenant(ledger, 'Bobwhite Counter');
+	assert.ok(focusedSpace);
+	assert.equal(focusedSpace.frontage.display, '143 8th Ave');
+
+	const lineage = computeBuildingRoomLineage({
+		isSpaceScopedView: true,
+		isTenantScopedView: false,
+		spaceLedger: ledger,
+		focusedSpace,
+		focusedTenantScope: null,
+		activeTenantsList: part.active,
+		formerTenantsList: part.former,
+		sharedAddressTenants: []
+	});
+	assert.ok(lineage);
+	assert.deepEqual(
+		lineage.chronologicalSteps.map((s) => s.name),
+		['Nooch Restaurant', 'Som Bo', 'Bobwhite Counter']
+	);
+	const somBoStep = lineage.chronologicalSteps.find((s) => s.name === 'Som Bo');
+	assert.equal(somBoStep?.years, '2017–25');
+
+	// 2. Deterministic off-lot relocation demotion: even with ZERO web FORMER lines, if Google Places
+	//    shows Som Bo is now OPERATIONAL at 153 8th Ave (off this lot), demote Som Bo to former (2017–25)
+	//    AND ensure partitionBuildingTenants(onLotPlaces) keeps Som Bo in former (never re-promoting 153 8th Ave)!
+	const lotFrontages = ['301 W 17th St', '307 W 17th St', '143 8th Ave'];
+	const placesWithOffLotSomBo = [
+		...livePlaces,
+		{ name: 'Som Bo', businessStatus: 'OPERATIONAL', isGroundFloorRetail: true, formattedAddress: '153 8th Ave, New York, NY 10011' }
+	];
+	const autoRelocated = mergeWebFormerTenants({
+		dossierTenants: fx.tenants,
+		webFormerTenants: [],
+		focusedFrontageDisplay: '143 8th Ave',
+		focusedTenantDisplay: 'Bobwhite Counter',
+		lotFrontages,
+		livePlaces: placesWithOffLotSomBo
+	});
+	assert.equal(autoRelocated.find((t) => t.name === 'Som Bo')?.status, 'former');
+	assert.equal(autoRelocated.find((t) => t.name === 'Som Bo')?.source, 'DOHMH_ARCHIVE');
+	const autoPart = partitionBuildingTenants({
+		tenants: autoRelocated,
+		livePlaces: placesWithOffLotSomBo.filter((p) => isPlaceAddressOnLot(p.formattedAddress, lotFrontages))
+	});
+	assert.ok(!autoPart.active.some((t) => t.name === 'Som Bo'), 'Off-lot 153 8th Ave Som Bo must not re-enter active');
+	assert.ok(autoPart.former.some((t) => t.name === 'Som Bo'), 'Demoted Som Bo (2017-25) must stay in former');
+
+	// 3. Safety guardrail: if Places confirms Som Bo IS OPERATIONAL ON THIS LOT (143 8th Ave), never demote it!
+	const guarded = mergeWebFormerTenants({
+		dossierTenants: fx.tenants,
+		webFormerTenants: webFormer,
+		focusedFrontageDisplay: '143 8th Ave',
+		focusedTenantDisplay: 'Bobwhite Counter',
+		lotFrontages: ['301 W 17th St', '307 W 17th St', '143 8th Ave'],
+		livePlaces: [
+			...livePlaces,
+			{ name: 'Som Bo', businessStatus: 'OPERATIONAL', isGroundFloorRetail: true, formattedAddress: '143 8th Ave, New York, NY 10011' }
+		]
+	});
+	assert.equal(guarded.find((t) => t.name === 'Som Bo')?.status, 'active');
 });

@@ -345,6 +345,16 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 				}
 			}
 		}
+		if (Array.isArray(item.mustHaveLineageStop) && item.mustHaveLineageStop.length > 0) {
+			const stopNames = (
+				await page.locator('.htb-rail .htb-stop-name').allInnerTexts().catch(() => [])
+			).map((s) => s.trim().toLowerCase());
+			for (const required of item.mustHaveLineageStop) {
+				if (!stopNames.some((n) => n.includes(required.toLowerCase()))) {
+					failures.push(`Missing required lineage stop "${required}" in WHAT USED TO BE HERE (found: [${stopNames.join(', ')}])`);
+				}
+			}
+		}
 		if (item.expectRoomLineage) {
 			const hasLineage = await page.locator('.htb-rail-wrap').first().isVisible().catch(() => false);
 			if (!hasLineage) {
@@ -369,6 +379,9 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 				}
 				if (hasUnmatchedClosingParen(noteText)) {
 					failures.push('Field Note contains an unmatched stray closing parenthesis ")"');
+				}
+				if (/\b(?:18|19|20)\d{2}(?:\s*[-–—]\s*(?:18|19|20)\d{2})?\s*\|[^|\n]+\|/.test(noteText)) {
+					failures.push('Field Note leaked raw pipe-delimited FORMER/TIMELINE metadata into prose');
 				}
 			}
 
