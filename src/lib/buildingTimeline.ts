@@ -420,6 +420,36 @@ const LINEAGE_FORMER_SOURCES = new Set<BuildingTenantItem['source']>([
 	'OPEN_RESTAURANTS'
 ]);
 
+const OATH_NON_STOREFRONT_ENTITY_RE =
+	/\b(?:l\.?l\.?c\.?|realty|properties|property|management|mgmt|holdings?|ventures?|associates|partners|development|dev|construction|contracting|builders?|architects?|engineering|condo(?:minium)?|co-?op|trust|estate|owners?\s+corp|housing|authority|department|city\s+of\s+new\s+york|transit|mta|con\s+edison|corp\.?|inc\.?)\b/i;
+
+const OATH_STOREFRONT_CATEGORY_RE =
+	/\b(?:restaurant|pizza|pizzeria|bakery|cake|patisserie|pastry|bar|cafe|café|coffee|deli|bodega|food|diner|bistro|grill|pub|tavern|grocery|market|pharmacy|salon|barber|spa|cleaners|laundry|laundromat|flower|florist|book|clothing|boutique|apparel|shoe|jewelry|hardware|optical|wine|liquor|pet|shop|store|retail|gallery|studio|gym|fitness|theater|cinema)\b/i;
+
+/**
+ * Determines whether a former tenant record is a real, named ground-floor business
+ * eligible to appear in "WHAT USED TO BE HERE" room lineage.
+ * Allows named OATH retail/bakery/café/restaurant respondents (e.g. "Lulu Cake Boutique"
+ * at 112 8th Ave) while keeping landlord LLCs, contractors, and placeholder labels out.
+ */
+export function isEligibleLineageFormer(t: BuildingTenantItem, isExactSpace = false): boolean {
+	const name = (t.name || '').trim();
+	if (name.length < 2 || isPlaceholderBusinessName(name)) return false;
+	if (LINEAGE_FORMER_SOURCES.has(t.source)) return true;
+	if (t.source === 'OATH') {
+		if (/^\d+\s+/.test(name)) return false;
+		if (OATH_NON_STOREFRONT_ENTITY_RE.test(name)) return false;
+		const cat = (t.category || '').trim();
+		if (OATH_STOREFRONT_CATEGORY_RE.test(cat) || OATH_STOREFRONT_CATEGORY_RE.test(name)) {
+			return true;
+		}
+		if (isExactSpace && Boolean(t.address) && cat && !/^(?:other|municipal|unknown|commercial)$/i.test(cat)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function formatCompactSpan(
 	firstDate: string | null | undefined,
 	lastDate: string | null | undefined,
@@ -460,10 +490,10 @@ export function buildRoomLineage(opts: {
 		? opts.activeTenants.filter((t) => tenantNamesMatch(t.name, focusedName))
 		: opts.activeTenants.slice(0, 1);
 
-	// Deduplicate hospitality former tenants & merge overlapping year spans (e.g. SLA 2019-21 + Open Rest 2022)
+	// Deduplicate former storefront tenants & merge overlapping year spans (e.g. SLA 2019-21 + Open Rest 2022)
 	const mergedFormer: BuildingTenantItem[] = [];
 	for (const t of opts.formerTenants) {
-		if (!LINEAGE_FORMER_SOURCES.has(t.source)) continue;
+		if (!isEligibleLineageFormer(t, Boolean(opts.isExactSpace))) continue;
 		if (!t.name || t.name.length < 2) continue;
 		// Skip former entries that are just earlier records of a currently active tenant or co-tenant (e.g. Caffe Dante vs Dante)
 		if (opts.activeTenants.some((a) => tenantNamesMatch(a.name, t.name))) continue;

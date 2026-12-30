@@ -1603,6 +1603,140 @@ ${parsed.summary}`;
 				}
 			}
 
+			// Address-Only Predecessor 2nd-Hop:
+			// When a newly opening / awaiting-inspection / focused storefront has no recent (>=2016)
+			// verified predecessor yet, the primary :online query often focuses solely on the new tenant's
+			// press (e.g. "Luc's Pizzeria 112 8th Ave") and misses a closed bakery/café/retail shop
+			// ("Empire Cake") missing from DOHMH & SLA archives. Run a tight address-only search to recover it.
+			const scopedActiveTenants =
+				isMultiSpaceScoped && focusedSpace ? focusedSpace.activeTenants : resolvedPart.active;
+			const currentTenantLabel = isTenantScoped
+				? tenantScope.displayName
+				: scopedActiveTenants.length === 1
+					? scopedActiveTenants[0].name
+					: null;
+			const hasNewStorefrontInScope = scopedActiveTenants.some(
+				(t) => t.awaitingInspection || (t.firstDate || '') >= '2023-01-01'
+			);
+			const hasRecentKnownPredecessor = (() => {
+				const yearNum = (s: string | null | undefined) => {
+					const m = (s || '').match(/\b(19\d{2}|20\d{2})\b/g);
+					return m ? Math.max(...m.map((y) => parseInt(y, 10))) : 0;
+				};
+				const inParsed = (parsed.formerTenants || []).some(
+					(f) => Math.max(yearNum(f.lastDate), yearNum(f.firstDate)) >= 2016
+				);
+				const inScoped = scopedFormerRestaurants.some((f) => yearNum(f.years) >= 2016);
+				return inParsed || inScoped;
+			})();
+			const summaryIndicatesLongIncumbent =
+				!hasNewStorefrontInScope &&
+				/\b(?:since|opened\s+in|operating\s+since|dating\s+(?:back\s+)?to)\s+(?:[A-Z][a-z]+\s+)?(19\d{2}|200\d|201\d)\b/i.test(
+					parsed.summary || ''
+				);
+
+			if (
+				!isResidentialOnly &&
+				useOnlineSearch &&
+				parsed.summary &&
+				targetAddress &&
+				/^\d+/.test(targetAddress) &&
+				(hasNewStorefrontInScope || isTenantScoped || Boolean(focusAddress)) &&
+				!hasRecentKnownPredecessor &&
+				!summaryIndicatesLongIncumbent
+			) {
+				try {
+					const predSystem = `You are a strictly factual NYC commercial storefront researcher. Your ONLY job is to identify what ground-floor business (bakery, cafe, restaurant, bar, deli, retail shop, bookstore, pharmacy, gallery, salon, or other commercial tenant) operated at the exact given NYC street address immediately prior to the current/incoming tenant or vacancy.
+
+RULES:
+- Search strictly by the exact street address in NYC (e.g. "${targetAddress}" NYC ${payload.borough || 'Manhattan'}) — NEVER confuse it with neighboring house numbers on the same block.
+- Report ONLY verified facts supported by web results. Never guess or invent a business name, and never output generic labels like "Industrial" or "Commercial".
+- Keep prose plain, neutral, and concise (zero adjectives like beloved, iconic, vibrant, charming).
+- Output strictly in this format (or output only "NONE" if no prior business at this exact street number can be verified):
+FORMER: YYYY-YYYY | Exact Business Name | Category
+NOTE: <1 short factual sentence max 22 words naming the prior business and approximate operating years or closing, e.g. "The storefront previously housed Empire Cake, a bakery that operated at 112 8th Avenue until 2025.">`;
+
+					const predUser = `Exact NYC street address: "${targetAddress}"${shortFocusAddress && shortFocusAddress !== targetAddress ? ` (also written "${shortFocusAddress}")` : ''}, ${payload.borough || 'New York'}, NY ${payload.zipcode || ''}.
+${currentTenantLabel ? `Do NOT report the current/incoming tenant "${currentTenantLabel}". Identify what ground-floor business operated at "${targetAddress}" BEFORE "${currentTenantLabel}".` : `Identify the most recent prior ground-floor business that operated at "${targetAddress}".`}`;
+
+					const predAi = await callOpenRouter({
+						apiKey,
+						model: getDefaultModel(platform, true),
+						system: predSystem,
+						user: predUser,
+						temperature: 0.1,
+						maxTokens: 220,
+						timeoutMs: 12000
+					});
+
+					const predRaw = (predAi.text || '').trim();
+					if (predRaw && !/^NONE\b/i.test(predRaw)) {
+						const { body: predBody, formerTenants: rawPredFormer } = parseFormerTenantLines(predRaw);
+						const allCurrentNames = [
+							...resolvedPart.active.map((t) => t.name),
+							...(currentTenantLabel ? [currentTenantLabel] : [])
+						];
+						const validPredFormer = rawPredFormer
+							.filter(
+								(f) =>
+									f.name &&
+									!allCurrentNames.some((cur) => areTenantsEquivalent(cur, f.name, tenantResolution))
+							)
+							.map((f) => ({
+								...f,
+								address: f.address || targetAddress,
+								replacedBy: f.replacedBy || currentTenantLabel
+							}));
+
+						if (validPredFormer.length > 0) {
+							const mergedFormer = [...(parsed.formerTenants || [])];
+							for (const f of validPredFormer) {
+								if (!mergedFormer.some((ex) => tenantNamesMatch(ex.name, f.name))) {
+									mergedFormer.push(f);
+								}
+							}
+							parsed = { ...parsed, formerTenants: mergedFormer };
+
+							const noteMatch = predBody.match(/(?:^|\n)\s*NOTE\s*:\s*([^\n]+)/i);
+							if (noteMatch) {
+								const cleanNote = cleanStrayClosingParens(
+									noteMatch[1]
+										.replace(/[*#"`]/g, '')
+										.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
+										.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
+										.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
+										.replace(/\s*\[\d+\]/g, '')
+										.trim()
+								);
+								const primaryPred = validPredFormer[0];
+								const alreadyMentioned = (parsed.summary || '')
+									.toLowerCase()
+									.includes(primaryPred.name.toLowerCase());
+								if (
+									cleanNote &&
+									cleanNote.length >= 16 &&
+									!/^none\b/i.test(cleanNote) &&
+									!alreadyMentioned &&
+									cleanNote.toLowerCase().includes(primaryPred.name.toLowerCase())
+								) {
+									const baseSummary = parsed.summary.trim().replace(/[.\s]*$/, '.');
+									const finalNote = /[.!?]$/.test(cleanNote) ? cleanNote : `${cleanNote}.`;
+									parsed = {
+										...parsed,
+										summary: `${baseSummary} ${finalNote}`
+									};
+								}
+							}
+
+							citations = mergeCitations(citations, predAi.citations, 5);
+							webGrounded = true;
+						}
+					}
+				} catch {
+					// Non-fatal: keep primary Field Note intact
+				}
+			}
+
 			// Final deterministic safety net: guarantee stale future-tense phrasing never reaches cache/UI
 			const remainingStale = detectStaleFutureOpening(parsed.summary);
 			if (remainingStale && parsed.summary) {

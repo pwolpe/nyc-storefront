@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	buildRoomLineage,
 	cleanStrayClosingParens,
+	isEligibleLineageFormer,
 	sortStoryBeatsNewestFirst,
 	storyBeatSortKey
 } from '../src/lib/buildingTimeline.ts';
@@ -52,5 +54,65 @@ test('parseFormerTenantLines rejects generic 1-word placeholders like Industrial
 	assert.deepEqual(
 		formerTenants.map((t) => t.name),
 		['Leather warehouse', 'Empire Cake']
+	);
+});
+
+test('isEligibleLineageFormer & buildRoomLineage include named OATH bakeries (Lulu Cake Boutique) + web-discovered Empire Cake while excluding landlord/contractor LLCs', () => {
+	const lulu = {
+		name: 'Lulu Cake Boutique',
+		category: 'Cafe / Bakery',
+		source: 'OATH',
+		status: 'former',
+		firstDate: '2011-07-25',
+		lastDate: '2011-07-25',
+		inspections: 0,
+		address: '112 8th Ave'
+	};
+	const empire = {
+		name: 'Empire Cake',
+		category: 'Bakery',
+		source: 'WEB_ARCHIVE',
+		status: 'former',
+		firstDate: '2012-01-01',
+		lastDate: '2025-12-31',
+		inspections: 0,
+		address: '112 8th Ave',
+		replacedBy: "Luc's Pizzeria"
+	};
+	const landlord = {
+		name: '104 Eighth Ave Realty LLC',
+		category: 'Commercial',
+		source: 'OATH',
+		status: 'former',
+		firstDate: '2018-01-01',
+		lastDate: '2018-01-01',
+		inspections: 0,
+		address: '112 8th Ave'
+	};
+	const lucs = {
+		name: "Luc's Pizzeria",
+		category: 'Pizza',
+		source: 'DOHMH',
+		status: 'active',
+		awaitingInspection: true,
+		firstDate: null,
+		lastDate: null,
+		inspections: 0,
+		address: '112 8th Ave'
+	};
+
+	assert.equal(isEligibleLineageFormer(lulu, true), true);
+	assert.equal(isEligibleLineageFormer(empire, true), true);
+	assert.equal(isEligibleLineageFormer(landlord, true), false);
+
+	const lineage = buildRoomLineage({
+		activeTenants: [lucs],
+		formerTenants: [landlord, lulu, empire],
+		isExactSpace: true
+	});
+	assert.ok(lineage, 'Room lineage should build for bakery -> pizzeria transition');
+	assert.deepEqual(
+		lineage.chronologicalSteps.map((s) => s.name),
+		['Lulu Cake Boutique', 'Empire Cake', "Luc's Pizzeria"]
 	);
 });

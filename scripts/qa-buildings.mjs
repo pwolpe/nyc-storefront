@@ -196,6 +196,33 @@ async function auditCase(browser, baseUrl, item) {
 		// Wait for client hydration + non-blocking ACRIS / residential / bay map settling
 		await page.waitForTimeout(2600);
 
+		// For building pages, wait for the async Field Note (.story-box.ai-upgraded) to finish
+		// streaming so Highlights, web-discovered former tenants, and Spotlight lineage are
+		// actually tested after rendering (instead of silently passing on a loading skeleton).
+		if (!item.isStaticPage) {
+			const hasStoryBox = (await page.locator('.story-box').count().catch(() => 0)) > 0;
+			if (hasStoryBox) {
+				await page
+					.waitForFunction(
+						() => {
+							const box = document.querySelector('.story-box');
+							if (!box) return true;
+							const upgraded = box.classList.contains('ai-upgraded');
+							const loading = box.classList.contains('ai-loading');
+							const caret = box.querySelector('.stream-caret');
+							const verifying = box.querySelector('.fn-verdict.verifying');
+							return upgraded && !loading && !caret && !verifying;
+						},
+						null,
+						{ timeout: 24000 }
+					)
+					.catch(() => {
+						warnings.push('Field Note did not finish upgrading within 24s');
+					});
+				await page.waitForTimeout(600);
+			}
+		}
+
 		// 1. Runtime & API cleanliness
 		if (pageErrors.length > 0) failures.push(`Uncaught pageerror: ${pageErrors.join(' | ')}`);
 		if (api5xx.length > 0) failures.push(`API 5xx responses: ${api5xx.join(' | ')}`);
@@ -223,6 +250,28 @@ async function auditCase(browser, baseUrl, item) {
 				failures.push(`Missing expected text "${needle}"`);
 			}
 		}
+		if (Array.isArray(item.mustIncludeAny) && item.mustIncludeAny.length > 0) {
+			const lowerBody = bodyText.toLowerCase();
+			if (!item.mustIncludeAny.some((n) => lowerBody.includes(n.toLowerCase()))) {
+				failures.push(`Missing any of expected texts: ${item.mustIncludeAny.map((n) => `"${n}"`).join(', ')}`);
+			}
+		}
+		if (Array.isArray(item.mustNotIncludeInSpotlight) && item.mustNotIncludeInSpotlight.length > 0) {
+			const spotText = (
+				await page.locator('.storefront-spotlight').first().innerText().catch(() => '')
+			).toLowerCase();
+			for (const forbidden of item.mustNotIncludeInSpotlight) {
+				if (spotText.includes(forbidden.toLowerCase())) {
+					failures.push(`Forbidden text "${forbidden}" leaked into Storefront Spotlight`);
+				}
+			}
+		}
+		if (item.expectRoomLineage) {
+			const hasLineage = await page.locator('.htb-rail-wrap').first().isVisible().catch(() => false);
+			if (!hasLineage) {
+				failures.push('Expected "WHAT USED TO BE HERE" room lineage rail (.htb-rail-wrap) to render, but it is missing');
+			}
+		}
 
 		if (!item.isStaticPage) {
 			// 4. Field Note above-the-fold & factual-tone checks (MacBook Air 1440x900)
@@ -244,8 +293,13 @@ async function auditCase(browser, baseUrl, item) {
 				}
 			}
 
-			// 4b. Timeline Highlights chronological order & clean punctuation invariant
+			// 4b. Timeline Highlights chronological order, minimum count & clean punctuation invariant
 			const beatYears = await page.locator('.story-beats .sb-year').allInnerTexts().catch(() => []);
+			if (typeof item.minStoryBeats === 'number' && beatYears.length < item.minStoryBeats) {
+				failures.push(
+					`Expected at least ${item.minStoryBeats} Timeline Highlights (.story-beats), found ${beatYears.length}`
+				);
+			}
 			if (beatYears.length >= 2) {
 				const keys = beatYears.map(parseBeatYearKey);
 				for (let i = 1; i < keys.length; i++) {

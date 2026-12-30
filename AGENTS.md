@@ -10,5 +10,5 @@
    Marshal records list only the locked-out street address/unit, not the tenant name. Never guess a tenant name from another licensed business on the same tax lot.
 5. **Verification before deploy:**
    Run `npm test`, `npm run check`, and `npm run build` before committing and deploying. Whenever UI, layout, frontage, permit, lease, or building-page logic changes, also run `npm run qa:buildings` (Playwright golden-building invariant suite) against the local production build and inspect any failures or warnings before shipping.
-6. **Grow the Golden QA Suite on every newly discovered weird building or bug:**
-   Whenever a new edge-case building, NYC data quirk, or cross-component UI bug is discovered, automatically add that building and a regression invariant to `scripts/qa-golden-buildings.json` / `scripts/qa-buildings.mjs` (and unit tests where applicable) in the same fix so it can never recur silently.
+6. **Grow the Golden QA Suite on every newly discovered weird building or bug (test-first outcome assertions):**
+   Whenever a new edge-case building, NYC data quirk, or cross-component UI bug is discovered, automatically add that building and a **visible end-to-end outcome invariant** (not just checking that the page loads — assert the exact missing text/lineage/component after the Field Note finishes hydrating, plus forbidden-leak checks) to `scripts/qa-golden-buildings.json` / `scripts/qa-buildings.mjs` (and unit tests where applicable) in the same fix so it can never recur silently.

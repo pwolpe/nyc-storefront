@@ -28,6 +28,7 @@
 		buildUnifiedTimeline,
 		buildYearEventsMap,
 		compressTimelineHighlights,
+		isEligibleLineageFormer,
 		isRealGroundFloorPlace,
 		sortStoryBeatsNewestFirst,
 		type TimelineEventKind
@@ -1034,11 +1035,23 @@
 			frontageAddresses: buildingFrontages.map((f) => f.display),
 			tenants: [...d.tenants]
 				.sort((a, b) => {
-					const score = (t: BuildingTenantItem) =>
-						(effectiveTenantStatus(t) === 'active' ? 100 : 0) +
-						(isAwaitingInspectionDohmh(t) ? 20 : 0) +
-						(t.source === 'SLA_ARCHIVE' || t.source === 'SIDEWALK_CAFE' ? 50 : 0) +
-						(t.source === 'OPEN_RESTAURANTS' ? 30 : 0);
+					const focusKey = focusedFrontage?.compactKey ?? null;
+					const score = (t: BuildingTenantItem) => {
+						const matchesFocusedTenant = Boolean(focusedTenant && tenantNamesMatch(t.name, focusedTenant));
+						const matchesFocusedDoor = Boolean(
+							focusKey &&
+								t.address &&
+								normalizeFrontageAddress(t.address)?.compactKey === focusKey
+						);
+						return (
+							(matchesFocusedTenant ? 250 : 0) +
+							(matchesFocusedDoor ? 200 : 0) +
+							(effectiveTenantStatus(t) === 'active' ? 100 : 0) +
+							(isAwaitingInspectionDohmh(t) ? 20 : 0) +
+							(t.source === 'SLA_ARCHIVE' || t.source === 'SIDEWALK_CAFE' ? 50 : 0) +
+							(t.source === 'OPEN_RESTAURANTS' ? 30 : 0)
+						);
+					};
 					return score(b) - score(a);
 				})
 				.slice(0, 14)
@@ -3112,14 +3125,7 @@
 		const sourceList =
 			isSpaceScopedView && focusedSpace ? focusedSpace.formerTenants : formerTenantsList;
 		return sourceList
-			.filter(
-				(t) =>
-					t.source === 'SLA_ARCHIVE' ||
-					t.source === 'SIDEWALK_CAFE' ||
-					t.source === 'OPEN_RESTAURANTS' ||
-					t.source === 'DOHMH_ARCHIVE' ||
-					t.source === 'WEB_ARCHIVE'
-			)
+			.filter((t) => isEligibleLineageFormer(t, Boolean(isSpaceScopedView)))
 			.slice(0, 3);
 	});
 
@@ -5949,7 +5955,7 @@
 										All tenants &amp; grades ↓
 									</button>
 								</div>
-							{:else if !heroAlreadyShowsTenants && tenantEras.length > 0}
+							{:else if !heroAlreadyShowsTenants && !isSpaceScopedView && tenantEras.length > 0}
 								{@const formerEras = tenantEras.filter((e) => e.status === 'former')}
 								{@const currentEras = tenantEras.filter((e) => e.status === 'live' || e.status === 'active')}
 								<div class="era-section in-spotlight" aria-label="Known storefront tenants by era">
