@@ -338,6 +338,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 		primaryDate?: string | null;
 		focusAddress?: string | null;
 		focusedTenant?: string | null;
+		retailAnchorAddress?: string | null;
+		retailAnchorTenant?: string | null;
 		placeName?: string | null;
 		placePhotos?: PlacePhotoCandidate[];
 		primaryStreetViewBlocked?: boolean;
@@ -358,6 +360,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const zipcode = (body.zipcode || '').trim().slice(0, 10);
 	const focusAddress = (body.focusAddress || '').trim().slice(0, 120);
 	const focusedTenant = (body.focusedTenant || '').trim().slice(0, 90);
+	const retailAnchorAddress = (body.retailAnchorAddress || '').trim().slice(0, 120);
+	const retailAnchorTenant = (body.retailAnchorTenant || '').trim().slice(0, 90);
 	const placeName = (body.placeName || '').trim().slice(0, 90);
 
 	const rawPrimaryPano = (body.primaryPanoId || '').trim();
@@ -400,10 +404,17 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 
 	const focusAddrKey = normalizeAddrKey(focusAddress);
 	const primaryAddrKey = normalizeAddrKey(address);
+	const retailAnchorKey = normalizeAddrKey(retailAnchorAddress);
 	const hasDifferentDoorwayAddress = Boolean(focusAddrKey && focusAddrKey !== primaryAddrKey);
+	const hasRetailAnchor = Boolean(
+		!hasDifferentDoorwayAddress &&
+			!focusedTenant &&
+			retailAnchorKey &&
+			retailAnchorKey !== primaryAddrKey
+	);
 	const tenantKey = (focusedTenant || placeName).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32);
 
-	const cacheKey = `${bbl}:${focusAddrKey || 'main'}:${tenantKey || 'none'}:${primaryPanoId || 'nopano'}`;
+	const cacheKey = `${bbl}:${focusAddrKey || 'main'}:${tenantKey || 'none'}:${primaryPanoId || 'nopano'}${hasRetailAnchor ? `:ra2=${retailAnchorKey}` : ''}`;
 	const hit = heroPhotoCache.get(cacheKey);
 	if (hit) return json(hit);
 
@@ -441,7 +452,17 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			let bestPlaceMeta: HeroPlaceMeta | null = null;
 
 			if (mapsKey && address && !address.startsWith('BBL ')) {
-				const candidateNames = [...new Set([focusedTenant, placeName].filter((s) => s.length >= 2))];
+				const candidateNames = [
+					...new Set(
+						[focusedTenant, placeName, hasRetailAnchor ? retailAnchorTenant : ''].filter(
+							(s) => s.length >= 2
+						)
+					)
+				];
+				const altAddresses = [
+					focusAddress,
+					hasRetailAnchor ? retailAnchorAddress : ''
+				].filter(Boolean);
 				const serverPlaces = await lookupBuildingPlaces({
 					apiKey: mapsKey,
 					bbl,
@@ -451,7 +472,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 					lat,
 					lng,
 					candidateNames,
-					alternateAddresses: focusAddress ? [focusAddress] : []
+					alternateAddresses: altAddresses
 				});
 				const matchedPlace = pickTargetPlaceFromLookup(
 					serverPlaces,
@@ -568,6 +589,93 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				}
 			}
 
+			// 2b. Retail-corridor Street View probe (+ ±12m lateral shifts to clear trucks/excavators)
+			//     for whole-building superblocks / multi-street lots whose PLUTO primary address sits on
+			//     a blank residential brick wall while active storefronts face another street
+			//     (e.g. Penn South 212 9th Ave -> 8th Ave retail corridor).
+			const retailStreetLabel = retailAnchorAddress.replace(/^\S+\s+/, '').trim();
+			const retailDisplayLabel = retailStreetLabel ? `${retailStreetLabel} frontage` : retailAnchorAddress;
+			if (hasRetailAnchor && retailAnchorAddress) {
+				const retailQuery = formatStreetViewAddress(retailAnchorAddress, borough, zipcode);
+				const retailMeta = await fetchSvMeta(retailQuery, mapsKey);
+				const rLat = retailMeta?.location?.lat;
+				const rLng = retailMeta?.location?.lng;
+				const pushRetailSvCandidate = (
+					meta: StreetViewMetadataRaw | null | undefined,
+					idPrefix: string,
+					noteSuffix: string
+				) => {
+					const mLat = meta?.location?.lat;
+					const mLng = meta?.location?.lng;
+					if (
+						!meta ||
+						meta.status !== 'OK' ||
+						!meta.pano_id ||
+						!isGoogleCapturedPano(meta.copyright, meta.pano_id) ||
+						typeof mLat !== 'number' ||
+						typeof mLng !== 'number' ||
+						!Number.isFinite(mLat) ||
+						!Number.isFinite(mLng) ||
+						seenPanoIds.has(meta.pano_id)
+					) {
+						return null;
+					}
+					const distM = distanceToParcelMeters(mLat, mLng, parcelGeometry, lat, lng);
+					if (!Number.isFinite(distM) || distM <= 0 || distM > 65) return null;
+					const aim = computeFacadeAimPoint(mLat, mLng, parcelGeometry, lat, lng);
+					const heading = aim ? computeCompassBearing(mLat, mLng, aim.lat, aim.lng) : null;
+					seenPanoIds.add(meta.pano_id);
+					const sv: HeroStreetViewChoice = {
+						provider: 'google',
+						panoId: meta.pano_id,
+						heading,
+						pitch: primaryPitch,
+						cameraLat: mLat,
+						cameraLng: mLng,
+						date: meta.date || null,
+						label: retailDisplayLabel,
+						isDoorwayTargeted: true
+					};
+					const thumbUrl = buildStreetViewThumbUrl(sv, mapsKey);
+					if (!thumbUrl) return null;
+					rawCandidates.push({
+						id: `${idPrefix}:${meta.pano_id}`,
+						type: 'street',
+						thumbUrl,
+						streetView: sv,
+						sourceNote: `Google Street View of the TARGET building's active retail storefront corridor on ${retailAnchorAddress}${retailAnchorTenant ? ` (${retailAnchorTenant})` : ''}${noteSuffix}`
+					});
+					return { mLat, mLng, aim };
+				};
+
+				const mainRetail = pushRetailSvCandidate(retailMeta, 'sv:retail-anchor', '');
+				// Probe ±12m along the retail street tangent so parked trucks/excavators at the exact
+				// anchor bay can be cleared cleanly (e.g. 269 8th Ave -> clear 273 8th Ave retail strip).
+				if (mainRetail && mainRetail.aim && typeof rLat === 'number' && typeof rLng === 'number') {
+					const kx = 111320 * Math.cos((rLat * Math.PI) / 180);
+					const ky = 111320;
+					let dx = (mainRetail.aim.lng - rLng) * kx;
+					let dy = (mainRetail.aim.lat - rLat) * ky;
+					const dLen = Math.hypot(dx, dy);
+					if (dLen >= 1) {
+						dx /= dLen;
+						dy /= dLen;
+						const tx = -dy;
+						const ty = dx;
+						const lateralMetas = await Promise.all(
+							[12, -12].map((shift) => {
+								const pLat = rLat + (ty * shift) / ky;
+								const pLng = rLng + (tx * shift) / kx;
+								return fetchSvMeta(`${pLat.toFixed(6)},${pLng.toFixed(6)}`, mapsKey, 18);
+							})
+						);
+						for (const lm of lateralMetas) {
+							pushRetailSvCandidate(lm, 'sv:retail-anchor-alt', ' (shifted along retail block)');
+						}
+					}
+				}
+			}
+
 			// 3. Alternate Street View angles (±15m lateral offsets around doorway or primary camera + other parcel sides) + Mapillary
 			if (lat !== null && lng !== null) {
 				const anchorCamLat = doorwayCamLat ?? primaryCameraLat;
@@ -642,7 +750,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 							sourceNote: `Google Street View alternate angle (${sv.label})`
 						});
 						addedAlts++;
-						if (addedAlts >= 2) break;
+						if (addedAlts >= (hasDifferentDoorwayAddress ? 2 : 3)) break;
 					}
 				}
 
@@ -845,7 +953,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 				{
 					type: 'text',
 					text: `You are the photo editor for an NYC storefront directory (nycstorefront.com).
-Target: ${hasFocusedTenant ? `Business "${targetLabel}" at ${targetAddress}` : `Building at ${targetAddress}`} (${borough}, NYC).
+Target: ${hasFocusedTenant ? `Business "${targetLabel}" at ${targetAddress}` : hasRetailAnchor ? `Multi-street NYC building at ${targetAddress} (active retail storefront frontage on the SAME tax lot: ${retailAnchorAddress}${retailAnchorTenant ? ` — ${retailAnchorTenant}` : ''})` : `Building at ${targetAddress}`} (${borough}, NYC).
 Page mode: ${hasFocusedTenant ? 'FOCUSED TENANT PAGE (user clicked this specific business)' : 'WHOLE BUILDING PAGE (user is inspecting the building facade)'}.
 
 Compare ALL ${loaded.length} numbered candidate photos below side-by-side and return JSON ONLY:
@@ -859,7 +967,7 @@ Compare ALL ${loaded.length} numbered candidate photos below side-by-side and re
 }
 
 Strict editorial rules:
-1. For Street View (type="street"): choose the clearest view of the TARGET building/doorway (preferring matching signage if visible). Never pick a street view that mainly frames a neighboring building.
+1. For Street View (type="street"): choose the clearest view of the TARGET building/doorway (preferring matching signage if visible). Never pick a street view that mainly frames a neighboring building.${hasRetailAnchor ? ` IMPORTANT: Both ${targetAddress} and ${retailAnchorAddress} are street frontages of the EXACT SAME NYC tax lot/building. Because nycstorefront.com is a storefront directory, if ${targetAddress} shows only a blank brick wall, residential side wall, or service door with no storefronts while a ${retailAnchorAddress} candidate shows the building's active ground-floor retail storefronts/awnings/signage, you MUST choose the clearest, least-obstructed retail storefront angle (avoiding construction excavators/trucks where a clearer angle along the retail block exists).` : ''}
 2. For Google Places (type="place"): rank strictly in this order:
    (a) "exterior": clean, unobstructed street-level storefront facade photo of the target business (BEST)
    (b) "doorway": real close-up entrance/doorway photo of the target storefront (even if partially under scaffolding)

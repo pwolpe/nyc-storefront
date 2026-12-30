@@ -941,10 +941,44 @@ export function computeAlternateProbePoints(opts: {
 			}
 		}
 
-		// Sort longest edges first, preferring edges on different sides from the primary camera
+		// Deduplicate parcel exterior edges by outward normal direction so serrated/multi-segment
+		// edges on one street never crowd out the opposite avenue on rectangular superblocks
+		// (e.g. Penn South 631 x 198 ft: W 24th, W 23rd, 8th Ave, 9th Ave).
+		// Sort longest first, pick the longest edge for each distinct outward normal (~30°),
+		// and prioritize sides farther from the primary camera (which already has ±9m offsets).
 		edges.sort((a, b) => b.len - a.len);
+		const distinctSides: EdgeInfo[] = [];
 		for (const e of edges) {
-			if (probes.length >= 5) break;
+			const sameSide = distinctSides.some((d) => d.nx * e.nx + d.ny * e.ny > 0.85);
+			if (!sameSide) {
+				distinctSides.push(e);
+			}
+		}
+		if (hasCam && distinctSides.length > 1) {
+			distinctSides.sort((a, b) => {
+				const da = haversineMeters(
+					toLatLng(a.probeX, a.probeY).lat,
+					toLatLng(a.probeX, a.probeY).lng,
+					opts.cameraLat!,
+					opts.cameraLng!
+				);
+				const db = haversineMeters(
+					toLatLng(b.probeX, b.probeY).lat,
+					toLatLng(b.probeX, b.probeY).lng,
+					opts.cameraLat!,
+					opts.cameraLng!
+				);
+				// Push the primary camera's own side last (it already has ±9m lateral offset probes),
+				// keeping longest-first ordering among the other sides.
+				const aNearPrimary = da < 30;
+				const bNearPrimary = db < 30;
+				if (aNearPrimary !== bNearPrimary) return aNearPrimary ? 1 : -1;
+				return b.len - a.len;
+			});
+		}
+
+		for (const e of distinctSides) {
+			if (probes.length >= 6) break;
 			const pt = toLatLng(e.probeX, e.probeY);
 			if (hasCam && haversineMeters(pt.lat, pt.lng, opts.cameraLat!, opts.cameraLng!) < 9) {
 				continue;
@@ -968,7 +1002,7 @@ export function computeAlternateProbePoints(opts: {
 		}
 	}
 
-	return probes.slice(0, 5);
+	return probes.slice(0, 6);
 }
 
 /**

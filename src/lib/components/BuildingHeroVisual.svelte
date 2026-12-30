@@ -39,6 +39,8 @@
 		visionAudit?: StreetViewAuditResult | null;
 		focusedTenant?: string | null;
 		focusAddress?: string | null;
+		retailAnchorAddress?: string | null;
+		retailAnchorTenant?: string | null;
 		focusHistoricNonce?: number;
 		listingPhotos?: ListingPhotoItem[];
 		listingUrl?: string | null;
@@ -55,6 +57,8 @@
 		visionAudit = null,
 		focusedTenant = null,
 		focusAddress = null,
+		retailAnchorAddress = null,
+		retailAnchorTenant = null,
 		focusHistoricNonce = 0,
 		listingPhotos = [],
 		listingUrl = null,
@@ -422,7 +426,7 @@
 	});
 
 	const activeHeroScopeKey = $derived(
-		`${dossier.bbl}:${(focusAddress || '').trim().toLowerCase()}:${(focusedTenant || '').trim().toLowerCase()}:${dossier.streetViewPanoId || 'none'}`
+		`${dossier.bbl}:${(focusAddress || '').trim().toLowerCase()}:${(focusedTenant || '').trim().toLowerCase()}:${(retailAnchorAddress || '').trim().toLowerCase()}:${dossier.streetViewPanoId || 'none'}`
 	);
 
 	// Reset manual tab lock & clear stale selection immediately when switching focused doorway or tenant
@@ -504,6 +508,8 @@
 		const scopeKey = activeHeroScopeKey;
 		const cleanFocusAddr = (focusAddress || '').trim();
 		const cleanTenant = (focusedTenant || '').trim();
+		const cleanRetailAnchorAddr = (retailAnchorAddress || '').trim();
+		const cleanRetailAnchorTenant = (retailAnchorTenant || '').trim();
 
 		const commitResult = (res: HeroPhotoSelectionResponse, previousVisibleSrc: string | null) => {
 			const nextPlaceName = res.bestPlacePhotoName || primaryLivePlace?.photoName || null;
@@ -585,7 +591,9 @@
 				primaryCameraLng: dossier.streetViewCameraLng ?? null,
 				primaryDate: dossier.streetViewDate ?? null,
 				focusAddress: cleanFocusAddr || null,
-				focusedTenant: cleanTenant || null
+				focusedTenant: cleanTenant || null,
+				retailAnchorAddress: cleanRetailAnchorAddr || null,
+				retailAnchorTenant: cleanRetailAnchorTenant || null
 			})
 		})
 			.then((r) => (r.ok ? (r.json() as Promise<HeroPhotoSelectionResponse>) : null))

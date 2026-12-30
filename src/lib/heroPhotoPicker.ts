@@ -591,3 +591,88 @@ export function resolveSideBySideHeroSelection(opts: {
 		evaluatedCount: opts.candidates.length
 	};
 }
+
+export interface RetailAnchorCandidate {
+	address: string;
+	tenantName: string;
+	streetLabel: string;
+}
+
+export interface RetailAnchorBayLike {
+	fullAddress: string;
+	tenantName: string | null;
+	hasListingHere: boolean;
+	permitsCount: number;
+	tone: string;
+}
+
+export interface RetailAnchorStreetGroupLike {
+	streetLabel: string;
+	isPrimaryStreet: boolean;
+	bays: RetailAnchorBayLike[];
+}
+
+/**
+ * For whole-building views of multi-street / superblock lots (like Penn South 212 9th Ave,
+ * where the PLUTO primary address sits on a blank brick residential wall while all active
+ * storefronts face 8th Ave), returns a central active retail doorway on the busiest non-primary
+ * street so `/api/ai/hero-photo` includes a Street View probe of the real retail frontage.
+ *
+ * Returns `null` whenever the primary street already has a named tenant or active listing
+ * (normal single-frontage and corner retail buildings stay untouched).
+ */
+export function pickWholeBuildingRetailAnchor(
+	model: { streetGroups: RetailAnchorStreetGroupLike[] } | null | undefined
+): RetailAnchorCandidate | null {
+	if (!model || !Array.isArray(model.streetGroups) || model.streetGroups.length < 2) {
+		return null;
+	}
+
+	const primaryGroup = model.streetGroups.find((g) => g.isPrimaryStreet);
+	if (primaryGroup) {
+		const primaryHasNamedTenant = primaryGroup.bays.some((b) => Boolean(b.tenantName?.trim()));
+		const primaryHasListing = primaryGroup.bays.some((b) => b.hasListingHere);
+		if (primaryHasNamedTenant || primaryHasListing) return null;
+	}
+	const primaryHasPermits = Boolean(primaryGroup?.bays.some((b) => b.permitsCount > 0));
+
+	let bestGroup: {
+		streetLabel: string;
+		openBays: RetailAnchorBayLike[];
+		activeBays: RetailAnchorBayLike[];
+	} | null = null;
+
+	for (const group of model.streetGroups) {
+		if (group.isPrimaryStreet) continue;
+		const activeBays = group.bays.filter(
+			(b) =>
+				Boolean(b.fullAddress?.trim()) &&
+				Boolean(b.tenantName?.trim()) &&
+				(b.tone === 'open' || b.tone === 'buildout')
+		);
+		if (activeBays.length === 0) continue;
+		const openBays = activeBays.filter((b) => b.tone === 'open');
+		if (
+			!bestGroup ||
+			openBays.length > bestGroup.openBays.length ||
+			(openBays.length === bestGroup.openBays.length &&
+				activeBays.length > bestGroup.activeBays.length)
+		) {
+			bestGroup = { streetLabel: group.streetLabel, openBays, activeBays };
+		}
+	}
+
+	if (!bestGroup) return null;
+	if (primaryHasPermits && bestGroup.openBays.length < 2) return null;
+
+	const pool = bestGroup.openBays.length > 0 ? bestGroup.openBays : bestGroup.activeBays;
+	const midIdx = Math.floor((pool.length - 1) / 2);
+	const picked = pool[midIdx];
+	if (!picked?.fullAddress?.trim() || !picked.tenantName?.trim()) return null;
+
+	return {
+		address: picked.fullAddress.trim(),
+		tenantName: picked.tenantName.trim(),
+		streetLabel: bestGroup.streetLabel
+	};
+}

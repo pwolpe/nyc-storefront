@@ -678,3 +678,37 @@ test('selectBestKartaViewImage rejects 360 spheres, stale pre-2020 shots, and mi
 	assert.equal(best.imageUrl, 'https://cdn.kartaview.org/good.jpg');
 	assert.ok(best.externalUrl?.includes('/details/999/42/'));
 });
+
+test('computeAlternateProbePoints probes all 4 sides of a 631x198ft rectangular superblock (including opposite avenue)', () => {
+	// Simulated Penn South superblock: 192m E-W (8th Ave to 9th Ave) x 60m N-S (W 23rd to W 24th)
+	const baseLat = 40.7457;
+	const baseLng = -73.9985;
+	const kx = 111320 * Math.cos((baseLat * Math.PI) / 180);
+	const ky = 111320;
+	const pt = (xM, yM) => [baseLng + xM / kx, baseLat + yM / ky];
+	const superblock = {
+		type: 'Polygon',
+		coordinates: [[pt(-96, -30), pt(96, -30), pt(96, 30), pt(-96, 30), pt(-96, -30)]]
+	};
+
+	// Primary camera stands 10m west of the 9th Ave side (x = -106, y = 0)
+	const camLat = baseLat;
+	const camLng = baseLng - 106 / kx;
+
+	const probes = computeAlternateProbePoints({
+		parcelGeometry: superblock,
+		cameraLat: camLat,
+		cameraLng: camLng,
+		lat: baseLat,
+		lng: baseLng
+	});
+
+	const sideProbes = probes.filter((p) => p.kind === 'side');
+	// Must include the opposite East avenue (8th Ave, x ≈ +106m -> lng > baseLng + 96/kx)
+	const hasEastAveProbe = sideProbes.some((p) => (p.lng - baseLng) * kx > 98);
+	const hasNorthStProbe = sideProbes.some((p) => (p.lat - baseLat) * ky > 32);
+	const hasSouthStProbe = sideProbes.some((p) => (p.lat - baseLat) * ky < -32);
+	assert.equal(hasEastAveProbe, true, 'must probe the opposite East avenue (8th Ave)');
+	assert.equal(hasNorthStProbe, true, 'must probe the North side street');
+	assert.equal(hasSouthStProbe, true, 'must probe the South side street');
+});

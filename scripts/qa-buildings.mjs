@@ -560,6 +560,26 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 				failures.push('Expected Frontage Bay Map (.bay-map) to stay hidden on this building, but it rendered');
 			}
 
+			if (typeof item.mustIncludeHeroCaption === 'string' && item.mustIncludeHeroCaption.trim()) {
+				const expectedCap = item.mustIncludeHeroCaption.trim().toLowerCase();
+				await page
+					.waitForFunction(
+						(needle) => {
+							const el = document.querySelector('.hv-caption');
+							return Boolean(el && (el.textContent || '').toLowerCase().includes(needle));
+						},
+						expectedCap,
+						{ timeout: 10000 }
+					)
+					.catch(() => {});
+				const actualCap = (await page.locator('.hv-caption').first().innerText().catch(() => '')).trim();
+				if (!actualCap.toLowerCase().includes(expectedCap)) {
+					failures.push(
+						`Expected hero photo caption (.hv-caption) to include "${item.mustIncludeHeroCaption}", got "${actualCap}"`
+					);
+				}
+			}
+
 			if (hasBayMap) {
 				// No phantom duplicate street headers (e.g. "W 13th" vs "W 13th St" or "7th Ave" vs "7th Ave S")
 				const streetNames = await bayMap.locator('.bm-street:not(.is-lotwide) .bm-street-name').allInnerTexts();

@@ -116,6 +116,7 @@
 	import LinkedProse from '$lib/components/LinkedProse.svelte';
 	import BuildingAskBar from '$lib/components/BuildingAskBar.svelte';
 	import { generateBuildingQuestions } from '$lib/buildingQuestions';
+	import { pickWholeBuildingRetailAnchor } from '$lib/heroPhotoPicker';
 	import {
 		formatDobStatusPlain,
 		formatPermitFloorPlain,
@@ -4552,6 +4553,12 @@
 		});
 	});
 
+	const wholeBuildingRetailAnchor = $derived(
+		!focusedFrontage && !focusedTenant ? pickWholeBuildingRetailAnchor(frontageBayMapModel) : null
+	);
+	const heroRetailAnchorAddress = $derived(wholeBuildingRetailAnchor?.address ?? null);
+	const heroRetailAnchorTenant = $derived(wholeBuildingRetailAnchor?.tenantName ?? null);
+
 	function jumpToPermitsTab() {
 		activeTab = 'health';
 		healthSubFilter = 'permits';
@@ -5253,6 +5260,8 @@
 					{visionAudit}
 					focusedTenant={heroFeaturedTenantName || focusedTenant || null}
 					focusAddress={focusedFrontage?.fullDisplay ?? null}
+					retailAnchorAddress={heroRetailAnchorAddress}
+					retailAnchorTenant={heroRetailAnchorTenant}
 					{focusHistoricNonce}
 					listingPhotos={activeListing?.status === 'for_lease' ? (activeListing.specs?.photos ?? []) : []}
 					listingUrl={activeListing?.status === 'for_lease' ? (activeListing.url ?? null) : null}

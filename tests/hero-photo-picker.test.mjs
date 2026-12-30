@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
 	computeHeroCandidateScore,
 	isLikelyOwnerPhotoAuthor,
+	pickWholeBuildingRetailAnchor,
 	rankPlacePhotoCandidates,
 	resolveSideBySideHeroSelection,
 	selectBestHeroCandidate
@@ -475,4 +476,77 @@ test('resolveSideBySideHeroSelection promotes Dante wide bar interior when Stree
 		}
 	});
 	assert.equal(foodRes.recommendedMode, 'street');
+});
+
+test('pickWholeBuildingRetailAnchor targets active secondary retail avenue on superblocks like Penn South (212 9th Ave)', () => {
+	const pennSouth = {
+		streetGroups: [
+			{
+				streetLabel: '9th Ave',
+				isPrimaryStreet: true,
+				bays: [
+					{ fullAddress: '212 9th Ave', tenantName: null, hasListingHere: false, permitsCount: 0, tone: 'neutral' },
+					{ fullAddress: '214 9th Ave', tenantName: null, hasListingHere: false, permitsCount: 0, tone: 'neutral' }
+				]
+			},
+			{
+				streetLabel: '8th Ave',
+				isPrimaryStreet: false,
+				bays: [
+					{ fullAddress: '261 8th Ave', tenantName: 'Dallas BBQ', hasListingHere: false, permitsCount: 0, tone: 'open' },
+					{ fullAddress: '265 8th Ave', tenantName: 'The Pho 2', hasListingHere: false, permitsCount: 0, tone: 'open' },
+					{ fullAddress: '267 8th Ave', tenantName: "Dunkin'", hasListingHere: false, permitsCount: 0, tone: 'open' }
+				]
+			}
+		]
+	};
+
+	const anchor = pickWholeBuildingRetailAnchor(pennSouth);
+	assert.deepEqual(anchor, {
+		address: '265 8th Ave',
+		tenantName: 'The Pho 2',
+		streetLabel: '8th Ave'
+	});
+
+	// Normal corner building where primary street already has active retail (75 Grand St) -> returns null
+	const grandCorner = {
+		streetGroups: [
+			{
+				streetLabel: 'Grand St',
+				isPrimaryStreet: true,
+				bays: [
+					{ fullAddress: '75 Grand St', tenantName: 'Hästens', hasListingHere: false, permitsCount: 0, tone: 'open' }
+				]
+			},
+			{
+				streetLabel: 'Greene St',
+				isPrimaryStreet: false,
+				bays: [
+					{ fullAddress: '31½ Greene St', tenantName: 'New Store', hasListingHere: false, permitsCount: 1, tone: 'buildout' }
+				]
+			}
+		]
+	};
+	assert.equal(pickWholeBuildingRetailAnchor(grandCorner), null);
+
+	// Primary street with an active storefront listing -> returns null
+	const listedPrimary = {
+		streetGroups: [
+			{
+				streetLabel: '9th Ave',
+				isPrimaryStreet: true,
+				bays: [
+					{ fullAddress: '212 9th Ave', tenantName: null, hasListingHere: true, permitsCount: 0, tone: 'lease' }
+				]
+			},
+			{
+				streetLabel: '8th Ave',
+				isPrimaryStreet: false,
+				bays: [
+					{ fullAddress: '261 8th Ave', tenantName: 'Dallas BBQ', hasListingHere: false, permitsCount: 0, tone: 'open' }
+				]
+			}
+		]
+	};
+	assert.equal(pickWholeBuildingRetailAnchor(listedPrimary), null);
 });
