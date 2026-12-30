@@ -577,3 +577,133 @@ export function selectBuildingCommercialLease(opts: {
 		detail
 	};
 }
+
+export interface HeroOwnerPrincipal {
+	name: string;
+	role: string;
+	citationDetail: string;
+}
+
+const ENTITY_WORD_RE =
+	/\b(?:llc|l\.l\.c|inc\.?|corp\.?|ltd\.?|lp\b|llp\b|company|co\.|partners|management|mgmt|realty|properties|holdings|associates|assoc|trust|estate|foundation|condo|condominium|housing|authority|city\s+of\s+new\s+york)\b/i;
+
+function normalizeStreetCoreForCompare(addr: string | null | undefined): string {
+	return (addr || '')
+		.toLowerCase()
+		.replace(/\bavenue\b/g, 'ave')
+		.replace(/\bstreet\b/g, 'st')
+		.replace(/\b(?:sixth|6th)\b/g, '6')
+		.replace(/\b(?:fifth|5th)\b/g, '5')
+		.replace(/\b(?:seventh|7th)\b/g, '7')
+		.replace(/\b(?:eighth|8th)\b/g, '8')
+		.replace(/\b(?:ninth|9th)\b/g, '9')
+		.replace(/\b(?:tenth|10th)\b/g, '10')
+		.replace(/\b(?:first|1st)\b/g, '1')
+		.replace(/\b(?:second|2nd)\b/g, '2')
+		.replace(/\b(?:third|3rd)\b/g, '3')
+		.replace(/\b(?:fourth|4th)\b/g, '4')
+		.replace(/\b(?:new\s+york|ny|brooklyn|bronx|queens|staten\s+island)\b/g, '')
+		.replace(/\b\d{5}(?:-\d{4})?\b/g, '')
+		.replace(/\b(?:fl|floor|ste|suite|apt|unit|rm|room)\s*[a-z0-9-]*\b/g, '')
+		.replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Resolves the primary named human officer/principal behind a shell LLC (e.g. Jane Goldman for
+ * "61 West 8th St.,LLC") from NYC HPD registration records. Returns null if the recorded owner
+ * already contains the person's name or if no distinct human principal is on file.
+ */
+export function resolveHeroOwnerPrincipal(opts: {
+	ownerName: string | null | undefined;
+	matchedVia?: string | null;
+	entityName?: string | null;
+	officers?: Array<{ name: string; role: string; title?: string | null }> | null;
+	boardOfficer?: string | null;
+}): HeroOwnerPrincipal | null {
+	const ownerFold = foldKey(opts.ownerName || '');
+	if (!ownerFold) return null;
+
+	const pickFromOfficers = (opts.officers || []).find(
+		(o) =>
+			(o.role === 'Individual Owner' || o.role === 'Head Officer') &&
+			o.name.trim().length >= 3 &&
+			!ENTITY_WORD_RE.test(o.name)
+	);
+
+	let name: string | null = pickFromOfficers?.name ?? null;
+	let role: string = pickFromOfficers
+		? [pickFromOfficers.role, pickFromOfficers.title].filter(Boolean).join(' · ')
+		: 'HPD Head Officer';
+
+	if (!name && opts.matchedVia === 'HPD Head Officer' && opts.entityName) {
+		const stripped = opts.entityName.replace(/\s*\([^)]*\)\s*$/, '').trim();
+		if (stripped.length >= 3 && !ENTITY_WORD_RE.test(stripped)) {
+			name = stripped;
+			role = 'Head Officer';
+		}
+	}
+
+	if (!name && opts.boardOfficer && opts.boardOfficer.trim().length >= 3 && !ENTITY_WORD_RE.test(opts.boardOfficer)) {
+		name = opts.boardOfficer.trim();
+		role = 'HPD Officer';
+	}
+
+	if (!name) return null;
+
+	const nameFold = foldKey(name);
+	if (!nameFold || ownerFold.includes(nameFold) || nameFold.includes(ownerFold)) return null;
+
+	return {
+		name,
+		role,
+		citationDetail: `Listed on NYC HPD registration as ${role}. HPD identifies corporate officers/principals of the LLC, though it does not publish equity ownership percentages.`
+	};
+}
+
+/**
+ * Decides whether to show "Managed by …" inline in the hero byline.
+ * Keeps third-party managing agents visible, but avoids crowding the hero when we already
+ * unmasked the LLC's Head Officer AND the managing agent is an in-house contact at the exact
+ * same office (still shown in the Ownership & Money tab).
+ */
+export function shouldShowHeroManagingAgent(opts: {
+	managingAgentName: string | null | undefined;
+	managingAgentOffice?: string | null;
+	ownerOffice?: string | null;
+	hasHeroOwnerPrincipal: boolean;
+}): boolean {
+	const ma = (opts.managingAgentName || '').trim();
+	if (!ma) return false;
+	if (!opts.hasHeroOwnerPrincipal) return true;
+
+	const maCore = normalizeStreetCoreForCompare(opts.managingAgentOffice);
+	const ownerCore = normalizeStreetCoreForCompare(opts.ownerOffice);
+	if (maCore.length >= 6 && ownerCore.length >= 6 && (maCore === ownerCore || maCore.includes(ownerCore) || ownerCore.includes(maCore))) {
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Formats a concise, scannable one-line summary of HPD-registered corporate officers/principals
+ * (distinct from the managing agent) for the Ownership & Money card and /landlord portfolio page.
+ */
+export function formatHpdOfficersSummary(
+	officers: Array<{ name: string; role: string; title?: string | null }> | null | undefined,
+	maxShown = 3
+): string | null {
+	if (!officers || officers.length === 0) return null;
+	const parts = officers.slice(0, maxShown).map((o) => {
+		const roleLabel =
+			o.role === 'Officer' && o.title
+				? o.title
+				: o.title
+					? `${o.role} · ${o.title}`
+					: o.role;
+		return `${o.name} (${roleLabel})`;
+	});
+	if (officers.length > maxShown) {
+		parts.push(`+${officers.length - maxShown} more`);
+	}
+	return parts.join(' · ');
+}

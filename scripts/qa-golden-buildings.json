@@ -112,10 +112,11 @@
   },
   {
     "id": "61a-w-8th-st-shmone",
-    "label": "61A W 8th St (Shmone) — Rent-stabilized walk-up rental building, whole-building 2001 deed label, lot-level DOF lease context & single-owner rental disclosure",
+    "label": "61A W 8th St (Shmone) — Rent-stabilized walk-up rental building, HPD principal (Jane Goldman), whole-building 2001 deed label, lot-level DOF lease context & single-owner rental disclosure",
     "path": "/building/1005720010/61a-w-8th-st?tenant=Shmone",
     "mustIncludeText": [
       "Shmone",
+      "(Jane Goldman)",
       "Converted rental",
       "Rental · 14 of 16 rent-stabilized",
       "Bldg deed 2001 · $3.11M mtge",
@@ -123,6 +124,7 @@
     ],
     "clickUnitsTenureLink": true,
     "checkOwnershipTabTexts": [
+      "HPD Officers: Jane Goldman (Head Officer · Secretary) · Louisa Little (Vice President)",
       "WHOLE-BUILDING NYC ACRIS DEEDS",
       "SINGLE-OWNER RENTAL",
       "does not publish individual apartment rolls",

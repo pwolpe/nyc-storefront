@@ -13,12 +13,15 @@ import {
 	computeBuildingRoomLineage,
 	formatBuildingDeedSubtitle,
 	formatBuildingUnitsTenureSub,
+	formatHpdOfficersSummary,
 	formatLineageStepTenure,
 	isPlaceAddressOnLot,
 	mergeWebFormerTenants,
+	resolveHeroOwnerPrincipal,
 	selectBriefPayloadTenants,
 	selectBuildingCommercialLease,
-	selectHeroFormerStorefronts
+	selectHeroFormerStorefronts,
+	shouldShowHeroManagingAgent
 } from '../src/lib/buildingViewModel.ts';
 import { explainBldgClass, formatMonthYear } from '../src/lib/nycGlossary.ts';
 import { detectFloweryCliches, sanitizeFactualProse } from '../src/lib/proseSanitizer.ts';
@@ -512,4 +515,97 @@ test('selectBuildingCommercialLease qualifies lot-level DOF lease expirations on
 		null
 	);
 });
+
+test('resolveHeroOwnerPrincipal unmasks shell LLC head officers without duplicating individual owners or corporate names', () => {
+	// 61 West 8th St.,LLC -> Jane Goldman (Head Officer · Secretary)
+	const solil = resolveHeroOwnerPrincipal({
+		ownerName: '61 West 8th St.,LLC',
+		matchedVia: 'HPD Head Officer',
+		entityName: 'Jane Goldman (61 West 8th Street LLC)',
+		officers: [
+			{ name: 'Jane Goldman', role: 'Head Officer', title: 'Secretary' },
+			{ name: 'Louisa Little', role: 'Officer', title: 'Vice President' }
+		]
+	});
+	assert.ok(solil);
+	assert.equal(solil.name, 'Jane Goldman');
+	assert.equal(solil.role, 'Head Officer · Secretary');
+	assert.match(solil.citationDetail, /equity ownership percentages/i);
+
+	// Never duplicate when the PLUTO owner is already the person's own name
+	assert.equal(
+		resolveHeroOwnerPrincipal({
+			ownerName: 'Jane Goldman',
+			officers: [{ name: 'Jane Goldman', role: 'Individual Owner' }]
+		}),
+		null
+	);
+
+	// Never surface a corporate/entity name as a human principal
+	assert.equal(
+		resolveHeroOwnerPrincipal({
+			ownerName: '61 West 8th St.,LLC',
+			officers: [{ name: 'Solil Management LLC', role: 'Head Officer' }]
+		}),
+		null
+	);
+});
+
+test('shouldShowHeroManagingAgent keeps third-party managers visible while decluttering same-office in-house agents', () => {
+	// Same office (1185 Sixth Ave) + already unmasked Head Officer (Jane Goldman) -> move John Cummings to Ownership & Money only
+	assert.equal(
+		shouldShowHeroManagingAgent({
+			managingAgentName: 'John Cummings',
+			managingAgentOffice: '1185 Sixth Avenue, New York NY 10036',
+			ownerOffice: '1185 6th Ave New York NY 10036',
+			hasHeroOwnerPrincipal: true
+		}),
+		false
+	);
+
+	// Distinct third-party management firm at a different office -> keep visible in hero
+	assert.equal(
+		shouldShowHeroManagingAgent({
+			managingAgentName: 'FirstService Residential',
+			managingAgentOffice: '622 Third Avenue, New York NY 10017',
+			ownerOffice: '1185 Sixth Avenue New York NY 10036',
+			hasHeroOwnerPrincipal: true
+		}),
+		true
+	);
+
+	// When no human principal was unmasked, always show managing agent in hero
+	assert.equal(
+		shouldShowHeroManagingAgent({
+			managingAgentName: 'John Cummings',
+			managingAgentOffice: '1185 Sixth Avenue, New York NY 10036',
+			ownerOffice: '1185 Sixth Avenue New York NY 10036',
+			hasHeroOwnerPrincipal: false
+		}),
+		true
+	);
+});
+
+test('formatHpdOfficersSummary formats corporate officers cleanly with titles and cap overflow', () => {
+	assert.equal(
+		formatHpdOfficersSummary([
+			{ name: 'Jane Goldman', role: 'Head Officer', title: 'Secretary' },
+			{ name: 'Louisa Little', role: 'Officer', title: 'Vice President' }
+		]),
+		'Jane Goldman (Head Officer · Secretary) · Louisa Little (Vice President)'
+	);
+
+	assert.equal(
+		formatHpdOfficersSummary([
+			{ name: 'A Person', role: 'Head Officer' },
+			{ name: 'B Person', role: 'Officer', title: 'Treasurer' },
+			{ name: 'C Person', role: 'Shareholder' },
+			{ name: 'D Person', role: 'Shareholder' }
+		]),
+		'A Person (Head Officer) · B Person (Treasurer) · C Person (Shareholder) · +1 more'
+	);
+
+	assert.equal(formatHpdOfficersSummary([]), null);
+});
+
 

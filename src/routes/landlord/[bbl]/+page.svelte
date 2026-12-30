@@ -5,6 +5,7 @@
 	import type { LandlordXrayResponse } from '$lib/types';
 	import { numFmt, pct } from '$lib/format';
 	import { managingAgentHref } from '$lib/managingAgent';
+	import { formatHpdOfficersSummary } from '$lib/buildingViewModel';
 	import {
 		getMergedLiveReconciliations,
 		xrayClientCache,
@@ -148,6 +149,14 @@
 					<div>
 						<span class="kicker">Owner Portfolio Summary · Matched via {xray.matchedVia}</span>
 						<h1>{xray.entityName}</h1>
+						{#if xray.officers && xray.officers.length > 0}
+							{@const officersLine = formatHpdOfficersSummary(xray.officers)}
+							{#if officersLine}
+								<p class="sub" title="Corporate officers/principals listed on the building's annual NYC HPD registration (distinct from managing agent; HPD does not publish equity percentages)">
+									HPD Officers: {officersLine}
+								</p>
+							{/if}
+						{/if}
 						{#if xray.businessAddress}
 							<p class="sub">Registered office: {xray.businessAddress}</p>
 						{/if}

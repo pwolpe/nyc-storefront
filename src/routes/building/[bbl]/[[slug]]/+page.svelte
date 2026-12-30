@@ -35,12 +35,15 @@
 		computeBuildingRoomLineage,
 		formatBuildingDeedSubtitle,
 		formatBuildingUnitsTenureSub,
+		formatHpdOfficersSummary,
 		formatLineageStepTenure,
 		isPlaceAddressOnLot,
 		mergeWebFormerTenants,
+		resolveHeroOwnerPrincipal,
 		selectBriefPayloadTenants,
 		selectBuildingCommercialLease,
-		selectHeroFormerStorefronts
+		selectHeroFormerStorefronts,
+		shouldShowHeroManagingAgent
 	} from '$lib/buildingViewModel';
 	import { sanitizeFactualProse } from '$lib/proseSanitizer';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
@@ -3114,6 +3117,32 @@
 			: null
 	);
 
+	// Primary named HPD Head Officer / Individual Owner behind a shell LLC (e.g. Jane Goldman for 61 West 8th St.,LLC)
+	const heroOwnerPrincipal = $derived.by(() =>
+		dossier
+			? resolveHeroOwnerPrincipal({
+					ownerName: dossier.ownerName,
+					matchedVia: xray?.matchedVia ?? null,
+					entityName: xray?.entityName ?? null,
+					officers: xray?.officers ?? null,
+					boardOfficer: residentialProfile?.managingAgent?.boardOfficer ?? residentialProfile?.coopIntel?.boardOfficer ?? null
+				})
+			: null
+	);
+
+	// Keep hero byline calm: show third-party managing agents inline, but move same-office in-house agents
+	// into Ownership & Money once we've already unmasked the LLC's Head Officer in the hero.
+	const showHeroManagingAgent = $derived.by(() =>
+		shouldShowHeroManagingAgent({
+			managingAgentName: residentialProfile?.managingAgent?.name ?? null,
+			managingAgentOffice: residentialProfile?.managingAgent?.office?.display ?? null,
+			ownerOffice: xray?.businessAddress ?? null,
+			hasHeroOwnerPrincipal: Boolean(heroOwnerPrincipal)
+		})
+	);
+
+	const hpdOfficersSummary = $derived(formatHpdOfficersSummary(xray?.officers));
+
 	const heroLotWideActive = $derived(
 		isSpaceScopedView && spaceLedger ? spaceLedger.lotWideActive.slice(0, 4) : []
 	);
@@ -4258,9 +4287,13 @@
 		const closingText = closingSignal
 			? `${closingSignal.label} ${closingSignal.sources.join(' ')}`
 			: '';
+		const tenureAlreadyShowsRentStab = Boolean(
+			buildingUnitsTenureSub?.label && /rent-stabilized/i.test(buildingUnitsTenureSub.label)
+		);
 		return raw.filter((sig) => {
 			if (sig.key === 'evictions-comm' && /evict|marshal/i.test(closingText)) return false;
 			if (sig.key === 'sheriff-cannabis' && /cannabis|sheriff/i.test(closingText)) return false;
+			if (sig.key === 'rent-stab' && tenureAlreadyShowsRentStab) return false;
 			return true;
 		});
 	});
@@ -5093,8 +5126,20 @@
 						{:else}
 							<strong use:cite={{ source: 'mappluto', field: 'ownername' }}>{dossier.ownerName}</strong>
 						{/if}
+						{#if heroOwnerPrincipal}
+							<span
+								class="owner-principal"
+								use:cite={{
+									source: 'hpd_registrations',
+									field: heroOwnerPrincipal.role,
+									detail: heroOwnerPrincipal.citationDetail
+								}}
+							>
+								({heroOwnerPrincipal.name})
+							</span>
+						{/if}
 					</span>
-					{#if residentialProfile?.managingAgent?.name}
+					{#if showHeroManagingAgent && residentialProfile?.managingAgent?.name}
 						{@const ma = residentialProfile.managingAgent}
 						<span class="sep">·</span>
 						<span>
@@ -5148,6 +5193,18 @@
 							<div class="xr-entity">
 								<span class="xr-kicker">LANDLORD X-RAY · {xray.matchedVia.toUpperCase()}</span>
 								<strong>{xray.entityName}</strong>
+								{#if hpdOfficersSummary}
+									<span
+										class="xr-addr"
+										use:cite={{
+											source: 'hpd_registrations',
+											field: 'Registered LLC officers (HPD)',
+											detail: 'Named corporate officers/principals on the building’s annual NYC HPD registration (distinct from the managing agent; HPD does not publish equity ownership percentages).'
+										}}
+									>
+										HPD Officers: {hpdOfficersSummary}
+									</span>
+								{/if}
 								{#if xray.businessAddress}
 									<span class="xr-addr">Registered office: {xray.businessAddress}</span>
 								{/if}
@@ -6348,6 +6405,18 @@
 													· {xray.vacantStorefronts}/{xray.totalStorefronts} storefronts empty ({pct(xray.vacantStorefronts / xray.totalStorefronts, 0)})
 												{/if}
 											</span>
+											{#if hpdOfficersSummary}
+												<span
+													class="moc-sub"
+													use:cite={{
+														source: 'hpd_registrations',
+														field: 'Registered LLC officers (HPD)',
+														detail: 'Named corporate officers/principals on the building’s annual NYC HPD registration (distinct from the managing agent; HPD does not publish equity ownership percentages).'
+													}}
+												>
+													HPD Officers: {hpdOfficersSummary}
+												</span>
+											{/if}
 											{#if xray.businessAddress}
 												<span class="moc-sub">Office: {xray.businessAddress}</span>
 											{/if}
@@ -10906,6 +10975,12 @@
 	.owner-link:hover {
 		color: var(--accent);
 		border-bottom-color: var(--accent);
+	}
+
+	.owner-principal {
+		margin-left: 4px;
+		color: var(--muted);
+		font-weight: 500;
 	}
 
 	.ns-pill {

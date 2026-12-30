@@ -733,6 +733,12 @@ export interface LandlordPortfolioBuilding {
 	isCurrent: boolean;
 }
 
+export interface LandlordOfficer {
+	name: string;
+	role: 'Individual Owner' | 'Head Officer' | 'Officer' | 'Shareholder';
+	title?: string | null;
+}
+
 export interface LandlordXrayResponse {
 	bbl: string;
 	plutoOwner: string;
@@ -762,6 +768,7 @@ export interface LandlordXrayResponse {
 		judgements: number;
 	} | null;
 	managingAgent?: string | null;
+	officers?: LandlordOfficer[];
 }
 
 export interface ManagingAgentOffice {

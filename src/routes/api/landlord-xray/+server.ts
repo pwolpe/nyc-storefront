@@ -9,6 +9,7 @@ import type { RequestHandler } from './$types';
 import type {
 	ClustersFile,
 	ClusterShard,
+	LandlordOfficer,
 	LandlordPortfolioBuilding,
 	LandlordXrayResponse
 } from '$lib/types';
@@ -34,7 +35,7 @@ const GENERIC_OWNERS = new Set([
 	'PARKS AND RECREATION'
 ]);
 
-const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v5', 1000 * 60 * 60 * 48, 1200);
+const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v6', 1000 * 60 * 60 * 48, 1200);
 
 const GENERIC_DOS_AGENT_RE =
 	/\b(C\s*T\s+CORPORATION|CORPORATION\s+SERVICE|CSC\b|REGISTERED\s+AGENTS?|LEGALZOOM|INCFILE|NORTHWEST\s+REGISTERED|COGENCY|UNITED\s+CORPORATE|NATIONAL\s+REGISTERED|CAPITOL\s+SERVICES|HARVARD\s+BUSINESS|PARACORP|INCORP\s+SERVICES|ZENBUSINESS|SECRETARY\s+OF\s+STATE)\b/i;
@@ -61,21 +62,37 @@ function escSoql(s: string): string {
 	return s.replace(/'/g, "''");
 }
 
-async function fetchJsonSafe<T>(url: string, timeoutMs = 6500): Promise<T[]> {
-	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), timeoutMs);
-		const res = await globalThis.fetch(url, {
-			signal: controller.signal,
-			headers: socrataHeaders(url)
-		});
-		clearTimeout(timer);
-		if (!res.ok) return [];
-		const data = await res.json();
-		return Array.isArray(data) ? data : [];
-	} catch {
-		return [];
+async function fetchJsonResult<T>(
+	url: string,
+	timeoutMs = 6500,
+	retries = 1
+): Promise<{ ok: boolean; rows: T[] }> {
+	for (let attempt = 0; attempt <= retries; attempt++) {
+		try {
+			const controller = new AbortController();
+			const timer = setTimeout(() => controller.abort(), timeoutMs);
+			const res = await globalThis.fetch(url, {
+				signal: controller.signal,
+				headers: socrataHeaders(url)
+			});
+			clearTimeout(timer);
+			if (res.ok) {
+				const data = await res.json();
+				return { ok: true, rows: Array.isArray(data) ? data : [] };
+			}
+			if (res.status < 500 && res.status !== 429) {
+				return { ok: false, rows: [] };
+			}
+		} catch {
+			// Retry transient timeout / network blip once
+		}
 	}
+	return { ok: false, rows: [] };
+}
+
+async function fetchJsonSafe<T>(url: string, timeoutMs = 6500, retries = 1): Promise<T[]> {
+	const { rows } = await fetchJsonResult<T>(url, timeoutMs, retries);
+	return rows;
 }
 
 function makeBbl(boroid: string | undefined, block: string | undefined, lot: string | undefined): string {
@@ -230,6 +247,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 	type HpdContact = {
 		registrationid?: string;
 		type?: string;
+		title?: string;
 		corporationname?: string;
 		firstname?: string;
 		lastname?: string;
@@ -268,13 +286,16 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 			$limit: '3'
 		}).toString();
 
-	const regs = await fetchJsonSafe<HpdReg>(regUrl, 5500);
+	const regsRes = await fetchJsonResult<HpdReg>(regUrl, 6000, 1);
+	let hpdLookupFailed = !regsRes.ok;
+	const regs = regsRes.rows;
 	const latestRegId = regs[0]?.registrationid?.trim() || '';
 
 	let entityName = plutoOwnerParam || 'Owner';
 	let matchedVia: LandlordXrayResponse['matchedVia'] = 'NYC Owner Name';
 	let businessAddress: string | null = null;
 	let managingAgent: string | null = null;
+	let officers: LandlordOfficer[] = [];
 	const portfolioMap = new Map<
 		string,
 		{ bbl: string; address: string; borough: string; lat: number | null; lng: number | null }
@@ -285,9 +306,11 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 			'https://data.cityofnewyork.us/resource/feu5-w2e2.json?' +
 			new URLSearchParams({
 				registrationid: latestRegId,
-				$limit: '15'
+				$limit: '20'
 			}).toString();
-		const contacts = await fetchJsonSafe<HpdContact>(contactsUrl, 5500);
+		const contactsRes = await fetchJsonResult<HpdContact>(contactsUrl, 6000, 1);
+		if (!contactsRes.ok) hpdLookupFailed = true;
+		const contacts = contactsRes.rows;
 
 		const headOfficer = contacts.find(
 			(c) => c.type === 'HeadOfficer' && c.firstname && c.lastname && c.businesszip
@@ -295,8 +318,13 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		const agentCorp = contacts.find(
 			(c) => c.type === 'Agent' && c.corporationname && c.corporationname.trim().length > 3
 		);
+		const agentPerson = contacts.find(
+			(c) => c.type === 'Agent' && c.firstname && c.lastname
+		);
 		if (agentCorp?.corporationname) {
 			managingAgent = titleCase(agentCorp.corporationname);
+		} else if (agentPerson?.firstname && agentPerson?.lastname) {
+			managingAgent = titleCase(`${agentPerson.firstname} ${agentPerson.lastname}`);
 		}
 		const corpOwner = contacts.find(
 			(c) =>
@@ -304,6 +332,40 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 				c.corporationname &&
 				c.corporationname.trim().length > 3
 		);
+
+		// Extract distinct owner-side HPD officers / principals (never mixing in Agent or SiteManager)
+		const roleMap: Record<string, { role: LandlordOfficer['role']; rank: number }> = {
+			individualowner: { role: 'Individual Owner', rank: 0 },
+			headofficer: { role: 'Head Officer', rank: 1 },
+			officer: { role: 'Officer', rank: 2 },
+			shareholder: { role: 'Shareholder', rank: 3 }
+		};
+		const officerByKey = new Map<string, { officer: LandlordOfficer; rank: number }>();
+		for (const c of contacts) {
+			const meta = roleMap[(c.type || '').trim().toLowerCase()];
+			if (!meta) continue;
+			const rawName = [c.firstname, c.lastname].filter(Boolean).join(' ').trim();
+			if (rawName.length < 3) continue;
+			const cleanName = titleCase(rawName);
+			const key = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '');
+			if (!key) continue;
+			const rawTitle = (c.title || '').trim();
+			const cleanTitle =
+				rawTitle && !/^(n\/a|none|officer|head\s*officer|owner|member|mgr|manager)$/i.test(rawTitle)
+					? titleCase(rawTitle)
+					: null;
+			const prev = officerByKey.get(key);
+			if (!prev || meta.rank < prev.rank) {
+				officerByKey.set(key, {
+					officer: { name: cleanName, role: meta.role, ...(cleanTitle ? { title: cleanTitle } : {}) },
+					rank: meta.rank
+				});
+			}
+		}
+		officers = [...officerByKey.values()]
+			.sort((a, b) => a.rank - b.rank || a.officer.name.localeCompare(b.officer.name))
+			.map((x) => x.officer)
+			.slice(0, 6);
 
 		const pickContact = headOfficer || agentCorp || corpOwner || null;
 		if (pickContact) {
@@ -732,14 +794,20 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		buildings,
 		otherBuildings,
 		hpdLitigation,
-		managingAgent
+		managingAgent,
+		...(officers.length > 0 ? { officers } : {})
 	};
 
-	if (portfolioMap.size > 0 || Boolean(entityName && entityName !== plutoOwnerParam)) {
+	const shouldCache =
+		!hpdLookupFailed || portfolioMap.size > 1 || officers.length > 0 || Boolean(entityName && entityName !== plutoOwnerParam);
+	if (shouldCache) {
 		xrayCache.set(cacheKey, responseData);
 	}
 
 	return json(responseData, {
-		headers: { 'Cache-Control': dev ? 'no-store' : 'public, max-age=3600, s-maxage=43200' }
+		headers: {
+			'Cache-Control':
+				dev || !shouldCache ? 'no-store' : 'public, max-age=3600, s-maxage=43200'
+		}
 	});
 };
