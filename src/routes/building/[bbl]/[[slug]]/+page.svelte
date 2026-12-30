@@ -33,10 +33,13 @@
 	} from '$lib/buildingTimeline';
 	import {
 		computeBuildingRoomLineage,
+		formatBuildingDeedSubtitle,
+		formatBuildingUnitsTenureSub,
 		formatLineageStepTenure,
 		isPlaceAddressOnLot,
 		mergeWebFormerTenants,
 		selectBriefPayloadTenants,
+		selectBuildingCommercialLease,
 		selectHeroFormerStorefronts
 	} from '$lib/buildingViewModel';
 	import { sanitizeFactualProse } from '$lib/proseSanitizer';
@@ -3070,30 +3073,46 @@
 		);
 	});
 
-	// Latest recorded NYC DOF commercial lease expiration across the building's filings (e.g. "Lease thru Jun 2033")
-	const latestCommercialLease = $derived.by(() => {
-		if (!dossier || isResidentialOnly) return null;
-		const todayIso = new Date().toISOString().slice(0, 10);
-		const occupiedLeases: string[] = [];
-		const anyLeases: string[] = [];
-		for (const yr of dossier.dofHistory) {
-			for (const u of yr.units) {
-				if (!u.leaseExpiry) continue;
-				anyLeases.push(u.leaseExpiry);
-				if (!u.vacant) occupiedLeases.push(u.leaseExpiry);
-			}
-		}
-		const pool = occupiedLeases.length > 0 ? occupiedLeases : anyLeases;
-		if (pool.length === 0) return null;
-		pool.sort((a, b) => b.localeCompare(a));
-		const best = pool[0];
-		const isFuture = best >= todayIso;
-		return {
-			date: best,
-			isFuture,
-			label: `${isFuture ? 'Lease thru' : 'Last lease'} ${formatMonthYear(best)}`
-		};
-	});
+	// Latest recorded NYC DOF commercial lease expiration across the building's filings (e.g. "Lease thru Aug 2031" or "Lot lease thru Aug 2031")
+	const latestCommercialLease = $derived.by(() =>
+		dossier
+			? selectBuildingCommercialLease({
+					dofHistory: dossier.dofHistory,
+					isResidentialOnly,
+					isTenantScopedView,
+					formatMonthYear
+				})
+			: null
+	);
+
+	// Whole-building deed / sale / mortgage subtitle for Building Facts (explicitly labeled "Whole-bldg" when scoped to a storefront)
+	const buildingDeedSubtitle = $derived.by(() =>
+		formatBuildingDeedSubtitle({
+			lastSale: activeLastSale,
+			lastDeed: activeLastDeed,
+			latestMortgage: activeLatestMortgage,
+			isStorefrontScoped: isTenantScopedView || isSpaceScopedView,
+			isTaxExempt: Boolean(residentialProfile?.isTaxExempt),
+			isCivicBuilding,
+			formatMoney: moneyFmt
+		})
+	);
+
+	// Residential ownership / rent-stabilization subtitle directly beneath Building Units
+	const buildingUnitsTenureSub = $derived.by(() =>
+		dossier && residentialProfile
+			? formatBuildingUnitsTenureSub({
+					ownershipKind: residentialProfile.ownershipKind,
+					unitsRes: dossier.unitsRes,
+					residentialUnitCount: residentialProfile.residentialUnitCount,
+					mappedUnitsCount: residentialProfile.units.length,
+					salesCount: residentialProfile.stats.salesCount,
+					latestSaleYear: residentialProfile.sales?.[0]?.date?.slice(0, 4) ?? null,
+					rentStabUnits: residentialProfile.rentStabilization?.latestUnits ?? null,
+					rentStabYear: residentialProfile.rentStabilization?.latestYear ?? null
+				})
+			: null
+	);
 
 	const heroLotWideActive = $derived(
 		isSpaceScopedView && spaceLedger ? spaceLedger.lotWideActive.slice(0, 4) : []
@@ -6367,7 +6386,13 @@
 							<!-- 2. ACRIS Deeds, Mortgages & Commercial Leases -->
 							<div class="tab-group" data-cite-scope="acris">
 								<div class="tg-head">
-									<span class="tg-kicker" data-cite>NYC ACRIS DEEDS, MORTGAGES &amp; LEASES ({activeAcrisItems.length})</span>
+									<span class="tg-kicker" data-cite>
+										{#if isTenantScopedView || isSpaceScopedView}
+											WHOLE-BUILDING NYC ACRIS DEEDS, MORTGAGES &amp; LEASES ({activeAcrisItems.length})
+										{:else}
+											NYC ACRIS DEEDS, MORTGAGES &amp; LEASES ({activeAcrisItems.length})
+										{/if}
+									</span>
 									<a href={acrisSearchUrl} target="_blank" rel="noopener noreferrer" class="tg-link">
 										Search ACRIS ↗
 									</a>
@@ -7063,7 +7088,12 @@
 								{#if !isResidentialOnly && latestCommercialLease}
 									<span
 										class="ms-sub"
-										use:cite={{ source: 'dof_storefronts', field: 'lease_expiration_date', detail: 'Commercial lease expiration reported in NYC DOF storefront filings' }}
+										use:cite={{
+											source: 'dof_storefronts',
+											field: 'expir_dt_of_most_recent_lease',
+											detail: latestCommercialLease.detail,
+											asOf: String(latestCommercialLease.reportingYear)
+										}}
 									>
 										{latestCommercialLease.label}
 									</span>
@@ -7076,73 +7106,25 @@
 							<div
 								class="ms-cell"
 								use:cite={{
-									sources: activeLastSale || activeLatestMortgage ? ['dof_assessment', 'acris'] : ['dof_assessment'],
+									sources: activeLastSale || activeLastDeed || activeLatestMortgage ? ['dof_assessment', 'acris'] : ['dof_assessment'],
 									field: 'assesstot + ACRIS latest recording',
-									detail: 'NYC DOF tax assessment (~45% of market value) plus latest recorded ACRIS sale or mortgage'
+									detail: 'NYC DOF tax assessment (~45% of market value) plus latest recorded whole-building ACRIS sale, deed, or mortgage'
 								}}
 							>
 								<span class="ms-k">Tax Assessed</span>
 								<b>{moneyFmt(dossier.assessedTotal)}</b>
-								{#if activeLastSale}
+								{#if buildingDeedSubtitle}
 									<span
 										class="ms-sub"
 										use:cite={{
-											source: 'acris',
-											field: 'Recorded deed & parties',
-											detail:
-												activeLastSale.seller && activeLastSale.buyer
-													? `${activeLastSale.seller} → ${activeLastSale.buyer}`
-													: activeLastSale.buyer
-														? `Buyer: ${activeLastSale.buyer}`
-														: undefined,
-											asOf: activeLastSale.date
+											source: activeLastSale || activeLastDeed || activeLatestMortgage ? 'acris' : 'dof_assessment',
+											field: buildingDeedSubtitle.citationField,
+											detail: buildingDeedSubtitle.citationDetail,
+											asOf: buildingDeedSubtitle.asOf
 										}}
 									>
-										Sale {moneyFmt(activeLastSale.amount)} ({activeLastSale.date.slice(0, 4)})
+										{buildingDeedSubtitle.text}
 									</span>
-								{:else if activeLastDeed && activeLatestMortgage}
-									<span
-										class="ms-sub"
-										use:cite={{
-											source: 'acris',
-											field: 'Last recorded deed & latest mortgage',
-											detail: `Whole-building deed ${activeLastDeed.date} (no price listed)${activeLatestMortgage.lender ? ` · Lender: ${activeLatestMortgage.lender}` : ''}`,
-											asOf: activeLatestMortgage.date
-										}}
-									>
-										Deed {activeLastDeed.date.slice(0, 4)} · Mtge {moneyFmt(activeLatestMortgage.amount)} ('{activeLatestMortgage.date.slice(2, 4)})
-									</span>
-								{:else if activeLastDeed}
-									<span
-										class="ms-sub"
-										use:cite={{
-											source: 'acris',
-											field: 'Last recorded whole-building deed',
-											detail:
-												activeLastDeed.seller && activeLastDeed.buyer
-													? `${activeLastDeed.seller} → ${activeLastDeed.buyer} (no price listed)`
-													: 'No consideration price recorded in ACRIS (common for pre-2003 deeds, co-op conversions, or entity transfers)',
-											asOf: activeLastDeed.date
-										}}
-									>
-										Last deed {activeLastDeed.date.slice(0, 4)} (no price listed)
-									</span>
-								{:else if activeLatestMortgage}
-									<span
-										class="ms-sub"
-										use:cite={{
-											source: 'acris',
-											field: 'Recorded mortgage & lender',
-											detail: activeLatestMortgage.lender
-												? `Lender: ${activeLatestMortgage.lender}`
-												: undefined,
-											asOf: activeLatestMortgage.date
-										}}
-									>
-										Mortgage {moneyFmt(activeLatestMortgage.amount)} ({activeLatestMortgage.date.slice(0, 4)})
-									</span>
-								{:else if residentialProfile?.isTaxExempt || isCivicBuilding}
-									<span class="ms-sub">Tax-exempt public / inst.</span>
 								{/if}
 							</div>
 							<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'unitsres & unitstotal' }}>
@@ -7152,17 +7134,21 @@
 								{:else}
 									<b>{dossier.unitsRes} apt · {Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm</b>
 								{/if}
-								{#if (residentialProfile?.ownershipKind === 'coop' || residentialProfile?.ownershipKind === 'condo') && (residentialProfile?.stats?.salesCount ?? 0) > 0}
-									{@const unitSalesCount = residentialProfile!.stats.salesCount}
-									{@const latestUnitYear = residentialProfile!.sales?.[0]?.date?.slice(0, 4) || null}
-									<button
-										type="button"
-										class="ms-sub ms-link"
-										onclick={jumpToUnitSales}
-										title="View {unitSalesCount} individual {residentialProfile!.ownershipKind === 'coop' ? 'co-op' : 'condo'} unit sales in the Stacking Plan & Sales Tape"
-									>
-										{unitSalesCount} {residentialProfile!.ownershipKind === 'coop' ? 'co-op' : 'condo'} {unitSalesCount === 1 ? 'sale' : 'sales'}{#if latestUnitYear}{' '}({latestUnitYear}){/if} ↓
-									</button>
+								{#if buildingUnitsTenureSub}
+									{#if buildingUnitsTenureSub.clickable}
+										<button
+											type="button"
+											class="ms-sub ms-link"
+											onclick={jumpToUnitSales}
+											title={buildingUnitsTenureSub.title}
+										>
+											{buildingUnitsTenureSub.label}
+										</button>
+									{:else}
+										<span class="ms-sub" title={buildingUnitsTenureSub.title}>
+											{buildingUnitsTenureSub.label}
+										</span>
+									{/if}
 								{/if}
 							</div>
 							<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'zonedist1 & bldgclass', detail: `Zoning: ${dossier.zoning || '—'} · Building Class: ${dossier.bldgClass || '—'}` }}>

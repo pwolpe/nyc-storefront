@@ -111,6 +111,25 @@
     "mustIncludeHeroCaption": "8TH AVE"
   },
   {
+    "id": "61a-w-8th-st-shmone",
+    "label": "61A W 8th St (Shmone) — Rent-stabilized walk-up rental building, whole-building 2001 deed label, lot-level DOF lease context & single-owner rental disclosure",
+    "path": "/building/1005720010/61a-w-8th-st?tenant=Shmone",
+    "mustIncludeText": [
+      "Shmone",
+      "Converted rental",
+      "Rental · 14 of 16 rent-stabilized",
+      "Bldg deed 2001 · $3.11M mtge",
+      "Lot lease thru Aug 2031"
+    ],
+    "clickUnitsTenureLink": true,
+    "checkOwnershipTabTexts": [
+      "WHOLE-BUILDING NYC ACRIS DEEDS",
+      "SINGLE-OWNER RENTAL",
+      "does not publish individual apartment rolls",
+      "GSL Enterprises"
+    ]
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",

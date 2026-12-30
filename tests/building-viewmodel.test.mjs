@@ -11,12 +11,16 @@ import {
 import { extractTenantOpeningYear } from '../src/lib/buildingTimeline.ts';
 import {
 	computeBuildingRoomLineage,
+	formatBuildingDeedSubtitle,
+	formatBuildingUnitsTenureSub,
 	formatLineageStepTenure,
 	isPlaceAddressOnLot,
 	mergeWebFormerTenants,
 	selectBriefPayloadTenants,
+	selectBuildingCommercialLease,
 	selectHeroFormerStorefronts
 } from '../src/lib/buildingViewModel.ts';
+import { explainBldgClass, formatMonthYear } from '../src/lib/nycGlossary.ts';
 import { detectFloweryCliches, sanitizeFactualProse } from '../src/lib/proseSanitizer.ts';
 import { partitionBuildingTenants } from '../src/lib/tenantStatus.js';
 
@@ -336,3 +340,176 @@ test('Fixture: Bobwhite Counter (1007410030) demotes stale DOHMH Som Bo (2017-25
 	});
 	assert.equal(guarded.find((t) => t.name === 'Som Bo')?.status, 'active');
 });
+
+test('explainBldgClass clearly distinguishes rental walk-ups/elevators from co-ops and small family homes', () => {
+	assert.equal(explainBldgClass('C5'), 'Converted rental');
+	assert.equal(explainBldgClass('C1'), 'Walk-up rental');
+	assert.equal(explainBldgClass('C2'), '5–6 unit rental');
+	assert.equal(explainBldgClass('C4'), 'Old-law rental tenement');
+	assert.equal(explainBldgClass('C7'), 'Walk-up rental w/ retail');
+	assert.equal(explainBldgClass('D1'), 'Elevator rental');
+	assert.equal(explainBldgClass('D5'), 'Converted elev. rental');
+	assert.equal(explainBldgClass('D6'), 'Elevator rental w/ retail');
+	assert.equal(explainBldgClass('D7'), 'Elevator rental w/ retail');
+	// Co-ops and 3–4 family walk-ups must never be mislabeled as rentals
+	assert.equal(explainBldgClass('C6'), 'Walk-up co-op');
+	assert.equal(explainBldgClass('C8'), 'Walk-up co-op');
+	assert.equal(explainBldgClass('D0'), 'Elevator co-op');
+	assert.equal(explainBldgClass('D4'), 'Elevator co-op');
+	assert.equal(explainBldgClass('C0'), '3-family walk-up');
+	assert.equal(explainBldgClass('C3'), '4-family walk-up');
+});
+
+test('formatBuildingUnitsTenureSub surfaces rental + rent-stabilized counts while preserving co-op/condo sales links', () => {
+	// 61A W 8th St (Shmone): C5 walk-up rental with 14 of 16 rent-stabilized units
+	const rentalRs = formatBuildingUnitsTenureSub({
+		ownershipKind: 'rental',
+		unitsRes: 16,
+		residentialUnitCount: 16,
+		rentStabUnits: 14,
+		rentStabYear: 2024
+	});
+	assert.ok(rentalRs);
+	assert.equal(rentalRs.label, 'Rental · 14 of 16 rent-stabilized ↓');
+	assert.equal(rentalRs.clickable, true);
+	assert.match(rentalRs.title, /Single-owner rental building.*14 of 16 rent-stabilized apartments \(2024\)/);
+
+	// Market-rate rental building (no rent-stabilized units)
+	const rentalMarket = formatBuildingUnitsTenureSub({
+		ownershipKind: 'rental',
+		unitsRes: 10,
+		residentialUnitCount: 10,
+		rentStabUnits: 0
+	});
+	assert.equal(rentalMarket?.label, 'Rental building ↓');
+	assert.equal(rentalMarket?.clickable, true);
+
+	// Co-op with recorded unit sales (preserves 75 Grand St golden invariant "co-op sales")
+	const coopSales = formatBuildingUnitsTenureSub({
+		ownershipKind: 'coop',
+		unitsRes: 20,
+		salesCount: 8,
+		latestSaleYear: '2025'
+	});
+	assert.equal(coopSales?.label, '8 co-op sales (2025) ↓');
+	assert.equal(coopSales?.clickable, true);
+
+	// Condo with no recent sales still shows unit roll count
+	const condoNoSales = formatBuildingUnitsTenureSub({
+		ownershipKind: 'condo',
+		unitsRes: 11,
+		mappedUnitsCount: 11,
+		salesCount: 0
+	});
+	assert.equal(condoNoSales?.label, 'Condo · 11 units ↓');
+	assert.equal(condoNoSales?.clickable, true);
+
+	// Pure commercial / civic buildings return null
+	assert.equal(formatBuildingUnitsTenureSub({ ownershipKind: 'other', unitsRes: 0 }), null);
+	assert.equal(formatBuildingUnitsTenureSub({ ownershipKind: 'civic', unitsRes: 0 }), null);
+});
+
+test('formatBuildingDeedSubtitle clarifies Bldg scope on storefront-scoped views without breaking whole-building views', () => {
+	const fmt = (v) => (v == null ? '—' : `$${(v / 1_000_000).toFixed(1)}M`);
+
+	// 61A W 8th St (?tenant=Shmone): 2001 legacy deed + 2010 $3.1M mortgage
+	const shmoneDeed = formatBuildingDeedSubtitle({
+		lastSale: null,
+		lastDeed: {
+			date: '2001-11-15',
+			amount: null,
+			isLegacy: true,
+			seller: 'GSL Enterprises Inc.',
+			buyer: '61 Street 8th Streetllc'
+		},
+		latestMortgage: {
+			date: '2010-11-17',
+			amount: 3_113_000,
+			lender: 'Sovereign Bank'
+		},
+		isStorefrontScoped: true,
+		formatMoney: fmt
+	});
+	assert.ok(shmoneDeed);
+	assert.equal(shmoneDeed.text, 'Bldg deed 2001 · $3.1M mtge');
+	assert.match(shmoneDeed.citationDetail || '', /Applies to the entire building \/ tax lot/);
+	assert.match(shmoneDeed.citationDetail || '', /GSL Enterprises Inc\./);
+
+	// Whole-building view (e.g. 75 Grand St): preserves concise "Deed 1976" wording
+	const wholeBldgDeed = formatBuildingDeedSubtitle({
+		lastSale: null,
+		lastDeed: { date: '1976-06-01', amount: null, isLegacy: true },
+		latestMortgage: { date: '2018-04-01', amount: 4_500_000, lender: 'First Republic' },
+		isStorefrontScoped: false,
+		formatMoney: fmt
+	});
+	assert.equal(wholeBldgDeed?.text, "Deed 1976 · Mtge $4.5M ('18)");
+
+	// Storefront-scoped priced sale & unpriced-deed-only cases
+	const scopedSale = formatBuildingDeedSubtitle({
+		lastSale: { date: '2022-03-10', amount: 12_500_000, seller: 'Alpha LLC', buyer: 'Beta LLC' },
+		lastDeed: null,
+		latestMortgage: null,
+		isStorefrontScoped: true,
+		formatMoney: fmt
+	});
+	assert.equal(scopedSale?.text, 'Bldg sale $12.5M (2022)');
+
+	const scopedDeedOnly = formatBuildingDeedSubtitle({
+		lastSale: null,
+		lastDeed: { date: '2001-11-15', amount: null, isLegacy: true },
+		latestMortgage: null,
+		isStorefrontScoped: true,
+		formatMoney: fmt
+	});
+	assert.equal(scopedDeedOnly?.text, 'Bldg deed 2001 (unpriced)');
+});
+
+test('selectBuildingCommercialLease qualifies lot-level DOF lease expirations on tenant-scoped views', () => {
+	const dofHistory = [
+		{
+			year: 2025,
+			units: [{ address: '61A W 8th St', vacant: false, activity: 'EDUCATIONAL SERVICES', leaseExpiry: null }]
+		},
+		{
+			year: 2023,
+			units: [{ address: '64 WEST 9 STREET', vacant: false, activity: 'EDUCATIONAL SERVICES', leaseExpiry: '2031-08-31' }]
+		}
+	];
+
+	const tenantScoped = selectBuildingCommercialLease({
+		dofHistory,
+		isResidentialOnly: false,
+		isTenantScopedView: true,
+		formatMonthYear,
+		todayIso: '2026-12-30'
+	});
+	assert.ok(tenantScoped);
+	assert.equal(tenantScoped.label, 'Lot lease thru Aug 2031');
+	assert.equal(tenantScoped.reportingYear, 2023);
+	assert.match(tenantScoped.detail, /2023 DOF filing/);
+	assert.match(tenantScoped.detail, /64 WEST 9 STREET/);
+	assert.match(tenantScoped.detail, /without tenant names/i);
+
+	const buildingScoped = selectBuildingCommercialLease({
+		dofHistory,
+		isResidentialOnly: false,
+		isTenantScopedView: false,
+		formatMonthYear,
+		todayIso: '2026-12-30'
+	});
+	assert.equal(buildingScoped?.label, 'Lease thru Aug 2031');
+
+	// Residential-only buildings return null
+	assert.equal(
+		selectBuildingCommercialLease({
+			dofHistory,
+			isResidentialOnly: true,
+			isTenantScopedView: false,
+			formatMonthYear,
+			todayIso: '2026-12-30'
+		}),
+		null
+	);
+});
+

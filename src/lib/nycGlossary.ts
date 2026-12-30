@@ -63,16 +63,22 @@ const EXACT_BLDG_CLASS: Record<string, string> = {
 	K7: 'Bank building',
 	K8: 'Big-box retail',
 	K9: 'Commercial retail',
-	C1: 'Walk-up apartments',
-	C4: 'Old-law tenement',
-	C5: 'Converted walk-up',
+	C0: '3-family walk-up',
+	C1: 'Walk-up rental',
+	C2: '5–6 unit rental',
+	C3: '4-family walk-up',
+	C4: 'Old-law rental tenement',
+	C5: 'Converted rental',
 	C6: 'Walk-up co-op',
-	C7: 'Walk-up w/ ground retail',
-	D1: 'Elevator apartments',
+	C7: 'Walk-up rental w/ retail',
+	C8: 'Walk-up co-op',
+	D0: 'Elevator co-op',
+	D1: 'Elevator rental',
 	D4: 'Elevator co-op',
-	D6: 'Elevator apts w/ retail',
-	D7: 'Elevator apts w/ retail',
-	D8: 'Luxury apartments',
+	D5: 'Converted elev. rental',
+	D6: 'Elevator rental w/ retail',
+	D7: 'Elevator rental w/ retail',
+	D8: 'Luxury rental apartments',
 	O1: 'Low-rise office',
 	O2: 'Mid-rise office',
 	O3: 'Mid-rise office',
@@ -103,8 +109,8 @@ export function explainBldgClass(code: string | null | undefined): string {
 	const first = raw[0];
 	if (first === 'K') return 'Retail building';
 	if (first === 'S') return 'Home w/ storefront';
-	if (first === 'C') return 'Walk-up apartments';
-	if (first === 'D') return 'Elevator apartments';
+	if (first === 'C') return 'Walk-up rental';
+	if (first === 'D') return 'Elevator rental';
 	if (first === 'R') return 'Condo building';
 	if (first === 'O') return 'Office building';
 	if (first === 'L') return 'Loft building';

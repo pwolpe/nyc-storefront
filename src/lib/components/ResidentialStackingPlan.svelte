@@ -676,6 +676,31 @@
 			</div>
 		{/if}
 
+		<!-- Single-owner rental disclosure (explains why no unit-level stacking plan is shown) -->
+		{#if profile.units.length === 0 && (profile.ownershipKind === 'rental' || profile.ownershipKind === 'mixed') && profile.residentialUnitCount > 0}
+			{@const rs = profile.rentStabilization}
+			<div
+				class="callout-strip econ rental-note"
+				use:cite={{
+					sources: rs ? ['dof_assessment', 'rent_stab'] : ['dof_assessment'],
+					field: 'Single-lot rental ownership & unit privacy',
+					detail: 'NYC DOF assesses rental apartment buildings on one tax lot, and NY State DHCR confidentiality rules prohibit publishing unit-level rent-stabilization rosters or rents.'
+				}}
+			>
+				<div class="co-text">
+					<span class="co-tag">SINGLE-OWNER RENTAL</span>
+					<span>
+						All <strong>{profile.residentialUnitCount}</strong> apartments sit on one tax lot —
+						{#if rs}
+							NYC publishes the building-wide rent-stabilized count (<strong>{rs.latestUnits} of {profile.residentialUnitCount}</strong> in {rs.latestYear}{#if rs.earliestYear !== rs.latestYear && rs.netChange !== 0}, {rs.netChange > 0 ? 'up' : 'down'} from {rs.earliestUnits} in {rs.earliestYear}{/if}), but does not publish individual apartment rolls, rents, or which specific units are stabilized.
+						{:else}
+							unlike condos and co-ops, NYC does not publish individual apartment rolls, square footages, or rents for single-owner rental buildings.
+						{/if}
+					</span>
+				</div>
+			</div>
+		{/if}
+
 		<!-- Unit Views (Stacking Plan / All Units Table / Sales Tape) -->
 		{#if profile.units.length > 0}
 			<div class="res-controls">
@@ -1486,6 +1511,22 @@
 	.callout-strip.sponsor .co-tag {
 		background: rgba(154, 103, 0, 0.16);
 		color: var(--amber);
+	}
+
+	.callout-strip.rental-note .co-text {
+		align-items: flex-start;
+		flex-wrap: nowrap;
+	}
+
+	.callout-strip.rental-note .co-tag {
+		flex-shrink: 0;
+		margin-top: 2px;
+	}
+
+	@media (max-width: 640px) {
+		.callout-strip.rental-note .co-text {
+			flex-wrap: wrap;
+		}
 	}
 
 	.co-action {

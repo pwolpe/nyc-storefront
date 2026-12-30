@@ -667,16 +667,41 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 			const compOrphans = await checkGridForOrphanLastRow(page, '.comps-grid');
 			failures.push(...kpiOrphans, ...compOrphans);
 
-			// 9. Ownership & Money tab (ACRIS parties) check when requested
-			if (item.checkOwnershipTabText) {
+			// 9. Ownership & Money tab (ACRIS parties & Residential card) check when requested
+			const ownershipNeedles = [
+				...(item.checkOwnershipTabText ? [item.checkOwnershipTabText] : []),
+				...(Array.isArray(item.checkOwnershipTabTexts) ? item.checkOwnershipTabTexts : [])
+			];
+			if (item.clickUnitsTenureLink) {
+				const tenureBtn = page.locator('.sidebar-facts .ms-link').first();
+				if ((await tenureBtn.count()) === 0) {
+					failures.push('Expected clickable Building Units tenure button (.sidebar-facts .ms-link), but none rendered');
+				} else {
+					await tenureBtn.click();
+					await page.waitForTimeout(600);
+					const rentalNoteVisible = await page
+						.locator('.res-card, .callout-strip.rental-note')
+						.first()
+						.isVisible()
+						.catch(() => false);
+					if (!rentalNoteVisible) {
+						failures.push('Clicked Building Units tenure link but Residential card (.res-card) did not become visible');
+					}
+				}
+			}
+			if (ownershipNeedles.length > 0) {
 				const ownerTab = page.locator('button[role="tab"]', { hasText: /Ownership/i }).first();
 				if ((await ownerTab.count()) > 0) {
 					await ownerTab.click();
 					await page.waitForTimeout(600);
 					const tabText = await page.evaluate(() => document.body.innerText || '');
-					if (!tabText.toLowerCase().includes(item.checkOwnershipTabText.toLowerCase())) {
-						failures.push(`Ownership tab missing expected ACRIS party "${item.checkOwnershipTabText}"`);
+					for (const needle of ownershipNeedles) {
+						if (!tabText.toLowerCase().includes(needle.toLowerCase())) {
+							failures.push(`Ownership tab missing expected text "${needle}"`);
+						}
 					}
+				} else {
+					failures.push('Expected Ownership & Money tab button, but it was not found');
 				}
 			}
 		}

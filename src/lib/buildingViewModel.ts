@@ -314,3 +314,266 @@ export function formatLineageStepTenure(
 	if (span === 1) return '1 yr';
 	return null;
 }
+
+export interface BuildingUnitsTenureSub {
+	label: string;
+	title: string;
+	clickable: boolean;
+}
+
+/**
+ * Formats the residential ownership / tenure subtitle directly beneath Building Units
+ * (e.g. "Rental · 14 of 16 rent-stabilized ↓" or "12 co-op sales (2025) ↓") so readers
+ * immediately know whether apartments above a storefront are rentals, co-ops, or condos.
+ */
+export function formatBuildingUnitsTenureSub(opts: {
+	ownershipKind: 'condo' | 'coop' | 'rental' | 'townhouse' | 'mixed' | 'civic' | 'other' | null | undefined;
+	unitsRes: number;
+	residentialUnitCount?: number | null;
+	mappedUnitsCount?: number | null;
+	salesCount?: number | null;
+	latestSaleYear?: string | null;
+	rentStabUnits?: number | null;
+	rentStabYear?: number | null;
+}): BuildingUnitsTenureSub | null {
+	const kind = opts.ownershipKind;
+	if (!kind || kind === 'civic' || kind === 'other') return null;
+
+	const salesCount = opts.salesCount ?? 0;
+	const resCount = (opts.residentialUnitCount ?? 0) > 0 ? opts.residentialUnitCount! : opts.unitsRes;
+
+	if (kind === 'coop' || kind === 'condo') {
+		const noun = kind === 'coop' ? 'co-op' : 'condo';
+		const titleNoun = kind === 'coop' ? 'Co-op' : 'Condo';
+		if (salesCount > 0) {
+			return {
+				label: `${salesCount} ${noun} ${salesCount === 1 ? 'sale' : 'sales'}${opts.latestSaleYear ? ` (${opts.latestSaleYear})` : ''} ↓`,
+				title: `View ${salesCount} individual ${noun} unit ${salesCount === 1 ? 'sale' : 'sales'} in the Stacking Plan & Sales Tape`,
+				clickable: true
+			};
+		}
+		const mapped = opts.mappedUnitsCount ?? 0;
+		return {
+			label: mapped > 0 ? `${titleNoun} · ${mapped} units ↓` : `${titleNoun} building ↓`,
+			title: `View ${titleNoun} unit roll, taxes & valuation`,
+			clickable: true
+		};
+	}
+
+	if (kind === 'rental' || (kind === 'mixed' && resCount > 0)) {
+		const rs = opts.rentStabUnits ?? 0;
+		if (rs > 0) {
+			const denomPart = resCount > 0 ? ` of ${resCount}` : '';
+			return {
+				label: `Rental · ${rs}${denomPart} rent-stabilized ↓`,
+				title: `Single-owner rental building — NYC reports ${rs}${denomPart} rent-stabilized apartments${opts.rentStabYear ? ` (${opts.rentStabYear})` : ''}. Click to view Ownership & Residential details.`,
+				clickable: true
+			};
+		}
+		return {
+			label: 'Rental building ↓',
+			title: 'Single-owner rental building — click to view valuation, tax & residential details',
+			clickable: true
+		};
+	}
+
+	if (kind === 'townhouse') {
+		return {
+			label: salesCount > 0 ? `Townhouse · ${salesCount} ${salesCount === 1 ? 'sale' : 'sales'} ↓` : 'Townhouse',
+			title: salesCount > 0 ? 'View recorded townhouse sales & valuation' : 'Single-lot townhouse',
+			clickable: salesCount > 0
+		};
+	}
+
+	return null;
+}
+
+export interface BuildingDeedSubtitle {
+	text: string;
+	citationField: string;
+	citationDetail?: string;
+	asOf?: string;
+}
+
+/**
+ * Formats the deed/sale/mortgage subtitle under Tax Assessed in Building Facts.
+ * When the page is scoped to a single storefront (?tenant= or ?space=), explicitly prefixes
+ * lot-wide deeds/sales as "Whole-bldg" so readers never mistake a building transfer for a
+ * commercial tenant's lease or space purchase.
+ */
+export function formatBuildingDeedSubtitle(opts: {
+	lastSale: { date: string; amount: number; buyer?: string | null; seller?: string | null } | null;
+	lastDeed: {
+		date: string;
+		amount: number | null;
+		isLegacy?: boolean;
+		buyer?: string | null;
+		seller?: string | null;
+	} | null;
+	latestMortgage: { date: string; amount: number; label?: string; lender?: string | null } | null;
+	isStorefrontScoped: boolean;
+	isTaxExempt?: boolean;
+	isCivicBuilding?: boolean;
+	formatMoney: (v: number | null) => string;
+}): BuildingDeedSubtitle | null {
+	const { lastSale, lastDeed, latestMortgage, isStorefrontScoped, formatMoney } = opts;
+	const lotScopeNote = isStorefrontScoped
+		? 'Applies to the entire building / tax lot — ground-floor tenants lease space from the building owner.'
+		: null;
+
+	if (lastSale) {
+		const parties =
+			lastSale.seller && lastSale.buyer
+				? `${lastSale.seller} → ${lastSale.buyer}`
+				: lastSale.buyer
+					? `Buyer: ${lastSale.buyer}`
+					: null;
+		const detail = [parties, lotScopeNote].filter(Boolean).join(' · ') || undefined;
+		return {
+			text: `${isStorefrontScoped ? 'Bldg sale' : 'Sale'} ${formatMoney(lastSale.amount)} (${lastSale.date.slice(0, 4)})`,
+			citationField: isStorefrontScoped ? 'Recorded whole-building deed & parties' : 'Recorded deed & parties',
+			citationDetail: detail,
+			asOf: lastSale.date
+		};
+	}
+
+	if (lastDeed && latestMortgage) {
+		const parties =
+			lastDeed.seller && lastDeed.buyer
+				? `${lastDeed.seller} → ${lastDeed.buyer}`
+				: lastDeed.buyer
+					? `Grantee: ${lastDeed.buyer}`
+					: null;
+		const baseDetail = `Whole-building deed ${lastDeed.date}${parties ? ` (${parties}, no price listed)` : ' (no price listed)'}${latestMortgage.lender ? ` · Lender: ${latestMortgage.lender}` : ''}`;
+		return {
+			text: isStorefrontScoped
+				? `Bldg deed ${lastDeed.date.slice(0, 4)} · ${formatMoney(latestMortgage.amount)} mtge`
+				: `Deed ${lastDeed.date.slice(0, 4)} · Mtge ${formatMoney(latestMortgage.amount)} ('${latestMortgage.date.slice(2, 4)})`,
+			citationField: 'Last recorded whole-building deed & latest mortgage',
+			citationDetail: [baseDetail, lotScopeNote].filter(Boolean).join(' · '),
+			asOf: latestMortgage.date
+		};
+	}
+
+	if (lastDeed) {
+		const baseDetail =
+			lastDeed.seller && lastDeed.buyer
+				? `${lastDeed.seller} → ${lastDeed.buyer} (no price listed)`
+				: 'No consideration price recorded in ACRIS (common for pre-2003 deeds, co-op conversions, or entity transfers)';
+		return {
+			text: isStorefrontScoped
+				? `Bldg deed ${lastDeed.date.slice(0, 4)} (unpriced)`
+				: `Last deed ${lastDeed.date.slice(0, 4)} (no price listed)`,
+			citationField: 'Last recorded whole-building deed',
+			citationDetail: [baseDetail, lotScopeNote].filter(Boolean).join(' · '),
+			asOf: lastDeed.date
+		};
+	}
+
+	if (latestMortgage) {
+		const lenderPart = latestMortgage.lender ? `Lender: ${latestMortgage.lender}` : null;
+		return {
+			text: `${isStorefrontScoped ? 'Bldg mtge' : 'Mortgage'} ${formatMoney(latestMortgage.amount)} (${latestMortgage.date.slice(0, 4)})`,
+			citationField: isStorefrontScoped ? 'Recorded whole-building mortgage & lender' : 'Recorded mortgage & lender',
+			citationDetail: [lenderPart, lotScopeNote].filter(Boolean).join(' · ') || undefined,
+			asOf: latestMortgage.date
+		};
+	}
+
+	if (opts.isTaxExempt || opts.isCivicBuilding) {
+		return {
+			text: 'Tax-exempt public / inst.',
+			citationField: 'NYC DOF tax exemption status'
+		};
+	}
+
+	return null;
+}
+
+export interface BuildingCommercialLeaseInfo {
+	date: string;
+	isFuture: boolean;
+	reportingYear: number;
+	address: string | null;
+	activity: string | null;
+	label: string;
+	detail: string;
+}
+
+/**
+ * Selects the latest NYC DOF commercial lease expiration from multi-year storefront filings.
+ * In tenant-scoped views (?tenant=), labels it as a lot-level DOF filing ("Lot lease thru …")
+ * because NYC DOF filings report expiration dates without tenant names.
+ */
+export function selectBuildingCommercialLease(opts: {
+	dofHistory: Array<{
+		year: number;
+		units: Array<{
+			address?: string | null;
+			vacant: boolean;
+			activity?: string | null;
+			leaseExpiry?: string | null;
+		}>;
+	}>;
+	isResidentialOnly: boolean;
+	isTenantScopedView: boolean;
+	formatMonthYear: (iso: string) => string;
+	todayIso?: string;
+}): BuildingCommercialLeaseInfo | null {
+	if (opts.isResidentialOnly || !opts.dofHistory?.length) return null;
+	const todayIso = opts.todayIso || new Date().toISOString().slice(0, 10);
+
+	type Candidate = {
+		date: string;
+		reportingYear: number;
+		address: string | null;
+		activity: string | null;
+		vacant: boolean;
+	};
+	const occupied: Candidate[] = [];
+	const all: Candidate[] = [];
+
+	for (const yr of opts.dofHistory) {
+		for (const u of yr.units || []) {
+			if (!u.leaseExpiry) continue;
+			const cand: Candidate = {
+				date: u.leaseExpiry,
+				reportingYear: yr.year,
+				address: u.address || null,
+				activity: u.activity || null,
+				vacant: Boolean(u.vacant)
+			};
+			all.push(cand);
+			if (!u.vacant) occupied.push(cand);
+		}
+	}
+
+	const pool = occupied.length > 0 ? occupied : all;
+	if (pool.length === 0) return null;
+	pool.sort((a, b) => b.date.localeCompare(a.date) || b.reportingYear - a.reportingYear);
+	const best = pool[0];
+	const isFuture = best.date >= todayIso;
+	const formattedDate = opts.formatMonthYear(best.date);
+
+	const label = opts.isTenantScopedView
+		? `${isFuture ? 'Lot lease thru' : 'Last lot lease'} ${formattedDate}`
+		: `${isFuture ? 'Lease thru' : 'Last lease'} ${formattedDate}`;
+
+	const metaBits = [
+		`${best.reportingYear} DOF filing`,
+		best.address,
+		best.activity ? `filed as ${best.activity}` : null
+	].filter(Boolean);
+
+	const detail = `Commercial lease expiration from ${metaBits.join(' · ')}. NYC DOF storefront filings report lease dates without tenant names.`;
+
+	return {
+		date: best.date,
+		isFuture,
+		reportingYear: best.reportingYear,
+		address: best.address,
+		activity: best.activity,
+		label,
+		detail
+	};
+}
