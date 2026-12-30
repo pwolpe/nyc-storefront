@@ -213,7 +213,7 @@ async function fetchObjectSafe<T>(url: string, timeoutMs = 5500): Promise<T | nu
 }
 
 const dossierCache = new PersistentCache<BuildingDossier>(
-	'building-dossier-v20',
+	'building-dossier-v21',
 	1000 * 60 * 60 * 24, // fresh 24h
 	2000,
 	1000 * 60 * 60 * 24 * 30 // SWR up to 30d
@@ -427,15 +427,16 @@ async function fetchFreshDossier(
 			$limit: isCondoBilling ? '100' : '20'
 		}).toString();
 
-	// 7c. Historical OATH grouped respondents — recovers named former storefront businesses at this lot
+	// 7c. Historical OATH grouped respondents — recovers named former storefront businesses (and their doorway address!) at this lot
 	const oathHistUrl =
 		'https://data.cityofnewyork.us/resource/jz4z-kudi.json?' +
 		new URLSearchParams({
-			$select: 'respondent_last_name,min(violation_date) as first_dt,max(violation_date) as last_dt,count(*) as cnt',
+			$select:
+				'respondent_last_name,min(violation_date) as first_dt,max(violation_date) as last_dt,count(*) as cnt,max(violation_location_house) as house_no,max(violation_location_street_name) as street_name',
 			$where: `violation_location_borough='${oathBoro}' AND violation_location_block_no='${blockPad5}' AND ${oathLotClause} AND respondent_last_name IS NOT NULL`,
 			$group: 'respondent_last_name',
 			$order: 'cnt DESC',
-			$limit: '60'
+			$limit: '120'
 		}).toString();
 
 	// 8. Surveyed MapPLUTO parcel polygon + redundant PLUTO attributes (0-extra-call fallback if Socrata 64uk-42ks ever times out!)
@@ -1237,7 +1238,7 @@ async function fetchFreshDossier(
 
 	// Historical OATH commercial respondents: recovers named former storefront businesses (e.g. Grand Sichuan, Pet Central)
 	const STOREFRONT_KW =
-		/\b(RESTAURANT|RESTAURANTS|CAFE|COFFEE|ESPRESSO|TEA|BAR|PUB|TAVERN|LOUNGE|GRILL|DELI|DELICATESSEN|PIZZA|PIZZERIA|BAKERY|BAKE|MARKET|SUPERMARKET|GROCERY|BODEGA|PHARMACY|DRUGS|CLEANERS|CLEANER|LAUNDRY|LAUNDROMAT|SALON|BARBER|NAIL|SPA|SHOP|STORE|CLOTHING|APPAREL|VINTAGE|BOUTIQUE|GALLERY|STUDIO|GYM|FITNESS|WINE|LIQUOR|SPIRITS|DINER|BISTRO|KITCHEN|NOODLE|SUSHI|RAMEN|TACO|BAGEL|BURGER|CHICKEN|SEAFOOD|STEAK|SICHUAN|THAI|INDIAN|MEXICAN|ITALIAN|PET|FLOWER|FLORIST|BOOKS|BOOKSTORE|OPTICAL|EYEWEAR|DENTAL|BANK|HARDWARE|TAILOR|JEWELRY|SHOES|RECORDS|MUSIC|TOYS|GIFT|SMOKE|VAPE)\b/i;
+		/\b(RESTAURANT|RESTAURANTS|CAFE|COFFEE|ESPRESSO|TEA|BAR|PUB|TAVERN|LOUNGE|GRILL|DELI|DELICATESSEN|PIZZA|PIZZERIA|BAKERY|BAKE|CAKE|CAKES|CUPCAKE|CUPCAKES|PATISSERIE|PASTRY|DONUT|DONUTS|GELATO|CREAMERY|CHOCOLATE|SWEETS|MARKET|SUPERMARKET|GROCERY|BODEGA|PHARMACY|DRUGS|CLEANERS|CLEANER|LAUNDRY|LAUNDROMAT|SALON|BARBER|NAIL|SPA|SHOP|STORE|CLOTHING|APPAREL|VINTAGE|BOUTIQUE|GALLERY|STUDIO|GYM|FITNESS|WINE|LIQUOR|SPIRITS|DINER|BISTRO|KITCHEN|NOODLE|SUSHI|RAMEN|TACO|BAGEL|BURGER|CHICKEN|SEAFOOD|STEAK|SICHUAN|THAI|INDIAN|MEXICAN|ITALIAN|PET|FLOWER|FLORIST|BOOKS|BOOKSTORE|OPTICAL|EYEWEAR|DENTAL|BANK|HARDWARE|TAILOR|JEWELRY|SHOES|RECORDS|MUSIC|TOYS|GIFT|SMOKE|VAPE)\b/i;
 	const NON_TENANT_KW =
 		/\b(OWNER|OWNERS|EQUITIES|EQUITES|REALTY|RLTY|REAL\s+ESTATE|MGMT|MANAGEMENT|PROPERTIES|PROPERTY|HOLDINGS|HOLDING|INVESTORS|INVESTMENT|INVESTMENTS|CAPITAL|VENTURES|FUND|ADVISORS|ADVISORY|LEASING|LANDLORD|SPONSOR|CONDO|CONDOMINIUM|CONDIMINIUM|BOARD OF MANAGERS|ESTATES|ASSOCIATES|PARTNERS|PARTNERSHIP|TRUST|DEVELOPMENT|DEVELOPERS|HOUSING|RESIDENCE|TOWER|LOFTS|LOFT|CONSOLIDATED EDISON|CON EDISON|CONED|VERIZON|NATIONAL GRID|SPECTRUM|TIME WARNER|EMPIRE CITY SUBWAY|HAULING|CARTING|DEMOLITION|EXCAVATION|WRECKING|SCRAP|WASTE|RECYCLING|DISPOSAL|ENVIRONMENTAL|ABATEMENT|ASBESTOS|TRANSPORT|TRUCKING|ENGINEERING|CONSTRUCTION|CONTRACTING|CONTRACTORS|PLUMBING|ELECTRIC|ELECTRICAL|MECHANICAL|SCAFFOLD|SCAFFOLDING|WATERPROOFING|ROOFING|MASONRY|IRONWORK|MILLWORK|INTERIORS|SOLUTIONS|ARCHITECTS?|ARCH\s+MW|ARCHMW|ELEVATOR|FIRE SYSTEMS|TREAS FOR|COMMITTEE|ACTION CENTER|DEPT OF|CITY OF NEW YORK|MTA|NYCHA|C O |C\/O )\b/i;
 
@@ -1251,7 +1252,7 @@ async function fetchFreshDossier(
 		if (/\b(RESTAURANT|SICHUAN|BISTRO|DINER|KITCHEN|PIZZA|SUSHI|RAMEN|TACO|GRILL|THAI|NOODLE|SEAFOOD|STEAK)\b/.test(upper)) {
 			return 'Restaurant';
 		}
-		if (/\b(CAFE|COFFEE|ESPRESSO|BAKERY|BAGEL|TEA)\b/.test(upper)) return 'Cafe / Bakery';
+		if (/\b(CAFE|COFFEE|ESPRESSO|BAKERY|BAKE|CAKE|CAKES|CUPCAKE|PATISSERIE|PASTRY|DONUT|BAGEL|GELATO|CREAMERY|TEA)\b/.test(upper)) return 'Cafe / Bakery';
 		if (/\b(BAR|PUB|TAVERN|LOUNGE|WINE|LIQUOR)\b/.test(upper)) return 'Bar / Spirits';
 		if (/\b(SUPERMARKET|MARKET|GROCERY|DELI|BODEGA)\b/.test(upper)) return 'Grocery / Market';
 		if (/\b(CLEANERS|CLEANER|LAUNDRY|LAUNDROMAT|TAILOR)\b/.test(upper)) return 'Cleaners / Services';
@@ -1273,7 +1274,9 @@ async function fetchFreshDossier(
 						respondent_last_name: String(r.respondent_last_name || ''),
 						first_dt: String(r.violation_date || ''),
 						last_dt: String(r.violation_date || ''),
-						cnt: '1'
+						cnt: '1',
+						house_no: String(r.violation_location_house || ''),
+						street_name: String(r.violation_location_street_name || '')
 					}));
 
 	const oathBizMap = new Map<
@@ -1286,6 +1289,7 @@ async function fetchFreshDossier(
 			cnt: number;
 			hasStorefrontKw: boolean;
 			hasCorpSuffix: boolean;
+			address: string | null;
 		}
 	>();
 
@@ -1405,6 +1409,8 @@ async function fetchFreshDossier(
 		const lastDt = (row.last_dt || '').slice(0, 10);
 		const cnt = parseInt(row.cnt || '1', 10) || 1;
 		const cat = inferOathCategory(upper);
+		const rawOathAddr = `${String(row.house_no || '').trim()} ${String(row.street_name || '').trim()}`.trim();
+		const oathAddr = rawOathAddr ? cleanAddr(rawOathAddr) : null;
 
 		const prev = oathBizMap.get(stem);
 		if (!prev) {
@@ -1415,12 +1421,14 @@ async function fetchFreshDossier(
 				lastDate: lastDt,
 				cnt,
 				hasStorefrontKw,
-				hasCorpSuffix
+				hasCorpSuffix,
+				address: oathAddr
 			});
 		} else {
 			prev.cnt += cnt;
 			prev.hasStorefrontKw = prev.hasStorefrontKw || hasStorefrontKw;
 			prev.hasCorpSuffix = prev.hasCorpSuffix || hasCorpSuffix;
+			if (!prev.address && oathAddr) prev.address = oathAddr;
 			if (cat !== 'Storefront Business' && prev.category === 'Storefront Business') {
 				prev.category = cat;
 			}
@@ -1456,7 +1464,7 @@ async function fetchFreshDossier(
 			firstDate: biz.firstDate || null,
 			lastDate: biz.lastDate || null,
 			inspections: 0,
-			address: oathAddrByKey.get(bk) || null
+			address: biz.address || oathAddrByKey.get(bk) || null
 		});
 	}
 

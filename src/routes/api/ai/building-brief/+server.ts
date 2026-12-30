@@ -16,6 +16,7 @@ import {
 	normalizeFrontageAddress,
 	resolveFocusedTenantScope
 } from '$lib/buildingSpaces';
+import { cleanStrayClosingParens, sortStoryBeatsNewestFirst } from '$lib/buildingTimeline';
 import {
 	buildingBriefCache as briefCache,
 	FAST_BRIEF_TTL_MS as FAST_TTL_MS,
@@ -155,14 +156,15 @@ function parseTimelineLines(rawBody: string): { body: string; storyBeats: Buildi
 		const m = line.match(/^\s*(?:[-*•]\s*)?TIMELINE\s*:\s*([^|]+)\|(.+)$/i);
 		if (m) {
 			const year = m[1].replace(/[*#"`]/g, '').trim().slice(0, 18);
-			const headline = m[2]
-				.replace(/[*#"`]/g, '')
-				.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-				.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
-				.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-				.replace(/\s*\[\d+\]/g, '')
-				.trim()
-				.slice(0, 110);
+			const headline = cleanStrayClosingParens(
+				m[2]
+					.replace(/[*#"`]/g, '')
+					.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
+					.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
+					.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
+					.replace(/\s*\[\d+\]/g, '')
+					.trim()
+			).slice(0, 110);
 			if (year && headline && beats.length < 5) {
 				beats.push({ year, headline, tone: inferBeatTone(headline) });
 			}
@@ -170,7 +172,7 @@ function parseTimelineLines(rawBody: string): { body: string; storyBeats: Buildi
 			kept.push(line);
 		}
 	}
-	return { body: kept.join('\n').trim(), storyBeats: beats };
+	return { body: kept.join('\n').trim(), storyBeats: sortStoryBeatsNewestFirst(beats) };
 }
 
 function parseStreamingDraft(raw: string): { verdictTag?: string; summary: string } {
@@ -201,20 +203,22 @@ function parseStreamingDraft(raw: string): { verdictTag?: string; summary: strin
 		rest = rest.slice(0, metaIdx);
 	}
 
-	const summary = rest
-		.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
-		.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
-		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
-		.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-		.replace(/\s*\[\d+\]/g, '')
-		.replace(/\*\*([^*]+)\*\*/g, '$1')
-		.replace(
-			/,?\s*\b(?:as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|matching\s+records\s+(?:on|at|in|via)|according\s+to|tracked\s+via|listed\s+(?:via|on)|reported\s+(?:by|on)|detailed\s+(?:on|in)|found\s+on|shown\s+on|available\s+on|per|via)\s*(?=[.,;:]|$)/gi,
-			''
-		)
-		.replace(/\b(?:tracked\s+via|reported\s+by|listed\s+on|detailed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states)\b)/gi, '')
-		.trimStart();
+	const summary = cleanStrayClosingParens(
+		rest
+			.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
+			.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
+			.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
+			.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
+			.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
+			.replace(/\s*\[\d+\]/g, '')
+			.replace(/\*\*([^*]+)\*\*/g, '$1')
+			.replace(
+				/,?\s*\b(?:as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|matching\s+records\s+(?:on|at|in|via)|according\s+to|tracked\s+via|listed\s+(?:via|on)|reported\s+(?:by|on)|detailed\s+(?:on|in)|found\s+on|shown\s+on|available\s+on|per|via)(?:\s+(?:and|or|&))*\s*(?=[.,;:]|$)/gi,
+				''
+			)
+			.replace(/\b(?:tracked\s+via|reported\s+by|listed\s+on|detailed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states)\b)/gi, '')
+			.trimStart()
+	);
 	return { verdictTag, summary };
 }
 
@@ -248,31 +252,33 @@ function cleanWebText(
 	const { body: bodyWithoutFormer, formerTenants } = parseFormerTenantLines(bodyWithoutTimeline);
 	body = bodyWithoutFormer;
 
-	const summary = body
-		.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
-		.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-		.replace(/\s*\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, (_, label: string) => {
-			const cleanLabel = label.trim();
-			// Strip bare domain/URL citation labels ("[yelp.com](...)") but preserve prose subjects ("[Somssi](...)")
-			if (!cleanLabel || /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(cleanLabel) || /^\d+$/.test(cleanLabel)) {
-				return '';
-			}
-			return ` ${cleanLabel}`;
-		})
-		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
-		.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-		.replace(/\s*\[\d+\]/g, '')
-		.replace(/\*\*([^*]+)\*\*/g, '$1')
-		.replace(
-			/,?\s*\b(?:as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|matching\s+records\s+(?:on|at|in|via)|according\s+to|tracked\s+via|listed\s+(?:via|on)|reported\s+(?:by|on)|detailed\s+(?:on|in)|found\s+on|shown\s+on|available\s+on|per|via)\s*(?=[.,;:]|$)/gi,
-			''
-		)
-		.replace(/\b(?:tracked\s+via|reported\s+by|listed\s+on|detailed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states)\b)/gi, '')
-		.replace(/\s+([.,;:])/g, '$1')
-		.replace(/,\s*\./g, '.')
-		.replace(/[,;:\s]+$/g, '')
-		.replace(/\s+/g, ' ')
-		.trim();
+	const summary = cleanStrayClosingParens(
+		body
+			.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
+			.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
+			.replace(/\s*\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, (_, label: string) => {
+				const cleanLabel = label.trim();
+				// Strip bare domain/URL citation labels ("[yelp.com](...)") but preserve prose subjects ("[Somssi](...)")
+				if (!cleanLabel || /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(cleanLabel) || /^\d+$/.test(cleanLabel)) {
+					return '';
+				}
+				return ` ${cleanLabel}`;
+			})
+			.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
+			.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
+			.replace(/\s*\[\d+\]/g, '')
+			.replace(/\*\*([^*]+)\*\*/g, '$1')
+			.replace(
+				/,?\s*\b(?:as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|matching\s+records\s+(?:on|at|in|via)|according\s+to|tracked\s+via|listed\s+(?:via|on)|reported\s+(?:by|on)|detailed\s+(?:on|in)|found\s+on|shown\s+on|available\s+on|per|via)(?:\s+(?:and|or|&))*\s*(?=[.,;:]|$)/gi,
+				''
+			)
+			.replace(/\b(?:tracked\s+via|reported\s+by|listed\s+on|detailed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states)\b)/gi, '')
+			.replace(/\s+([.,;:])/g, '$1')
+			.replace(/,\s*\./g, '.')
+			.replace(/[,;:\s]+$/g, '')
+			.replace(/\s+/g, ' ')
+			.trim()
+	);
 
 	// Fallback: if model mentioned an asking rent + LoopNet/Crexi citation without LISTING line
 	if (!listing && verdictTag && /listing|for\s+lease/i.test(verdictTag)) {
@@ -1361,9 +1367,9 @@ CRITICAL TEMPORAL, TONE & GROUND-TRUTH RULES:
 - Active DOB NOW ground-floor / storefront work permits and pre-permit job filings (unexpired permits with ground/1st floor or storefront/restaurant scope, or pending filings with isPendingFiling: true): mention active renovation or pending DOB review concisely and factually (scope, any tenant explicitly named in the permit description, architect or estimated cost if significant, and distinguish filed pre-permit jobs from issued permits) without speculating about opening dates not in the record.
 - MULTI-SIGNAL RECONCILIATION (open tenant + active retail lease listing +/or active DOB construction permits): NEVER leave these signals seeming contradictory! When retailFootprint.activeLeaseListing is present alongside an operating tenant or active permits: (a) on multi-bay buildings (totalStorefrontUnits >= 2), state plainly how the signals divide across separate bays (citing total storefronts/retail SF vs. the listed space's SF and exact permitAddress doorways; if a permit is on a cross street of the same corner/through-lot, call it the building's side-street entrance so readers know it is the same tax lot) and use VERDICT "Mixed ground floor" rather than "Now open"; (b) on single-bay buildings (totalStorefrontUnits <= 1), note honestly that the business is currently operating while an active retail listing (or sublease/permit) suggests possible upcoming turnover without speculating on a closing date.
 - ACRIS recorded deeds, mortgages, and commercial leases: when buyer, seller, lender, or recorded commercial lease tenant names are provided in lastSale / latestMortgage / notableFilings, cite them factually when relevant without speculating about financial distress.
-${isTenantScoped ? `- FOCUSED RESTAURANT / BUSINESS ON SHARED ADDRESS: The reader specifically pulled up "${tenantScope.displayName}" at "${targetAddress}" — ONE of ${tenantScope.unitCount} ground-floor storefronts sharing this street address alongside ${tenantScope.coTenants.map((t) => t.name).join(', ')}. Lead directly with "${tenantScope.displayName}": its current status as of ${temporal.todayLabel}, concept/cuisine, when it opened (or closed), and use live web search for "${tenantScope.displayName}" "${targetAddress}" NYC to confirm WHICH prior restaurant occupied "${tenantScope.displayName}"'s specific bay (never conflate its bay with ${tenantScope.coTenants.map((t) => t.name).join(' / ')}'s bay!). Mention neutrally in one brief clause that it occupies one of the building's ${tenantScope.unitCount} ground-floor storefronts alongside ${tenantScope.coTenants.map((t) => t.name).join(' and ')}.` : ''}
+${isTenantScoped ? `- FOCUSED STOREFRONT / BUSINESS ON SHARED OR MULTI-BAY LOT: The reader specifically pulled up "${tenantScope.displayName}" at "${targetAddress}" — ONE of ${tenantScope.unitCount} ground-floor storefronts on this lot alongside ${tenantScope.coTenants.map((t) => t.name).join(', ')}. Lead directly with "${tenantScope.displayName}": its current status as of ${temporal.todayLabel}, concept/category, when it opened (or closed), and search BOTH "${tenantScope.displayName}" "${targetAddress}" AND "${targetAddress}" NYC on its own to confirm WHICH prior business of ANY type (bakery, cafe, retail shop, gallery, deli, pharmacy, restaurant, bar, or historic commercial/warehouse use) occupied "${targetAddress}" immediately before "${tenantScope.displayName}" (never conflate its bay with ${tenantScope.coTenants.map((t) => t.name).join(' / ')}'s bay!). Mention neutrally in one brief clause that it occupies one of the building's ${tenantScope.unitCount} ground-floor storefronts.` : ''}
 ${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigated to "${targetAddress}"${shortFocusAddress && shortFocusAddress !== targetAddress ? ` (also written "${shortFocusAddress}")` : ''} — ONE street-level storefront space inside corner/multi-bay building "${payload.address || bbl}" (owned by ${payload.ownerName || 'the lot owner'}). Report strictly on "${targetAddress}" using focusedSpace + live web search for BOTH "${targetAddress}" AND "${shortFocusAddress || targetAddress}" in NYC. NEVER write "the building is fully occupied by X" when otherSpacesOnSameLot lists another doorway (e.g., if Dame occupies 87 MacDougal St while Mermaid Oyster Bar occupies 89 MacDougal St, say the 89 MacDougal St storefront is occupied by Mermaid Oyster Bar, optionally noting it shares the corner building with Dame at 87 MacDougal St). NEVER attribute a former tenant from another doorway or unassignedLotRecords to "${targetAddress}" unless live web search confirms it operated at that exact street number.` : ''}
-- Former restaurants, re-concepts & NYC room lineage: NYC DOHMH deletes closed restaurants and same-owner re-concepts overwrite liquor licenses, so city archives frequently miss 2023–${temporal.year} predecessors! When searching the live web for any restaurant or hospitality storefront (especially a recently opened or awaiting-inspection restaurant, or a focused business), ALWAYS check what restaurant immediately preceded it in that specific bay (including 2023–${temporal.year} closures and same-group re-concepts) and emit a FORMER: line for every verified predecessor not already listed in formerRestaurants. Whenever formerRestaurants or verified web history identifies a prior restaurant in that exact bay (e.g., Co. prior to Shukette), weave in one brief factual mention. On multi-storefront buildings (2+ retail units or 2+ active restaurants sharing the same street address), NEVER claim a long-standing active tenant occupies the space formerly held by a prior restaurant from the *other* bay! Only say "in the space formerly occupied by X" when live web search or exact doorway records confirm which specific bay X occupied; otherwise state neutrally that X previously operated at the building/address.
+- Former storefronts of ALL types & NYC space lineage (bakery -> pizzeria, shop -> cafe, warehouse -> brasserie, restaurant -> restaurant): NYC DOHMH deletes closed bakeries, cafes, and restaurants, and NYS SLA only archives liquor-licensed businesses — so city archives routinely miss bakeries (e.g. Empire Cake before Luc's Pizzeria), coffee shops, delis, bookstores, galleries, retail shops, and 2023–${temporal.year} closures! Whenever searching the live web for ANY storefront — especially a newly opening, awaiting-inspection, vacant, or focused storefront — ALWAYS search the exact street address itself ("${targetAddress}" NYC) for what business of ANY kind immediately preceded the current tenant in that specific bay, weave in one crisp factual mention when confirmed (e.g., "in the former Empire Cake bakery space" or "in a former leather warehouse"), and emit a FORMER: line for every verified predecessor not already listed in formerRestaurants. NEVER emit generic 1-word category labels like "Industrial" or "Commercial" as a business name on a FORMER: line; use the real business name (e.g. "Empire Cake") or a concrete historical use ("Leather warehouse"). On multi-storefront buildings, NEVER claim a long-standing active tenant occupies the space formerly held by a prior tenant from a *different* doorway.
 - MULTI-STOREFRONT LOTS & NEWLY PERMITTED RESTAURANTS: When storefrontSpacesOnLot (or DOF/tenants/liveGooglePlaces) shows multiple distinct storefronts on the same tax lot (for example, 87 MacDougal St and 89 MacDougal St inside 188 Bleecker St, or two restaurants sharing the same address), name ALL confirmed active ground-floor businesses with their doorway addresses — never let one anchor tenant crowd out a second or newly opened neighbor. Any DOHMH tenant marked awaitingFirstInspection: true is a newly permitted, currently active food business awaiting its first health inspection — NEVER describe it as a former or closed restaurant.
 - For vacant storefronts, also check commercial brokerage listings (LoopNet, Crexi, StreetEasy Commercial, Compass, Ripco, Winick, CBRE, Cushman) for an active asking rent ($/mo or $/sf) vs. no active listing.
 - Always compare EVERY article date, season, or opening window (including earlier months and seasons of ${temporal.year}!) against today (${temporal.todayLabel}, ${temporal.seasonLabel}).
@@ -1383,9 +1389,9 @@ TIMELINE: <earliest notable year> | <historical milestone or construction>
 FORMER: <include up to 5 lines for EVERY verified former ground-floor business/restaurant at this address not currently active — ESPECIALLY 2023–${temporal.year} closures or same-owner re-concepts missing from city records! Format "YYYY-YYYY | Business Name | Category | before <CurrentTenant or doorway>" when the bay/successor is confirmed, or "YYYY-YYYY | Business Name | Category", e.g. "2009-2019 | Co. | Pizza restaurant | before Shukette">`;
 
 		const predecessorHint = isTenantScoped
-			? `\nPredecessor check: verify via live web search which restaurant immediately preceded "${tenantScope.displayName}" at "${targetAddress}" (including any 2023–${temporal.year} closure or re-concept under the same restaurant group), mention it briefly if confirmed, and include it on a FORMER: line.`
+			? `\nPredecessor check: search BOTH "${tenantScope.displayName}" "${targetAddress}" AND "${targetAddress}" NYC to verify which prior business of ANY type (bakery, cafe, retail shop, deli, gallery, restaurant, bar, or historic commercial/warehouse use) occupied "${targetAddress}" immediately before "${tenantScope.displayName}", mention it briefly if confirmed, and include it on a FORMER: line.`
 			: normalizedPayloadTenants.some((t) => t.status === 'active' && (t.awaitingInspection || (t.firstDate || '') >= '2024-01-01'))
-				? `\nPredecessor check: verify via live web search which restaurant(s) operated in this space immediately before the current tenant(s) (2023–${temporal.year} closures or re-concepts missing from city records) and include any verified predecessor on a FORMER: line.`
+				? `\nPredecessor check: search "${targetAddress}" NYC via live web search to verify which prior storefront business of ANY type (bakery, cafe, shop, deli, restaurant, or bar — including 2023–${temporal.year} closures missing from city records) operated in this space immediately before the current tenant(s), mention it briefly if confirmed, and include it on a FORMER: line.`
 				: '';
 
 		const user = `Today's date: ${temporal.todayLabel} (${temporal.seasonLabel}).

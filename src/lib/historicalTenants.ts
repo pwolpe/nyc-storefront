@@ -335,7 +335,10 @@ export function parseFormerTenantLines(text: string): {
 				}
 			}
 
-			if (name.length >= 2 && formerTenants.length < 6) {
+			const GENERIC_FORMER_NAME_RE =
+				/^(?:industrial|commercial|retail|storefront|restaurant|building|vacant|office|offices|residential|mixed[\s-]?use|unknown|none|n\/a|former\s+(?:tenant|business|space|use))$/i;
+
+			if (name.length >= 2 && !GENERIC_FORMER_NAME_RE.test(name) && formerTenants.length < 6) {
 				formerTenants.push({
 					name,
 					category,

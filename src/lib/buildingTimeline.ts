@@ -14,12 +14,118 @@ import type {
 	BuildingAcrisItem,
 	BuildingDossier,
 	BuildingLivePlace,
+	BuildingStoryBeat,
 	BuildingTenantItem,
 	LiveReconciliation,
 	ResidentialProfile,
 	TenantRelocationLink,
 	TenantResolutionResult
 } from './types';
+
+const BEAT_MONTH_MAP: Record<string, number> = {
+	jan: 1,
+	january: 1,
+	feb: 2,
+	february: 2,
+	mar: 3,
+	march: 3,
+	apr: 4,
+	april: 4,
+	may: 5,
+	jun: 6,
+	june: 6,
+	jul: 7,
+	july: 7,
+	aug: 8,
+	august: 8,
+	sep: 9,
+	sept: 9,
+	september: 9,
+	oct: 10,
+	october: 10,
+	nov: 11,
+	november: 11,
+	dec: 12,
+	december: 12,
+	q1: 3,
+	q2: 6,
+	q3: 9,
+	q4: 12,
+	spring: 4,
+	summer: 7,
+	fall: 10,
+	autumn: 10,
+	winter: 1
+};
+
+/**
+ * Strips empty `()` and stray unmatched closing `)` left behind when inline markdown
+ * citations inside parentheses are removed (e.g. "Keith McNally.)" -> "Keith McNally.").
+ */
+export function cleanStrayClosingParens(text: string): string {
+	let s = (text || '').replace(/\(\s*\)/g, '');
+	let depth = 0;
+	let out = '';
+	for (let i = 0; i < s.length; i++) {
+		const ch = s[i];
+		if (ch === '(') {
+			depth++;
+			out += ch;
+		} else if (ch === ')') {
+			if (depth > 0) {
+				depth--;
+				out += ch;
+			}
+			// drop unmatched ')'
+		} else {
+			out += ch;
+		}
+	}
+	return out.replace(/\s+([.,;:])/g, '$1').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Computes a comparable YYYYMM numeric sort key for a story beat date label
+ * (e.g. "May 2021" -> 202105, "April 1997" -> 199704, "2019–2025" -> 202512, "1903" -> 190300).
+ */
+export function storyBeatSortKey(yearLabel: string): number {
+	const raw = (yearLabel || '').trim();
+	if (!raw) return 0;
+	const years = [...raw.matchAll(/\b(1[6-9]\d{2}|20\d{2})\b/g)].map((m) => parseInt(m[1], 10));
+	const isLiveNow = /\b(?:present|now|current|today|ongoing|live)\b/i.test(raw);
+	if (isLiveNow) {
+		return years.length > 0 ? Math.max(...years) * 100 + 99 : 999999;
+	}
+	if (years.length === 0) return 0;
+	const latestYear = Math.max(...years);
+
+	// Check for a month/quarter/season token next to the year
+	let month = 0;
+	const tokens = raw.toLowerCase().match(/\b[a-z]+\d?\b/g) || [];
+	for (const tok of tokens) {
+		if (BEAT_MONTH_MAP[tok] != null) {
+			month = BEAT_MONTH_MAP[tok];
+		}
+	}
+	return latestYear * 100 + month;
+}
+
+/**
+ * Sorts editorial Timeline Highlights strictly newest-first and cleans any stray closing parens.
+ */
+export function sortStoryBeatsNewestFirst(beats: BuildingStoryBeat[]): BuildingStoryBeat[] {
+	return beats
+		.map((b, idx) => ({
+			beat: { ...b, headline: cleanStrayClosingParens(b.headline) },
+			key: storyBeatSortKey(b.year),
+			idx
+		}))
+		.sort((a, b) => {
+			if (b.key !== a.key) return b.key - a.key;
+			return a.idx - b.idx;
+		})
+		.map((x) => x.beat);
+}
 
 export type TimelineEventKind = 'live' | 'tenant' | 'permit' | 'sale' | 'dof';
 

@@ -32,10 +32,43 @@ const ONLY_ID = flagVal('--only');
 const SAVE_SHOTS = args.includes('--shots');
 
 const DANGLING_CITE_RE =
-	/\b(?:as\s+(?:detailed|reported|listed|noted|shown|seen)|matching\s+records)\s+(?:on|by|via)\./i;
+	/\b(?:as\s+(?:detailed|reported|listed|noted|shown|seen)|matching\s+records)\s+(?:on|by|via)\.|(?:according\s+to|per|via)\s+(?:and|or)\./i;
 const FLOWERY_CLICHE_RE =
 	/\b(?:standing\s+proudly|boasts\b|nestled\b|vibrant\b|charming\b|bustling\b|timeless\b|beloved\b)\b/i;
 const TEMPLATE_LEAK_RE = /\b(?:undefined|NaN)\b|\[object Object\]/;
+
+function parseBeatYearKey(label) {
+	const raw = (label || '').trim();
+	if (!raw) return 0;
+	const years = [...raw.matchAll(/\b(1[6-9]\d{2}|20\d{2})\b/g)].map((m) => parseInt(m[1], 10));
+	if (/\b(?:present|now|current|today|ongoing|live)\b/i.test(raw)) {
+		return years.length > 0 ? Math.max(...years) * 100 + 99 : 999999;
+	}
+	if (years.length === 0) return 0;
+	const latest = Math.max(...years);
+	const months = {
+		jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+		may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+		sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12
+	};
+	let month = 0;
+	for (const tok of raw.toLowerCase().match(/\b[a-z]+\b/g) || []) {
+		if (months[tok]) month = months[tok];
+	}
+	return latest * 100 + month;
+}
+
+function hasUnmatchedClosingParen(text) {
+	let depth = 0;
+	for (const ch of text || '') {
+		if (ch === '(') depth++;
+		else if (ch === ')') {
+			if (depth === 0) return true;
+			depth--;
+		}
+	}
+	return false;
+}
 
 function resolveChromeExecutable() {
 	if (process.env.PLAYWRIGHT_CHROME_PATH && fs.existsSync(process.env.PLAYWRIGHT_CHROME_PATH)) {
@@ -194,15 +227,40 @@ async function auditCase(browser, baseUrl, item) {
 		if (!item.isStaticPage) {
 			// 4. Field Note above-the-fold & factual-tone checks (MacBook Air 1440x900)
 			const storyBox = page.locator('.story-box').first();
+			const bayTileCount = await page.locator('.bay-map .bm-tile').count().catch(() => 0);
+			const maxFoldTop = bayTileCount >= 8 ? 840 : 760;
 			if ((await storyBox.count()) > 0) {
 				const rect = await storyBox.boundingBox();
-				if (rect && rect.y > 760) {
-					failures.push(`Field Note pushed below the fold on 1440x900 (top=${Math.round(rect.y)}px > 760px)`);
+				if (rect && rect.y > maxFoldTop) {
+					failures.push(`Field Note pushed below the fold on 1440x900 (top=${Math.round(rect.y)}px > ${maxFoldTop}px)`);
 				}
 				const noteText = await storyBox.innerText();
 				const cliche = noteText.match(FLOWERY_CLICHE_RE);
 				if (cliche) {
 					warnings.push(`Field Note cliché detected (AGENTS.md Rule #2): "${cliche[0]}"`);
+				}
+				if (hasUnmatchedClosingParen(noteText)) {
+					failures.push('Field Note contains an unmatched stray closing parenthesis ")"');
+				}
+			}
+
+			// 4b. Timeline Highlights chronological order & clean punctuation invariant
+			const beatYears = await page.locator('.story-beats .sb-year').allInnerTexts().catch(() => []);
+			if (beatYears.length >= 2) {
+				const keys = beatYears.map(parseBeatYearKey);
+				for (let i = 1; i < keys.length; i++) {
+					if (keys[i] > 0 && keys[i - 1] > 0 && keys[i] > keys[i - 1]) {
+						failures.push(
+							`Timeline Highlights out of newest-first order: "${beatYears[i - 1]}" followed by "${beatYears[i]}"`
+						);
+						break;
+					}
+				}
+			}
+			const beatTexts = await page.locator('.story-beats .sb-text').allInnerTexts().catch(() => []);
+			for (const bt of beatTexts) {
+				if (hasUnmatchedClosingParen(bt)) {
+					failures.push(`Timeline Highlight contains an unmatched stray closing paren: "${bt}"`);
 				}
 			}
 

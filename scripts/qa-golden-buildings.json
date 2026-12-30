@@ -67,6 +67,18 @@
     "expectNoOrphanKpi": true
   },
   {
+    "id": "104-8th-ave-lucs",
+    "label": "104 / 112 8th Ave — Luc's Pizzeria (bakery -> pizzeria lineage: Lulu Cake Boutique / Empire Cake)",
+    "path": "/building/1007650001/104-8th-ave?tenant=Luc%27s+Pizzeria",
+    "mustIncludeText": ["Luc's Pizzeria"]
+  },
+  {
+    "id": "balthazar-80-spring",
+    "label": "Balthazar (80 Spring St / 524 Broadway) — Chronological Highlights & no stray closing parens",
+    "path": "/building/1004830017/524-broadway?tenant=Balthazar",
+    "mustIncludeText": ["Balthazar"]
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",

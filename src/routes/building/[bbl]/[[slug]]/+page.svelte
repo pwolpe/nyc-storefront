@@ -29,6 +29,7 @@
 		buildYearEventsMap,
 		compressTimelineHighlights,
 		isRealGroundFloorPlace,
+		sortStoryBeatsNewestFirst,
 		type TimelineEventKind
 	} from '$lib/buildingTimeline';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
@@ -3630,7 +3631,7 @@
 			aiFieldNote.storyBeats &&
 			aiFieldNote.storyBeats.length >= 2
 		) {
-			return aiFieldNote.storyBeats;
+			return sortStoryBeatsNewestFirst(aiFieldNote.storyBeats);
 		}
 		return null;
 	});
