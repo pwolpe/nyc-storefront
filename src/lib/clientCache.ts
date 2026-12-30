@@ -94,6 +94,13 @@ export const acrisClientCache = new ClientCache<{
 	bbl: string;
 	items: import('$lib/types').BuildingAcrisItem[];
 	lastSale: { date: string; amount: number; buyer?: string | null; seller?: string | null } | null;
+	lastDeed?: {
+		date: string;
+		amount: number | null;
+		isLegacy?: boolean;
+		buyer?: string | null;
+		seller?: string | null;
+	} | null;
 	latestMortgage: { date: string; amount: number; label: string; lender?: string | null } | null;
 }>(1000 * 60 * 30, 120);
 export const residentialClientCache = new ClientCache<import('$lib/types').ResidentialProfile>(

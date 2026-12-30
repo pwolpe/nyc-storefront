@@ -5,7 +5,7 @@
     "path": "/building/1002290022/75-grand-st",
     "expectBayMap": true,
     "expectDobSlip": true,
-    "mustIncludeText": ["31½ Greene", "Grand St", "Greene St"],
+    "mustIncludeText": ["31½ Greene", "Grand St", "Greene St", "Deed 1976", "co-op sales"],
     "clickPermitBays": true,
     "checkLeaseContext": true
   },

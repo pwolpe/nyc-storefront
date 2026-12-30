@@ -1494,6 +1494,13 @@ export interface BuildingDossier {
 	diningHonors?: DiningHonorBadge[];
 	acris?: BuildingAcrisItem[];
 	lastSale?: { date: string; amount: number; buyer?: string | null; seller?: string | null } | null;
+	lastDeed?: {
+		date: string;
+		amount: number | null;
+		isLegacy?: boolean;
+		buyer?: string | null;
+		seller?: string | null;
+	} | null;
 	latestMortgage?: { date: string; amount: number; label: string; lender?: string | null } | null;
 	cannabisEnforcement?: BuildingCannabisEnforcement | null;
 }

@@ -739,6 +739,13 @@
 		bbl: string;
 		items: BuildingAcrisItem[];
 		lastSale: { date: string; amount: number; buyer?: string | null; seller?: string | null } | null;
+		lastDeed?: {
+			date: string;
+			amount: number | null;
+			isLegacy?: boolean;
+			buyer?: string | null;
+			seller?: string | null;
+		} | null;
 		latestMortgage: { date: string; amount: number; label: string; lender?: string | null } | null;
 	} | null>(null);
 
@@ -795,6 +802,11 @@
 		acrisData && dossier && acrisData.bbl === dossier.bbl
 			? acrisData.lastSale
 			: (dossier?.lastSale ?? null)
+	);
+	const activeLastDeed = $derived(
+		acrisData && dossier && acrisData.bbl === dossier.bbl
+			? (acrisData.lastDeed ?? null)
+			: (dossier?.lastDeed ?? null)
 	);
 	const activeLatestMortgage = $derived(
 		acrisData && dossier && acrisData.bbl === dossier.bbl
@@ -3842,9 +3854,14 @@
 					.slice(0, 6)
 					.map(
 						(a) =>
-							`${a.date} ${a.label}${a.amount ? ` ${moneyFmt(a.amount)}` : ''}${a.partySummary ? ` (${a.partySummary})` : ''}`
+							`${a.date} ${a.label}${a.amount ? ` ${moneyFmt(a.amount)}` : a.kind === 'sale' ? ' (no price listed)' : ''}${a.partySummary ? ` (${a.partySummary})` : ''}`
 					)
 					.join('; ')}.`
+			);
+		}
+		if (!activeLastSale && activeLastDeed) {
+			lines.push(
+				`Last whole-building deed: ${activeLastDeed.date} (${activeLastDeed.isLegacy ? 'legacy pre-2003 ACRIS deed, ' : ''}no sale price listed${activeLastDeed.buyer ? `; grantee: ${activeLastDeed.buyer}` : ''}).`
 			);
 		}
 		if (contextListing?.bbl === dossier.bbl && contextListing.status === 'for_lease') {
@@ -4534,6 +4551,17 @@
 		healthSubFilter = 'permits';
 		showAllRows = true;
 		evidenceEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+	}
+
+	function jumpToUnitSales() {
+		if (!isResidentialDominant) {
+			activeTab = 'money';
+			requestAnimationFrame(() => {
+				(healthSectionEl ?? evidenceEl)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			});
+		} else {
+			healthSectionEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		}
 	}
 </script>
 
@@ -6350,6 +6378,10 @@
 													</span>
 													{#if doc.amount}
 														<span class="er-desc acris-amt" use:cite={{ source: 'acris', field: 'document_amt', asOf: doc.date || undefined }}>{moneyFmt(doc.amount)}</span>
+													{:else if doc.kind === 'sale'}
+														<span class="er-desc acris-unpriced" title="ACRIS recorded $0 / unpriced consideration (common on pre-2003 microfilm deeds, co-op conversions, or entity transfers)">
+															No price listed
+														</span>
 													{/if}
 													{#if doc.partySummary}
 														<span
@@ -7056,6 +7088,33 @@
 									>
 										Sale {moneyFmt(activeLastSale.amount)} ({activeLastSale.date.slice(0, 4)})
 									</span>
+								{:else if activeLastDeed && activeLatestMortgage}
+									<span
+										class="ms-sub"
+										use:cite={{
+											source: 'acris',
+											field: 'Last recorded deed & latest mortgage',
+											detail: `Whole-building deed ${activeLastDeed.date} (no price listed)${activeLatestMortgage.lender ? ` · Lender: ${activeLatestMortgage.lender}` : ''}`,
+											asOf: activeLatestMortgage.date
+										}}
+									>
+										Deed {activeLastDeed.date.slice(0, 4)} · Mtge {moneyFmt(activeLatestMortgage.amount)} ('{activeLatestMortgage.date.slice(2, 4)})
+									</span>
+								{:else if activeLastDeed}
+									<span
+										class="ms-sub"
+										use:cite={{
+											source: 'acris',
+											field: 'Last recorded whole-building deed',
+											detail:
+												activeLastDeed.seller && activeLastDeed.buyer
+													? `${activeLastDeed.seller} → ${activeLastDeed.buyer} (no price listed)`
+													: 'No consideration price recorded in ACRIS (common for pre-2003 deeds, co-op conversions, or entity transfers)',
+											asOf: activeLastDeed.date
+										}}
+									>
+										Last deed {activeLastDeed.date.slice(0, 4)} (no price listed)
+									</span>
 								{:else if activeLatestMortgage}
 									<span
 										class="ms-sub"
@@ -7080,6 +7139,18 @@
 									<b>Institutional</b>
 								{:else}
 									<b>{dossier.unitsRes} apt · {Math.max(0, dossier.unitsTotal - dossier.unitsRes)} comm</b>
+								{/if}
+								{#if (residentialProfile?.ownershipKind === 'coop' || residentialProfile?.ownershipKind === 'condo') && (residentialProfile?.stats?.salesCount ?? 0) > 0}
+									{@const unitSalesCount = residentialProfile!.stats.salesCount}
+									{@const latestUnitYear = residentialProfile!.sales?.[0]?.date?.slice(0, 4) || null}
+									<button
+										type="button"
+										class="ms-sub ms-link"
+										onclick={jumpToUnitSales}
+										title="View {unitSalesCount} individual {residentialProfile!.ownershipKind === 'coop' ? 'co-op' : 'condo'} unit sales in the Stacking Plan & Sales Tape"
+									>
+										{unitSalesCount} {residentialProfile!.ownershipKind === 'coop' ? 'co-op' : 'condo'} {unitSalesCount === 1 ? 'sale' : 'sales'}{#if latestUnitYear}{' '}({latestUnitYear}){/if} ↓
+									</button>
 								{/if}
 							</div>
 							<div class="ms-cell" use:cite={{ source: 'mappluto', field: 'zonedist1 & bldgclass', detail: `Zoning: ${dossier.zoning || '—'} · Building Class: ${dossier.bldgClass || '—'}` }}>
@@ -8233,6 +8304,29 @@
 	.acris-party {
 		color: var(--ink-soft);
 		font-size: 12px;
+	}
+
+	.acris-unpriced {
+		font-family: var(--font-mono);
+		font-size: 10.5px;
+		color: var(--muted);
+	}
+
+	.ms-sub.ms-link {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		text-align: left;
+		cursor: pointer;
+		color: var(--ink-soft);
+		text-decoration: underline;
+		text-decoration-color: rgba(15, 23, 42, 0.25);
+		text-underline-offset: 2px;
+	}
+
+	.ms-sub.ms-link:hover {
+		color: var(--accent);
+		text-decoration-color: var(--accent);
 	}
 
 	.acris-link {

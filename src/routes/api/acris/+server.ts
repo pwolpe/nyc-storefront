@@ -12,6 +12,13 @@ export interface BuildingAcrisResponse {
 	bbl: string;
 	items: BuildingAcrisItem[];
 	lastSale: { date: string; amount: number; buyer?: string | null; seller?: string | null } | null;
+	lastDeed: {
+		date: string;
+		amount: number | null;
+		isLegacy?: boolean;
+		buyer?: string | null;
+		seller?: string | null;
+	} | null;
 	latestMortgage: { date: string; amount: number; label: string; lender?: string | null } | null;
 }
 
@@ -32,7 +39,7 @@ const ACRIS_DOC_META: Record<string, { label: string; kind: BuildingAcrisItem['k
 };
 
 const acrisCache = new PersistentCache<BuildingAcrisResponse>(
-	'acris-v3',
+	'acris-v4',
 	1000 * 60 * 60 * 24 * 7, // 7 days fresh
 	2500,
 	1000 * 60 * 60 * 24 * 60 // 60 days SWR
@@ -111,46 +118,97 @@ async function fetchFreshAcris(
 	const legals = await fetchJsonSafe<{ document_id?: string }>(legalsUrl, 8500);
 	const docIds = [...new Set(legals.map((r) => (r.document_id || '').trim()).filter(Boolean))].slice(0, 28);
 
-	if (docIds.length === 0) {
-		return { bbl: rawBbl, items: [], lastSale: null, latestMortgage: null };
-	}
-
-	const inIds = docIds.map((id) => `'${id.replace(/'/g, '')}'`).join(',');
-	const wantedTypes = Object.keys(ACRIS_DOC_META)
-		.map((t) => `'${t}'`)
-		.join(',');
-	const masterUrl =
-		'https://data.cityofnewyork.us/resource/bnx9-e6tj.json?' +
-		new URLSearchParams({
-			$select: 'document_id,doc_type,document_date,recorded_datetime,document_amt',
-			$where: `document_id in (${inIds}) AND doc_type in (${wantedTypes})`,
-			$order: 'recorded_datetime DESC',
-			$limit: '20'
-		}).toString();
-
-	const rows = await fetchJsonSafe<Record<string, string>>(masterUrl, 6000);
 	const seen = new Set<string>();
 	const items: BuildingAcrisItem[] = [];
 
-	for (const r of rows) {
-		const id = (r.document_id || '').trim();
-		const dt = (r.doc_type || '').trim().toUpperCase();
-		if (!id || !ACRIS_DOC_META[dt] || seen.has(id)) continue;
-		seen.add(id);
-		const meta = ACRIS_DOC_META[dt];
-		const amtNum = parseFloat(r.document_amt || '');
-		const amount = Number.isFinite(amtNum) && amtNum > 0 ? Math.round(amtNum) : null;
-		if (amount === null && (meta.kind === 'mortgage' || dt === 'AGMT')) continue;
-		const date = (r.document_date || r.recorded_datetime || '').slice(0, 10);
-		items.push({
-			documentId: id,
-			date,
-			docType: dt,
-			label: meta.label,
-			kind: meta.kind,
-			amount
-		});
-		if (items.length >= 12) break;
+	if (docIds.length > 0) {
+		const inIds = docIds.map((id) => `'${id.replace(/'/g, '')}'`).join(',');
+		const wantedTypes = Object.keys(ACRIS_DOC_META)
+			.map((t) => `'${t}'`)
+			.join(',');
+		const masterUrl =
+			'https://data.cityofnewyork.us/resource/bnx9-e6tj.json?' +
+			new URLSearchParams({
+				$select: 'document_id,doc_type,document_date,recorded_datetime,document_amt',
+				$where: `document_id in (${inIds}) AND doc_type in (${wantedTypes})`,
+				$order: 'recorded_datetime DESC',
+				$limit: '20'
+			}).toString();
+
+		const rows = await fetchJsonSafe<Record<string, string>>(masterUrl, 6000);
+		for (const r of rows) {
+			const id = (r.document_id || '').trim();
+			const dt = (r.doc_type || '').trim().toUpperCase();
+			if (!id || !ACRIS_DOC_META[dt] || seen.has(id)) continue;
+			seen.add(id);
+			const meta = ACRIS_DOC_META[dt];
+			const amtNum = parseFloat(r.document_amt || '');
+			const amount = Number.isFinite(amtNum) && amtNum > 0 ? Math.round(amtNum) : null;
+			if (amount === null && (meta.kind === 'mortgage' || dt === 'AGMT')) continue;
+			const date = (r.document_date || r.recorded_datetime || '').slice(0, 10);
+			items.push({
+				documentId: id,
+				date,
+				docType: dt,
+				label: meta.label,
+				kind: meta.kind,
+				amount
+			});
+			if (items.length >= 12) break;
+		}
+	}
+
+	// If no post-2003 deed was found (common for co-ops converted in the 1970s–90s or long-held family buildings),
+	// run a targeted lookup for legacy pre-2003 microfilm deeds (FT_*) so we still know when the building last transferred.
+	let hasAnyDeed = items.some((a) => a.kind === 'sale');
+	if (!hasAnyDeed) {
+		const legacyLegalsUrl =
+			'https://data.cityofnewyork.us/resource/8h5j-fqxa.json?' +
+			new URLSearchParams({
+				$select: 'document_id',
+				$where: `borough='${boroCode}' AND block='${blockNum}' AND ${lotWhere} AND document_id >= 'FT_'`,
+				$limit: '30'
+			}).toString();
+		const legacyLegals = await fetchJsonSafe<{ document_id?: string }>(legacyLegalsUrl, 4500);
+		const legacyIds = [
+			...new Set(legacyLegals.map((r) => (r.document_id || '').trim()).filter((id) => id.startsWith('FT_')))
+		].slice(0, 28);
+		if (legacyIds.length > 0) {
+			const inLegacy = legacyIds.map((id) => `'${id.replace(/'/g, '')}'`).join(',');
+			const legacyMasterUrl =
+				'https://data.cityofnewyork.us/resource/bnx9-e6tj.json?' +
+				new URLSearchParams({
+					$select: 'document_id,doc_type,document_date,recorded_datetime,document_amt',
+					$where: `document_id in (${inLegacy}) AND doc_type in ('DEED','DEEDO','DEEDP')`,
+					$order: 'recorded_datetime DESC',
+					$limit: '3'
+				}).toString();
+			const legacyRows = await fetchJsonSafe<Record<string, string>>(legacyMasterUrl, 4500);
+			const topLegacy = legacyRows.find((r) => r.document_id && !seen.has(r.document_id.trim()));
+			if (topLegacy) {
+				const id = topLegacy.document_id.trim();
+				const dt = (topLegacy.doc_type || 'DEED').trim().toUpperCase();
+				const amtNum = parseFloat(topLegacy.document_amt || '');
+				const amount = Number.isFinite(amtNum) && amtNum > 0 ? Math.round(amtNum) : null;
+				const date = (topLegacy.document_date || topLegacy.recorded_datetime || '').slice(0, 10);
+				if (date) {
+					seen.add(id);
+					items.push({
+						documentId: id,
+						date,
+						docType: dt,
+						label: 'Property transfer (Legacy deed)',
+						kind: 'sale',
+						amount
+					});
+					hasAnyDeed = true;
+				}
+			}
+		}
+	}
+
+	if (items.length === 0) {
+		return { bbl: rawBbl, items: [], lastSale: null, lastDeed: null, latestMortgage: null };
 	}
 
 	// Enrich kept ACRIS records with Real Property Parties (636b-3b5g: buyer/seller, lender, recorded retail lease tenant)
@@ -183,6 +241,7 @@ async function fetchFreshAcris(
 	}
 
 	const lastSaleRow = items.find((a) => a.kind === 'sale' && (a.amount ?? 0) >= 10000);
+	const lastDeedRow = items.find((a) => a.kind === 'sale');
 	const latestMortgageRow = items.find((a) => a.kind === 'mortgage' && (a.amount ?? 0) >= 50000);
 
 	return {
@@ -194,6 +253,15 @@ async function fetchFreshAcris(
 					amount: lastSaleRow.amount!,
 					buyer: lastSaleRow.party2 ?? null,
 					seller: lastSaleRow.party1 ?? null
+				}
+			: null,
+		lastDeed: lastDeedRow
+			? {
+					date: lastDeedRow.date,
+					amount: lastDeedRow.amount ?? null,
+					isLegacy: lastDeedRow.documentId.startsWith('FT_'),
+					buyer: lastDeedRow.party2 ?? null,
+					seller: lastDeedRow.party1 ?? null
 				}
 			: null,
 		latestMortgage: latestMortgageRow
