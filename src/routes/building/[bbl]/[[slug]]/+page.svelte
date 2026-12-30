@@ -4680,13 +4680,6 @@
 							{/if}
 						</div>
 					{/if}
-					<a
-						href="/report/{dossier.bbl}?from={encodeURIComponent(page.url.pathname + page.url.search)}"
-						class="report-nav-btn"
-						title="Open 1-page printable due-diligence report for this building"
-					>
-						Report ↗
-					</a>
 					<ShareButton
 						compact
 						summary="{displayTitle} ({dossier.borough}): {currentStatus?.label || dossier.landUseLabel}"
@@ -7558,28 +7551,6 @@
 		align-items: center;
 		gap: 10px;
 		flex-wrap: wrap;
-	}
-
-	.report-nav-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		height: 30px;
-		padding: 0 11px;
-		border-radius: 7px;
-		border: 1px solid var(--rule);
-		background: var(--panel);
-		color: var(--ink);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		text-decoration: none;
-		transition: border-color 0.12s ease, background 0.12s ease;
-	}
-
-	.report-nav-btn:hover {
-		border-color: var(--ink);
-		background: var(--page);
 	}
 
 	.tenant-focus-banner {
