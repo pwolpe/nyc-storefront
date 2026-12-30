@@ -17,6 +17,7 @@ import {
 	resolveFocusedTenantScope
 } from '$lib/buildingSpaces';
 import { cleanStrayClosingParens, sortStoryBeatsNewestFirst } from '$lib/buildingTimeline';
+import { sanitizeFactualProse } from '$lib/proseSanitizer';
 import {
 	buildingBriefCache as briefCache,
 	FAST_BRIEF_TTL_MS as FAST_TTL_MS,
@@ -156,7 +157,7 @@ function parseTimelineLines(rawBody: string): { body: string; storyBeats: Buildi
 		const m = line.match(/^\s*(?:[-*•]\s*)?TIMELINE\s*:\s*([^|]+)\|(.+)$/i);
 		if (m) {
 			const year = m[1].replace(/[*#"`]/g, '').trim().slice(0, 18);
-			const headline = cleanStrayClosingParens(
+			const headline = sanitizeFactualProse(
 				m[2]
 					.replace(/[*#"`]/g, '')
 					.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
@@ -203,7 +204,7 @@ function parseStreamingDraft(raw: string): { verdictTag?: string; summary: strin
 		rest = rest.slice(0, metaIdx);
 	}
 
-	const summary = cleanStrayClosingParens(
+	const summary = sanitizeFactualProse(
 		rest
 			.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
 			.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
@@ -252,7 +253,7 @@ function cleanWebText(
 	const { body: bodyWithoutFormer, formerTenants } = parseFormerTenantLines(bodyWithoutTimeline);
 	body = bodyWithoutFormer;
 
-	const summary = cleanStrayClosingParens(
+	const summary = sanitizeFactualProse(
 		body
 			.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
 			.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
@@ -1699,7 +1700,7 @@ ${currentTenantLabel ? `Do NOT report the current/incoming tenant "${currentTena
 
 							const noteMatch = predBody.match(/(?:^|\n)\s*NOTE\s*:\s*([^\n]+)/i);
 							if (noteMatch) {
-								const cleanNote = cleanStrayClosingParens(
+								const cleanNote = sanitizeFactualProse(
 									noteMatch[1]
 										.replace(/[*#"`]/g, '')
 										.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')

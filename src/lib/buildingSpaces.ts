@@ -187,7 +187,7 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 		.replace(/\bAVE\s+NUE\b/gi, 'AVENUE')
 		.replace(/\b([WENS])(\d+)/gi, '$1 $2')
 		.replace(
-			/\b(?:GROUND|GRD|STREET\s*LEVEL|1ST\s*FL|FIRST\s*FL|STORE|UNIT|SPACE|SUITE|STE|APT|PORTION|BASEMENT|BSMT|CELLAR|COMMERCIAL|RETAIL|FLOOR|FL|ROOM|RM)\b.*$/i,
+			/\b(?:GROUND|GRD|STREET\s*LEVEL|1ST\s*FL|FIRST\s*FL|STORE|ST\d+[A-Z]?|STR\d+[A-Z]?|UNIT|SPACE|SUITE|STE|APT|PORTION|BASEMENT|BSMT|CELLAR|COMMERCIAL|RETAIL|FLOOR|FL|ROOM|RM)\b.*$/i,
 			''
 		)
 		.replace(/#\s*[A-Za-z0-9-]+.*$/, '')

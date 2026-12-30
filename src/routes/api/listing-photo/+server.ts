@@ -33,7 +33,8 @@ function rememberInMem(hash: string, buf: Buffer, contentType: string) {
 }
 
 export const GET: RequestHandler = async ({ url }) => {
-	const targetUrl = (url.searchParams.get('url') || '').trim();
+	// Scraped brokerage og:image URLs occasionally carry HTML-entity-encoded ampersands ("&amp;")
+	const targetUrl = (url.searchParams.get('url') || '').replace(/&amp;/gi, '&').trim();
 	if (!isAllowedListingPhotoUrl(targetUrl)) {
 		throw error(400, 'Invalid or disallowed listing photo URL');
 	}

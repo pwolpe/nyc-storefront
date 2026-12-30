@@ -23,16 +23,22 @@
 	import type { ParsedFormerTenant } from '$lib/historicalTenants';
 	import { VACANCY_ARCHETYPE_META } from '$lib/vacancyDiagnosis';
 	import {
-		buildRoomLineage,
 		buildTenantEras,
 		buildUnifiedTimeline,
 		buildYearEventsMap,
 		compressTimelineHighlights,
-		isEligibleLineageFormer,
 		isRealGroundFloorPlace,
 		sortStoryBeatsNewestFirst,
 		type TimelineEventKind
 	} from '$lib/buildingTimeline';
+	import {
+		computeBuildingRoomLineage,
+		formatLineageStepTenure,
+		mergeWebFormerTenants,
+		selectBriefPayloadTenants,
+		selectHeroFormerStorefronts
+	} from '$lib/buildingViewModel';
+	import { sanitizeFactualProse } from '$lib/proseSanitizer';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
 	import { cite } from '$lib/cite';
 	import {
@@ -1033,28 +1039,12 @@
 				}))
 			})),
 			frontageAddresses: buildingFrontages.map((f) => f.display),
-			tenants: [...d.tenants]
-				.sort((a, b) => {
-					const focusKey = focusedFrontage?.compactKey ?? null;
-					const score = (t: BuildingTenantItem) => {
-						const matchesFocusedTenant = Boolean(focusedTenant && tenantNamesMatch(t.name, focusedTenant));
-						const matchesFocusedDoor = Boolean(
-							focusKey &&
-								t.address &&
-								normalizeFrontageAddress(t.address)?.compactKey === focusKey
-						);
-						return (
-							(matchesFocusedTenant ? 250 : 0) +
-							(matchesFocusedDoor ? 200 : 0) +
-							(effectiveTenantStatus(t) === 'active' ? 100 : 0) +
-							(isAwaitingInspectionDohmh(t) ? 20 : 0) +
-							(t.source === 'SLA_ARCHIVE' || t.source === 'SIDEWALK_CAFE' ? 50 : 0) +
-							(t.source === 'OPEN_RESTAURANTS' ? 30 : 0)
-						);
-					};
-					return score(b) - score(a);
-				})
-				.slice(0, 14)
+			tenants: selectBriefPayloadTenants({
+				tenants: d.tenants,
+				focusedFrontageCompactKey: focusedFrontage?.compactKey ?? null,
+				focusedTenantName: focusedTenant || null,
+				limit: 14
+			})
 				.map((t) => ({
 					name: t.name,
 					category: t.category,
@@ -2576,48 +2566,12 @@
 
 	const mergedTenants = $derived.by<BuildingTenantItem[]>(() => {
 		if (!dossier) return [];
-		const list: BuildingTenantItem[] = [...dossier.tenants];
-		const fold = (s: string) =>
-			s
-				.normalize('NFD')
-				.replace(/[\u0300-\u036f]/g, '')
-				.toLowerCase()
-				.replace(/[^a-z0-9]/g, '');
-		const seen = list.map((t) => fold(t.name));
-		for (const wt of webFormerTenants) {
-			const k = fold(wt.name);
-			if (!k) continue;
-			const existingIdx = list.findIndex((t) => {
-				const s = fold(t.name);
-				return s === k || (s.length >= 4 && k.length >= 4 && (s.includes(k) || k.includes(s)));
-			});
-			const inferredAddr = wt.address || (focusedFrontage ? focusedFrontage.display : null);
-			const inferredReplacedBy = wt.replacedBy || (prePlacesTenantScope?.active ? prePlacesTenantScope.displayName : null);
-			if (existingIdx !== -1) {
-				const ex = list[existingIdx];
-				if ((inferredReplacedBy && !ex.replacedBy) || (inferredAddr && !ex.address)) {
-					list[existingIdx] = {
-						...ex,
-						...(inferredAddr && !ex.address ? { address: inferredAddr } : {}),
-						...(inferredReplacedBy && !ex.replacedBy ? { replacedBy: inferredReplacedBy } : {})
-					};
-				}
-				continue;
-			}
-			seen.push(k);
-			list.push({
-				name: wt.name,
-				category: wt.category || 'Former Storefront',
-				source: 'WEB_ARCHIVE',
-				status: 'former',
-				firstDate: wt.firstDate,
-				lastDate: wt.lastDate,
-				inspections: 0,
-				...(inferredAddr ? { address: inferredAddr, addresses: [inferredAddr] } : {}),
-				...(inferredReplacedBy ? { replacedBy: inferredReplacedBy } : {})
-			});
-		}
-		return list;
+		return mergeWebFormerTenants({
+			dossierTenants: dossier.tenants,
+			webFormerTenants,
+			focusedFrontageDisplay: focusedFrontage ? focusedFrontage.display : null,
+			focusedTenantDisplay: prePlacesTenantScope?.active ? prePlacesTenantScope.displayName : null
+		});
 	});
 
 	const partitionedTenants = $derived.by(() => {
@@ -3121,31 +3075,29 @@
 		return null;
 	});
 
-	const heroFormerHospitality = $derived.by(() => {
-		const sourceList =
-			isSpaceScopedView && focusedSpace ? focusedSpace.formerTenants : formerTenantsList;
-		return sourceList
-			.filter((t) => isEligibleLineageFormer(t, Boolean(isSpaceScopedView)))
-			.slice(0, 3);
-	});
+	const heroFormerHospitality = $derived.by(() =>
+		selectHeroFormerStorefronts({
+			isSpaceScopedView,
+			focusedSpace,
+			formerTenantsList,
+			limit: 3
+		})
+	);
 
 	const roomLineage = $derived.by(() => {
 		if (!dossier) return null;
-		const scopedActive =
-			isSpaceScopedView && focusedSpace ? focusedSpace.activeTenants : activeTenantsList;
-		const scopedFormer =
-			isSpaceScopedView && focusedSpace ? focusedSpace.formerTenants : formerTenantsList;
-		// On whole-building view of a multi-address lot, skip a single collapsed lineage (each doorway has its own!)
-		if (!isSpaceScopedView && !isTenantScopedView && spaceLedger?.isMultiSpace) return null;
-		// On whole-building view of a shared-address multi-bay lot (2+ active restaurants, no ?tenant= selected),
-		// don't collapse both bays into one ambiguous chain — show lineage once a restaurant is focused!
-		if (!isTenantScopedView && sharedAddressTenants.length >= 2) return null;
-		return buildRoomLineage({
-			activeTenants: scopedActive,
-			formerTenants: scopedFormer,
-			focusedTenantName: isTenantScopedView && focusedTenantScope ? focusedTenantScope.displayName : null,
-			coTenants: isTenantScopedView && focusedTenantScope ? focusedTenantScope.coTenants : [],
-			isExactSpace: Boolean(isSpaceScopedView || !spaceLedger?.isMultiSpace),
+		const matchingNote = aiFieldNote?.bbl === dossier.bbl ? aiFieldNote : null;
+		return computeBuildingRoomLineage({
+			isSpaceScopedView,
+			isTenantScopedView,
+			spaceLedger,
+			focusedSpace,
+			focusedTenantScope,
+			activeTenantsList,
+			formerTenantsList,
+			sharedAddressTenants,
+			storyBeats: matchingNote?.storyBeats ?? null,
+			fieldNoteSummary: matchingNote ? cleanedFieldSummary : null,
 			maxFormer: 4
 		});
 	});
@@ -3153,20 +3105,6 @@
 	const hideDuplicateHeroChips = $derived(
 		Boolean(unifiedStorefrontSwitcher || isTenantScopedView || soleSpaceTenant)
 	);
-
-	function formatStepTenure(years: string | null | undefined, isCurrent: boolean): string | null {
-		if (!years) return null;
-		const yrs = [...years.matchAll(/\b(19\d{2}|20\d{2})\b/g)].map((m) => parseInt(m[1], 10));
-		if (yrs.length === 0) return null;
-		const curYear = new Date().getFullYear();
-		const start = yrs[0];
-		const end = yrs.length >= 2 ? yrs[1] : isCurrent ? curYear : start;
-		const span = end - start;
-		if (isCurrent && span <= 0) return 'New';
-		if (span >= 2) return `${span} yrs`;
-		if (span === 1) return '1 yr';
-		return null;
-	}
 
 	// Nearby notable dining strip for restaurant/hospitality buildings (lazy cluster-scoped fetch, 0 hero clutter)
 	const isDiningBuilding = $derived(
@@ -3316,11 +3254,13 @@
 
 	const cleanedFieldSummary = $derived(
 		aiFieldNote?.summary
-			? aiFieldNote.summary
-					.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-					.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
-					.replace(/\s+([.,;:])/g, '$1')
-					.replace(/,\s*\./g, '.')
+			? sanitizeFactualProse(
+					aiFieldNote.summary
+						.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
+						.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
+						.replace(/\s+([.,;:])/g, '$1')
+						.replace(/,\s*\./g, '.')
+				)
 			: ''
 	);
 
@@ -4496,7 +4436,8 @@
 	const activeStorefrontWork = $derived.by(() => {
 		if (!dossier || isResidentialOnly || isCivicBuilding) return null;
 		// When a specific doorway bay on a multi-bay lot is selected (including clicking a named tenant
-		// tile like "79 Grand · Uniform Object · $60k buildout"), always show permits scoped to that doorway!
+		// tile like "79 Grand · Uniform Object · $60k buildout" or primary-frontage "50 Lincoln · Ginos Son Pizza · DOB review"),
+		// always show permits scoped to that doorway!
 		if (focusedFrontage && spaceLedger?.isMultiSpace) {
 			const scopeAddr = focusedFrontage.fullDisplay ?? focusedFrontage.display ?? null;
 			return selectActiveStorefrontWork(
@@ -4506,7 +4447,26 @@
 				scopeAddr
 			);
 		}
-		if (isTenantScopedView) return null;
+		if (isTenantScopedView) {
+			if (spaceLedger?.isMultiSpace) {
+				const candidateAddrs = [
+					spaceLedger.primaryFrontage?.fullDisplay,
+					spaceLedger.primaryFrontage?.display,
+					focusedTenantScope?.matchedTenant?.address,
+					...(focusedTenantScope?.matchedTenant?.addresses ?? [])
+				].filter((a): a is string => Boolean(a));
+				for (const addr of candidateAddrs) {
+					const found = selectActiveStorefrontWork(
+						dossier.permits,
+						residentialProfile?.lpcPermits ?? null,
+						new Date(),
+						addr
+					);
+					if (found) return found;
+				}
+			}
+			return null;
+		}
 		return wholeBuildingActiveWork;
 	});
 
@@ -5895,7 +5855,7 @@
 											</li>
 										{/if}
 										{#each roomLineage?.chronologicalSteps ?? [] as step, idx (`${step.name}:${idx}`)}
-											{@const tenure = formatStepTenure(step.years, step.current)}
+											{@const tenure = formatLineageStepTenure(step)}
 											<li class="htb-stop" class:is-current={step.current}>
 												<span class="htb-track" aria-hidden="true">
 													<i class="htb-dot" class:current={step.current}></i>
@@ -5908,7 +5868,7 @@
 												>
 													<span class="htb-stop-name">{step.name}</span>
 													<span class="htb-stop-sub">
-														{step.years ? (step.current && step.years.endsWith('–') ? `${step.years}now` : step.years) : step.current ? 'Now' : 'Former'}{#if tenure}<em class="htb-tenure">{tenure}</em>{/if}{#if step.bayNote}{' · '}{step.bayNote}{/if}
+														{step.years ? (step.current && step.years.endsWith('–') ? `${step.years}now` : step.years) : step.current ? (step.datePrecision === 'observed' ? 'Active' : 'Now') : 'Former'}{#if tenure}<em class="htb-tenure">{tenure}</em>{/if}{#if step.bayNote}{' · '}{step.bayNote}{/if}
 													</span>
 												</button>
 												{#if step.relocatedTo}

@@ -1,0 +1,778 @@
+{
+  "bbl": "1007650001",
+  "address": "102 8 Avenue",
+  "borough": "Manhattan",
+  "dofHistory": [
+    {
+      "year": 2025,
+      "total": 10,
+      "vacant": 0,
+      "occupied": 10,
+      "units": [
+        {
+          "address": "104 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "110 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "260 West 16th",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "260 West 16th",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "267 West 15th",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "108 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "267 West 15th",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "114 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "106 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "112 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        }
+      ]
+    },
+    {
+      "year": 2024,
+      "total": 10,
+      "vacant": 0,
+      "occupied": 10,
+      "units": [
+        {
+          "address": "108 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "260 West 16th",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "114 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "106 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "260 West 16th",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "112 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "267 West 15th",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "104 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "110 8th Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "267 West 15th",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        }
+      ]
+    },
+    {
+      "year": 2023,
+      "total": 10,
+      "vacant": 0,
+      "occupied": 10,
+      "units": [
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2036-05-14"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2028-02-29"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2032-10-31"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2025-07-31"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2030-12-31"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2033-10-31"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2027-04-30"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2032-06-30"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2029-05-31"
+        },
+        {
+          "address": "102 8 Avenue",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2029-08-31"
+        }
+      ]
+    }
+  ],
+  "tenants": [
+    {
+      "name": "Pad Thai Noodle Lounge",
+      "category": "Thai",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2007-10-24",
+      "lastDate": "2027-06-30",
+      "inspections": 20,
+      "healthGrade": "A",
+      "healthGradeDate": "2026-01-13",
+      "address": "114 8th Ave",
+      "addresses": [
+        "114 8th Ave"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Brine",
+      "category": "Chicken",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2020-06-23",
+      "lastDate": "2026-12-23",
+      "inspections": 11,
+      "healthGrade": "Pending",
+      "healthGradeDate": "2026-12-23",
+      "address": "106 8th Ave",
+      "addresses": [
+        "106 8th Ave"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Jack's Wife Freda",
+      "category": "Mediterranean",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2020-06-19",
+      "lastDate": "2026-09-29",
+      "inspections": 19,
+      "healthGrade": "A",
+      "healthGradeDate": "2026-02-02",
+      "address": "116 8th Ave",
+      "addresses": [
+        "116 8th Ave"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Dunkin'",
+      "category": "Donuts",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2024-05-14",
+      "lastDate": "2026-07-16",
+      "inspections": 7,
+      "healthGrade": "A",
+      "healthGradeDate": "2026-07-16",
+      "address": "102 8th Ave",
+      "addresses": [
+        "102 8th Ave"
+      ]
+    },
+    {
+      "name": "Ark Bagels",
+      "category": "Bagels/Pretzels",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2026-01-20",
+      "lastDate": "2026-03-25",
+      "inspections": 14,
+      "healthGrade": "B",
+      "healthGradeDate": "2026-03-25",
+      "address": "110 8th Ave",
+      "addresses": [
+        "110 8th Ave"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Chelsea Ristorante",
+      "category": "Italian",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2024-05-21",
+      "lastDate": "2026-03-06",
+      "inspections": 4,
+      "healthGrade": "A",
+      "healthGradeDate": "2026-02-02",
+      "address": "108 8th Ave",
+      "addresses": [
+        "108 8th Ave"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Van Leeuwen Ice Cream",
+      "category": "Frozen Desserts",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2023-07-13",
+      "lastDate": "2026-03-03",
+      "inspections": 7,
+      "healthGrade": "A",
+      "healthGradeDate": "2026-03-03",
+      "address": "258 W 16th St",
+      "addresses": [
+        "258 W 16th St"
+      ]
+    },
+    {
+      "name": "Ramen Ishida",
+      "category": "Restaurant",
+      "source": "SLA_ACTIVE",
+      "status": "active",
+      "firstDate": "2025-06-30",
+      "lastDate": "2025-06-30",
+      "inspections": 0,
+      "address": "104 8th Ave",
+      "addresses": [
+        "104 8th Ave"
+      ]
+    },
+    {
+      "name": "Chelsea Ristorante Italiano",
+      "category": "Restaurant",
+      "source": "SLA_ACTIVE",
+      "status": "active",
+      "firstDate": "2020-01-24",
+      "lastDate": "2025-03-13",
+      "inspections": 0,
+      "address": "108 8th Ave",
+      "addresses": [
+        "108 8th Ave"
+      ],
+      "healthGrade": null,
+      "healthGradeDate": null,
+      "awaitingInspection": false
+    },
+    {
+      "name": "Ramen Ishida Chelsea",
+      "category": "Japanese",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2025-02-25",
+      "lastDate": "2025-02-25",
+      "inspections": 4,
+      "healthGrade": null,
+      "healthGradeDate": null,
+      "address": "104 8th Ave",
+      "addresses": [
+        "104 8th Ave"
+      ]
+    },
+    {
+      "name": "Luc's Pizzeria",
+      "category": "Food & Drink",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": null,
+      "lastDate": null,
+      "inspections": 0,
+      "healthGrade": null,
+      "healthGradeDate": null,
+      "address": "112 8th Ave",
+      "awaitingInspection": true,
+      "addresses": [
+        "112 8th Ave"
+      ]
+    },
+    {
+      "name": "Hungry Spicy",
+      "category": "Food & Drink",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": null,
+      "lastDate": null,
+      "inspections": 0,
+      "healthGrade": null,
+      "healthGradeDate": null,
+      "address": "114 8th Ave",
+      "awaitingInspection": true,
+      "addresses": [
+        "114 8th Ave"
+      ]
+    },
+    {
+      "name": "Bocaphe",
+      "category": "Restaurant (Outdoor Dining Archive)",
+      "source": "OPEN_RESTAURANTS",
+      "status": "former",
+      "firstDate": "2022-03-01",
+      "lastDate": "2025-11-30",
+      "inspections": 0,
+      "address": "104 8th Ave",
+      "addresses": [
+        "104 8th Ave"
+      ],
+      "healthGrade": null,
+      "healthGradeDate": null,
+      "awaitingInspection": false
+    },
+    {
+      "name": "8th Ave Dunking Donuts",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2024-06-07",
+      "lastDate": "2024-11-20",
+      "inspections": 0,
+      "address": "102 8th Ave",
+      "addresses": [
+        "102 8th Ave"
+      ]
+    },
+    {
+      "name": "Sunny's Island",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2020-08-11",
+      "lastDate": "2023-09-18",
+      "inspections": 0,
+      "address": "106 8th Ave",
+      "addresses": [
+        "106 8th Ave"
+      ]
+    },
+    {
+      "name": "Peanut Factory Llc DBA Bo Caph",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2022-07-27",
+      "lastDate": "2022-10-06",
+      "inspections": 0,
+      "address": "104 8th Ave",
+      "addresses": [
+        "104 8th Ave"
+      ]
+    },
+    {
+      "name": "Tutto Bene Restaurant",
+      "category": "Restaurant",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2017-01-25",
+      "lastDate": "2021-03-17",
+      "inspections": 0,
+      "address": "108 8th Ave",
+      "addresses": [
+        "108 8th Ave"
+      ]
+    },
+    {
+      "name": "Tutto Bene Restauarant",
+      "category": "Restaurant (Outdoor Dining Archive)",
+      "source": "OPEN_RESTAURANTS",
+      "status": "former",
+      "firstDate": "2020-06-19",
+      "lastDate": "2020-06-19",
+      "inspections": 0,
+      "address": "108 8th Ave",
+      "addresses": [
+        "108 8th Ave"
+      ]
+    },
+    {
+      "name": "Gauteng",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2019-09-24",
+      "lastDate": "2020-01-15",
+      "inspections": 0,
+      "address": "116 8th Ave",
+      "addresses": [
+        "116 8th Ave"
+      ]
+    },
+    {
+      "name": "Liquitevia",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2014-06-12",
+      "lastDate": "2019-06-17",
+      "inspections": 0,
+      "address": "267 W 15th St",
+      "addresses": [
+        "267 W 15th St"
+      ]
+    },
+    {
+      "name": "Chelsea Liquiteria",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2014-03-22",
+      "lastDate": "2019-03-01",
+      "inspections": 0,
+      "address": "267 W 15th St",
+      "addresses": [
+        "267 W 15th St"
+      ]
+    },
+    {
+      "name": "Blue Ginger",
+      "category": "Restaurant (SLA Archive)",
+      "source": "SLA_ARCHIVE",
+      "status": "former",
+      "firstDate": "2017-03-20",
+      "lastDate": "2019-02-28",
+      "inspections": 0,
+      "address": "106 8th Ave",
+      "addresses": [
+        "106 8th Ave"
+      ]
+    },
+    {
+      "name": "Wrapido 8th Avenue Inc Wrapido",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2012-01-28",
+      "lastDate": "2017-01-23",
+      "inspections": 0,
+      "address": "104 8th Ave",
+      "addresses": [
+        "104 8th Ave"
+      ]
+    },
+    {
+      "name": "Maryann'S Mex Restaurant",
+      "category": "Restaurant (SLA Archive)",
+      "source": "SLA_ARCHIVE",
+      "status": "former",
+      "firstDate": "2014-07-18",
+      "lastDate": "2016-07-31",
+      "inspections": 0,
+      "address": "116 8th Ave",
+      "addresses": [
+        "116 8th Ave"
+      ]
+    },
+    {
+      "name": "Telebeam Telecomm",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2014-07-18",
+      "lastDate": "2014-07-18",
+      "inspections": 0,
+      "address": "104 8th Ave",
+      "addresses": [
+        "104 8th Ave"
+      ]
+    },
+    {
+      "name": "Alba Home Improvements",
+      "category": "Home Improvement Contractor",
+      "source": "DCWP",
+      "status": "former",
+      "firstDate": "2013-11-20",
+      "lastDate": "2013-11-20",
+      "inspections": 0,
+      "address": "114 8th Ave",
+      "addresses": [
+        "114 8th Ave"
+      ]
+    },
+    {
+      "name": "Lulu Cake Boutique",
+      "category": "Cafe / Bakery",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2011-07-25",
+      "lastDate": "2011-07-25",
+      "inspections": 0,
+      "address": "112 8th Ave",
+      "addresses": [
+        "112 8th Ave"
+      ]
+    },
+    {
+      "name": "Think Restaurants",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2009-05-23",
+      "lastDate": "2011-07-23",
+      "inspections": 0,
+      "address": "102 8th Ave",
+      "addresses": [
+        "102 8th Ave"
+      ]
+    },
+    {
+      "name": "Thai Box",
+      "category": "Restaurant",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2007-06-11",
+      "lastDate": "2007-06-11",
+      "inspections": 0,
+      "address": "114 8th Ave",
+      "addresses": [
+        "114 8th Ave"
+      ]
+    },
+    {
+      "name": "Somo Restaurant",
+      "category": "Restaurant",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2005-02-26",
+      "lastDate": "2005-02-26",
+      "inspections": 0,
+      "address": "106 8th Ave",
+      "addresses": [
+        "106 8th Ave"
+      ]
+    },
+    {
+      "name": "Vollang Horse Cafe Mexicano",
+      "category": "Cafe / Bakery",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2001-02-06",
+      "lastDate": "2001-02-06",
+      "inspections": 0,
+      "address": "102 8th Ave",
+      "addresses": [
+        "102 8th Ave"
+      ]
+    }
+  ],
+  "permits": [
+    {
+      "date": "2026-12-02",
+      "expiredDate": null,
+      "jobType": "M01485092-I1",
+      "jobFilingNumber": "M01485092-I1",
+      "workType": "Mechanical",
+      "workOnFloor": "Ground Floor, Roof",
+      "status": "DOB Plan Objections",
+      "description": "Filed Ground Floor, Roof Alteration (Mechanical) — Objections at NYC DOB.",
+      "estimatedCost": 10000,
+      "contractor": null,
+      "architect": "Kamrul Ahsan, PE · Bitopi Consultants LLC",
+      "owner": "",
+      "ownerName": null,
+      "permitAddress": "114 8 Avenue",
+      "isPendingFiling": true
+    },
+    {
+      "date": "2026-02-17",
+      "expiredDate": "2027-02-17",
+      "jobType": "M00771362-I1-PL",
+      "jobFilingNumber": "M00771362-I1",
+      "workType": "Plumbing",
+      "workOnFloor": "Basement/Sub-basement, Floor Number(s) 001 through 001",
+      "status": "Permit Issued",
+      "description": "HEREBY FILING FOR THE RELOCATION AND INSTALLATION OF PLUMBING FIXTURES. NO CHANGE TO USE OCCUPANCY OR EGRESS.",
+      "estimatedCost": 25000,
+      "contractor": "Gw Mechanical Corp.",
+      "architect": "Daniel Reeves, PE · Pdms Design Group",
+      "owner": "DALAN MANAGEMENT",
+      "ownerName": "Brandon Joy",
+      "permitAddress": "258 West 16 Street"
+    },
+    {
+      "date": "2025-11-13",
+      "expiredDate": "2025-12-31",
+      "jobType": "M01240337-I1-SG",
+      "jobFilingNumber": "M01240337-I1",
+      "workType": "Sign",
+      "workOnFloor": "Open Space",
+      "status": "Signed-Off",
+      "description": "INSTALLATION OF AN ILLUMINATED BUSINESS ACCESSORY SIGN . NO CHANGE IN USE, EGRESS OR OCCUPANCY.",
+      "estimatedCost": 2890,
+      "contractor": "Neptune Signs&Awnings Inc.",
+      "architect": "Jin Hwan Cho, RA · Youn Design Corp.",
+      "owner": "DALAN REAL ESTATE, LLC",
+      "ownerName": "James Glassman",
+      "permitAddress": "267 West 15 Street"
+    },
+    {
+      "date": "2025-02-19",
+      "expiredDate": "2025-08-20",
+      "jobType": "M01061617-I1-MS",
+      "jobFilingNumber": "M01061617-I1",
+      "workType": "Mechanical Systems",
+      "workOnFloor": "Floor Number(s) 1 through 1",
+      "status": "Signed-Off",
+      "description": "Providing pollution control precipitation for existing pizza oven exhaust duct",
+      "estimatedCost": 20000,
+      "contractor": "Perfect Efficiency Ac Inc.",
+      "architect": "Ramez Afify, PE · E4p Consulting Engineering PLLC",
+      "owner": "AGA REALTY LLC",
+      "ownerName": "Chelsea Ristorante",
+      "permitAddress": "108 8 Avenue"
+    },
+    {
+      "date": "2025-01-22",
+      "expiredDate": "2026-01-22",
+      "jobType": "M00771362-I1-PL",
+      "jobFilingNumber": "M00771362-I1",
+      "workType": "Plumbing",
+      "workOnFloor": "Basement/Sub-basement, Floor Number(s) 001 through 001",
+      "status": "Permit Issued",
+      "description": "HEREBY FILING FOR THE RELOCATION AND INSTALLATION OF PLUMBING FIXTURES. NO CHANGE TO USE OCCUPANCY OR EGRESS.",
+      "estimatedCost": 25000,
+      "contractor": "Gw Mechanical Corp.",
+      "architect": "Daniel Reeves, PE · Pdms Design Group",
+      "owner": "DALAN MANAGEMENT",
+      "ownerName": "Brandon Joy",
+      "permitAddress": "258 West 16 Street"
+    },
+    {
+      "date": "2025-01-14",
+      "expiredDate": "2025-02-01",
+      "jobType": "M01061617-I1-MS",
+      "jobFilingNumber": "M01061617-I1",
+      "workType": "Mechanical Systems",
+      "workOnFloor": "Floor Number(s) 1 through 1",
+      "status": "Signed-Off",
+      "description": "Providing pollution control precipitation for existing pizza oven exhaust duct",
+      "estimatedCost": 20000,
+      "contractor": "Perfect Efficiency Ac Inc.",
+      "architect": "Ramez Afify, PE · E4p Consulting Engineering PLLC",
+      "owner": "AGA REALTY LLC",
+      "ownerName": "Chelsea Ristorante",
+      "permitAddress": "108 8 Avenue"
+    }
+  ]
+}

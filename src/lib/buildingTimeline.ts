@@ -396,6 +396,11 @@ export interface RoomLineageStep {
 	name: string;
 	years: string | null;
 	current: boolean;
+	/**
+	 * Distinguishes a verified founding/opening span ('verified') or newly permitted opening ('new')
+	 * from a truncated rolling NYC observation window like DOHMH/Open Restaurants 2020+ ('observed').
+	 */
+	datePrecision?: 'verified' | 'observed' | 'new';
 	bayNote?: string | null;
 	replacedBy?: string | null;
 	source?: BuildingTenantItem['source'];
@@ -469,11 +474,118 @@ function formatCompactSpan(
 	return sameCentury ? `${start}–${String(end).slice(2)}` : `${start}–${end}`;
 }
 
+const ROLLING_OBSERVATION_SOURCES = new Set<BuildingTenantItem['source']>([
+	'DOHMH',
+	'OPEN_RESTAURANTS',
+	'DINING_OUT',
+	'DCWP',
+	'OATH',
+	'GOOGLE_PLACES'
+]);
+
+const OPENING_VERB_RE =
+	/\b(?:open(?:ed|s|ing)?|debut(?:ed|s)?|founded|established|launched|operating\s+since|in\s+business\s+since|serving\s+.*?\bsince|since)\b/i;
+
+const BUILDING_HISTORY_VERB_RE =
+	/\b(?:built|constructed|completed|erected|designed|acquired|purchased|bought|sold|landmark(?:ed)?|designated|rezoned)\b/i;
+
+/**
+ * Extracts a verified opening/founding year for an active tenant from editorial Timeline Highlights
+ * and/or the Field Note summary (e.g. "1997-04-21 | Balthazar opens at 80 Spring Street" or
+ * "Opened by restaurateur Keith McNally in April 1997"), while rejecting building-construction years.
+ */
+export function extractTenantOpeningYear(
+	tenantName: string | null | undefined,
+	storyBeats?: BuildingStoryBeat[] | null,
+	fieldNoteSummary?: string | null
+): number | null {
+	const name = (tenantName || '').trim();
+	const curYear = new Date().getFullYear();
+	const nameNorm = normTenantKey(name);
+	const significantTokens = name
+		.toLowerCase()
+		.replace(/[^a-z0-9\s]/g, ' ')
+		.split(/\s+/)
+		.filter((w) => w.length >= 4 && !['the', 'and', 'new', 'york', 'nyc', 'bar', 'cafe', 'restaurant', 'grill', 'pizza', 'pizzeria', 'bakery', 'shop', 'store'].includes(w));
+
+	const mentionsTenant = (text: string): boolean => {
+		if (!nameNorm) return false;
+		const textNorm = normTenantKey(text);
+		if (textNorm.includes(nameNorm)) return true;
+		if (significantTokens.length > 0) {
+			const low = text.toLowerCase();
+			return significantTokens.some((tok) => low.includes(tok));
+		}
+		return false;
+	};
+
+	const candidates: number[] = [];
+
+	// 1. Check Timeline Highlights (structured year + headline)
+	for (const beat of storyBeats || []) {
+		const hl = (beat.headline || '').trim();
+		if (!hl) continue;
+		if (BUILDING_HISTORY_VERB_RE.test(hl) && !OPENING_VERB_RE.test(hl)) continue;
+		if (!OPENING_VERB_RE.test(hl)) continue;
+		// Require tenant mention (or if headline is clearly about the restaurant opening without naming another tenant)
+		if (name && !mentionsTenant(hl)) continue;
+		const yrs = [...`${beat.year} ${hl}`.matchAll(/\b(18\d{2}|19\d{2}|20\d{2})\b/g)]
+			.map((m) => parseInt(m[1], 10))
+			.filter((y) => y >= 1850 && y <= curYear);
+		if (yrs.length > 0) {
+			candidates.push(Math.min(...yrs));
+		}
+	}
+
+	// 2. Check Field Note sentences for explicit opening/founding years
+	if (fieldNoteSummary) {
+		const sentences = fieldNoteSummary.split(/(?<=[.!?])\s+/);
+		for (const sent of sentences) {
+			if (!sent || (BUILDING_HISTORY_VERB_RE.test(sent) && !OPENING_VERB_RE.test(sent))) continue;
+			if (!OPENING_VERB_RE.test(sent)) continue;
+			// Match explicit patterns like "opened ... in April 1997", "operating since 1915", "since 1997"
+			const patterns = [
+				/\b(?:opened|debuted|founded|established|launched)\b[^.]{0,65}?\b(?:in\s+)?(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+)?(18\d{2}|19\d{2}|20\d{2})\b/gi,
+				/\b(?:operating|open|serving|at\s+this\s+(?:address|location|space)|here)\s+since\s+(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+)?(18\d{2}|19\d{2}|20\d{2})\b/gi
+			];
+			// Avoid misattributing a predecessor's or building's date: only accept sentences that either
+			// mention the tenant or use pronouns/generic terms ("The restaurant", "The bakery", "Opened by...")
+			// without saying "previously housed" / "formerly" / "before".
+			if (/\b(?:previously\s+housed|formerly\s+occupied|prior\s+tenant|operated\s+.*\s+until)\b/i.test(sent)) {
+				continue;
+			}
+			const hasTenantOrSubject =
+				!name ||
+				mentionsTenant(sent) ||
+				/^(?:opened|founded|established|debuted|launched|the\s+(?:restaurant|brasserie|bakery|cafe|bar|pizzeria|shop|store|boutique|deli|diner|establishment))\b/i.test(
+					sent.trim()
+				);
+			if (!hasTenantOrSubject) continue;
+			for (const re of patterns) {
+				let m: RegExpExecArray | null;
+				while ((m = re.exec(sent)) !== null) {
+					const y = parseInt(m[1], 10);
+					if (y >= 1850 && y <= curYear) {
+						candidates.push(y);
+					}
+				}
+			}
+		}
+	}
+
+	if (candidates.length === 0) return null;
+	return Math.min(...candidates);
+}
+
 /**
  * Builds a concise, chronological newest-first "Room Lineage" chain
  * (e.g., `Somssi (2026–) ← Acru (2024–26) ← Mermaid Mexicana (2022–24) ← Mermaid Oyster Bar (2019–21)`)
  * strictly respecting doorway (?space=) and shared-address (?tenant=) scopes so neighboring bays
  * (like Dante / Caffe Dante) never leak into another restaurant's lineage.
+ *
+ * Enforces dataset-truncation honesty: rolling observation feeds (DOHMH ~2020+, Open Restaurants 2020+)
+ * are never treated as founding dates unless anchored by an authoritative opening year or an immediately
+ * preceding closed tenant.
  */
 export function buildRoomLineage(opts: {
 	activeTenants: BuildingTenantItem[];
@@ -482,6 +594,8 @@ export function buildRoomLineage(opts: {
 	coTenants?: BuildingTenantItem[];
 	isExactSpace?: boolean;
 	maxFormer?: number;
+	storyBeats?: BuildingStoryBeat[] | null;
+	fieldNoteSummary?: string | null;
 }): RoomLineage | null {
 	const maxFormer = opts.maxFormer ?? 4;
 	const focusedName = (opts.focusedTenantName || '').trim();
@@ -557,20 +671,77 @@ export function buildRoomLineage(opts: {
 	});
 
 	const steps: RoomLineageStep[] = [];
+	let verifiedCurrentStartYear: number | null = null;
+	const latestFormerEndYear =
+		mergedFormer.length > 0
+			? Math.max(
+					...mergedFormer.map((f) => parseYearFromDate(f.lastDate || f.firstDate) || 0)
+				) || null
+			: null;
+
 	if (currentTenants.length > 0) {
 		const cur = currentTenants[0];
+		const extractedOpeningYr = extractTenantOpeningYear(
+			cur.name,
+			opts.storyBeats,
+			opts.fieldNoteSummary
+		);
+		const curFirstYr = parseYearFromDate(cur.firstDate) || parseYearFromDate(cur.lastDate);
+		const isRollingSource = ROLLING_OBSERVATION_SOURCES.has(cur.source);
+		const predecessorJustClosed = Boolean(
+			curFirstYr &&
+				latestFormerEndYear &&
+				latestFormerEndYear >= curFirstYr - 2 &&
+				latestFormerEndYear <= curFirstYr
+		);
+
+		let years: string | null = null;
+		let datePrecision: RoomLineageStep['datePrecision'] = 'observed';
+
+		if (extractedOpeningYr !== null && (!curFirstYr || extractedOpeningYr <= curFirstYr)) {
+			verifiedCurrentStartYear = extractedOpeningYr;
+			years = `${extractedOpeningYr}–`;
+			datePrecision = 'verified';
+		} else if (cur.awaitingInspection) {
+			if (curFirstYr) {
+				verifiedCurrentStartYear = curFirstYr;
+				years = `${curFirstYr}–`;
+				datePrecision = 'verified';
+			} else {
+				years = 'New';
+				datePrecision = 'new';
+			}
+		} else if (curFirstYr && (!isRollingSource || curFirstYr < 2019 || predecessorJustClosed)) {
+			verifiedCurrentStartYear = curFirstYr;
+			years = `${curFirstYr}–`;
+			datePrecision = 'verified';
+		} else {
+			// Truncated rolling window (e.g. DOHMH / Open Restaurants 2020+) with no verified founding year:
+			// show "Active" rather than inventing a fake founding year like "2020–now (6 yrs)".
+			years = null;
+			datePrecision = 'observed';
+		}
+
 		steps.push({
 			name: cur.name,
-			years: formatCompactSpan(cur.firstDate, cur.lastDate, true) || (cur.awaitingInspection ? 'New' : null),
+			years,
 			current: true,
+			datePrecision,
 			bayNote: cur.bayNote ?? null,
 			source: cur.source
 		});
 	} else if (focusedName) {
+		const extractedOpeningYr = extractTenantOpeningYear(
+			focusedName,
+			opts.storyBeats,
+			opts.fieldNoteSummary
+		);
+		if (extractedOpeningYr !== null) verifiedCurrentStartYear = extractedOpeningYr;
 		steps.push({
 			name: focusedName,
-			years: null,
-			current: true
+			years: extractedOpeningYr !== null ? `${extractedOpeningYr}–` : null,
+			current: true,
+			datePrecision: extractedOpeningYr !== null ? 'verified' : 'observed'
 		});
 	}
 
@@ -579,6 +750,7 @@ export function buildRoomLineage(opts: {
 			name: f.name,
 			years: formatCompactSpan(f.firstDate, f.lastDate, false),
 			current: false,
+			datePrecision: 'verified',
 			bayNote: f.bayNote ?? null,
 			replacedBy: f.replacedBy ?? null,
 			source: f.source,
@@ -595,7 +767,7 @@ export function buildRoomLineage(opts: {
 			: 'building_shared';
 
 	const allYears = [
-		...currentTenants.flatMap((t) => [parseYearFromDate(t.firstDate), parseYearFromDate(t.lastDate)]),
+		...(verifiedCurrentStartYear !== null ? [verifiedCurrentStartYear] : []),
 		...mergedFormer.slice(0, maxFormer).flatMap((t) => [parseYearFromDate(t.firstDate), parseYearFromDate(t.lastDate)])
 	].filter((y): y is number => y !== null);
 	const earliestYear = allYears.length > 0 ? Math.min(...allYears) : null;

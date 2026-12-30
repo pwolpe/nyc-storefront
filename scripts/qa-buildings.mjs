@@ -15,12 +15,13 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
 
 const ROOT = process.cwd();
 const GOLDEN_PATH = path.join(ROOT, 'scripts/qa-golden-buildings.json');
-const SHOTS_DIR = path.join(ROOT, 'tmp-qa-shots');
+export const SHOTS_DIR = path.join(ROOT, 'tmp-qa-shots');
 
 const args = process.argv.slice(2);
 const flagVal = (name) => {
@@ -34,8 +35,74 @@ const SAVE_SHOTS = args.includes('--shots');
 const DANGLING_CITE_RE =
 	/\b(?:as\s+(?:detailed|reported|listed|noted|shown|seen)|matching\s+records)\s+(?:on|by|via)\.|(?:according\s+to|per|via)\s+(?:and|or)\./i;
 const FLOWERY_CLICHE_RE =
-	/\b(?:standing\s+proudly|boasts\b|nestled\b|vibrant\b|charming\b|bustling\b|timeless\b|beloved\b)\b/i;
+	/\b(?:standing\s+proudly|boasts?\b|boasting\b|nestled\b|vibrant\b|charming\b|bustling\b|timeless\b|beloved\b|iconic\b|rich\s+(?:history|tradition)|long-running\s+tradition)\b/i;
 const TEMPLATE_LEAK_RE = /\b(?:undefined|NaN)\b|\[object Object\]/;
+const GENERIC_PLACEHOLDER_STOP_RE =
+	/^(?:industrial|commercial|unknown|retail|storefront|restaurant|business|vacant|empty|other|none|n\/a)$/i;
+
+function foldAlphaNum(s) {
+	return (s || '')
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Extracts an explicit earlier opening/founding year for `tenantName` cited in the page's
+ * Field Note or Timeline Highlights (ignoring building-construction years).
+ */
+function findCitedOpeningYear(tenantName, fieldNoteText, beatRows) {
+	const curYear = new Date().getFullYear();
+	const normName = foldAlphaNum(tenantName);
+	const tokens = (tenantName || '')
+		.toLowerCase()
+		.replace(/[^a-z0-9\s]/g, ' ')
+		.split(/\s+/)
+		.filter((w) => w.length >= 4 && !['the', 'and', 'new', 'york', 'nyc', 'bar', 'cafe', 'restaurant', 'grill', 'pizza', 'pizzeria', 'bakery', 'shop', 'store'].includes(w));
+
+	const mentions = (txt) => {
+		if (!normName) return false;
+		if (foldAlphaNum(txt).includes(normName)) return true;
+		const low = (txt || '').toLowerCase();
+		return tokens.length > 0 && tokens.some((t) => low.includes(t));
+	};
+
+	const openVerbRe = /\b(?:open(?:ed|s|ing)?|debut(?:ed|s)?|founded|established|launched|operating\s+since|since)\b/i;
+	const bldgOnlyRe = /\b(?:built|constructed|completed|erected|designed|acquired|purchased|sold)\b/i;
+	const years = [];
+
+	for (const row of beatRows || []) {
+		const combined = `${row.year} ${row.text}`;
+		if (bldgOnlyRe.test(row.text) && !openVerbRe.test(row.text)) continue;
+		if (!openVerbRe.test(row.text) || !mentions(row.text)) continue;
+		for (const m of combined.matchAll(/\b(18\d{2}|19\d{2}|20\d{2})\b/g)) {
+			const y = parseInt(m[1], 10);
+			if (y >= 1850 && y <= curYear) years.push(y);
+		}
+	}
+
+	for (const sent of (fieldNoteText || '').split(/(?<=[.!?])\s+/)) {
+		if (!sent || (bldgOnlyRe.test(sent) && !openVerbRe.test(sent))) continue;
+		if (/\b(?:previously\s+housed|formerly\s+occupied|prior\s+tenant|operated\s+.*\s+until)\b/i.test(sent)) continue;
+		const subjectOk =
+			mentions(sent) ||
+			/^(?:opened|founded|established|debuted|launched|the\s+(?:restaurant|brasserie|bakery|cafe|bar|pizzeria|shop|store|boutique|deli|diner|establishment))\b/i.test(sent.trim());
+		if (!subjectOk) continue;
+		const pats = [
+			/\b(?:opened|debuted|founded|established|launched)\b[^.]{0,65}?\b(?:in\s+)?(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+)?(18\d{2}|19\d{2}|20\d{2})\b/gi,
+			/\b(?:operating|open|serving|at\s+this\s+(?:address|location|space)|here)\s+since\s+(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+)?(18\d{2}|19\d{2}|20\d{2})\b/gi
+		];
+		for (const re of pats) {
+			for (const m of sent.matchAll(re)) {
+				const y = parseInt(m[1], 10);
+				if (y >= 1850 && y <= curYear) years.push(y);
+			}
+		}
+	}
+
+	return years.length > 0 ? Math.min(...years) : null;
+}
 
 function parseBeatYearKey(label) {
 	const raw = (label || '').trim();
@@ -70,7 +137,7 @@ function hasUnmatchedClosingParen(text) {
 	return false;
 }
 
-function resolveChromeExecutable() {
+export function resolveChromeExecutable() {
 	if (process.env.PLAYWRIGHT_CHROME_PATH && fs.existsSync(process.env.PLAYWRIGHT_CHROME_PATH)) {
 		return process.env.PLAYWRIGHT_CHROME_PATH;
 	}
@@ -105,7 +172,7 @@ async function waitForHealth(baseUrl, timeoutMs = 20000) {
 	return false;
 }
 
-async function startLocalProdServer(port = 4179) {
+export async function startLocalProdServer(port = 4179) {
 	const buildEntry = path.join(ROOT, 'build/index.js');
 	if (!fs.existsSync(buildEntry)) {
 		throw new Error('Missing build/index.js — run `npm run build` first (or pass `--url http://localhost:5173`).');
@@ -169,7 +236,9 @@ async function checkGridForOrphanLastRow(page, selector) {
 	}, selector);
 }
 
-async function auditCase(browser, baseUrl, item) {
+export async function auditCase(browser, baseUrl, item, opts = {}) {
+	const saveShots = opts.saveShots ?? SAVE_SHOTS;
+	const shotsDir = opts.shotsDir ?? SHOTS_DIR;
 	const failures = [];
 	const warnings = [];
 	const fullUrl = `${baseUrl}${item.path}`;
@@ -296,7 +365,7 @@ async function auditCase(browser, baseUrl, item) {
 				const noteText = await storyBox.innerText();
 				const cliche = noteText.match(FLOWERY_CLICHE_RE);
 				if (cliche) {
-					warnings.push(`Field Note cliché detected (AGENTS.md Rule #2): "${cliche[0]}"`);
+					failures.push(`Field Note cliché detected (AGENTS.md Rule #2): "${cliche[0]}"`);
 				}
 				if (hasUnmatchedClosingParen(noteText)) {
 					failures.push('Field Note contains an unmatched stray closing parenthesis ")"');
@@ -325,6 +394,121 @@ async function auditCase(browser, baseUrl, item) {
 			for (const bt of beatTexts) {
 				if (hasUnmatchedClosingParen(bt)) {
 					failures.push(`Timeline Highlight contains an unmatched stray closing paren: "${bt}"`);
+				}
+				const beatCliche = bt.match(FLOWERY_CLICHE_RE);
+				if (beatCliche) {
+					failures.push(`Timeline Highlight cliché detected (AGENTS.md Rule #2): "${beatCliche[0]}"`);
+				}
+			}
+
+			// 4c. UNIVERSAL "ONE PAGE, ONE STORY" INVARIANTS (run on EVERY building page — zero hardcoding!)
+			const lineageStops = await page
+				.evaluate(() => {
+					const items = [...document.querySelectorAll('.htb-rail .htb-stop:not(.is-historic)')];
+					return items.map((el) => ({
+						name: (el.querySelector('.htb-stop-name')?.textContent || '').trim(),
+						sub: (el.querySelector('.htb-stop-sub')?.textContent || '').trim(),
+						current: el.classList.contains('is-current')
+					}));
+				})
+				.catch(() => []);
+
+			if (lineageStops.length > 0) {
+				const curStop = lineageStops.find((s) => s.current) || null;
+				const normCur = curStop ? foldAlphaNum(curStop.name) : '';
+
+				// (i) No generic placeholder stops & no self-predecessor variants (e.g. "Balthazar-Baker" before "Balthazar")
+				for (const st of lineageStops) {
+					if (st.current) continue;
+					if (GENERIC_PLACEHOLDER_STOP_RE.test(st.name)) {
+						failures.push(`Universal invariant: generic placeholder stop "${st.name}" in WHAT USED TO BE HERE`);
+					}
+					const normStop = foldAlphaNum(st.name);
+					if (
+						normCur.length >= 6 &&
+						normStop.length >= 6 &&
+						(normStop === normCur || normStop.startsWith(normCur) || normCur.startsWith(normStop))
+					) {
+						failures.push(
+							`Universal invariant: active tenant self-duplicate "${st.name}" shown as former predecessor of "${curStop.name}"`
+						);
+					}
+				}
+
+				// (ii) Cross-card opening-year agreement: Field Note / Highlights founding year vs Room Lineage start year
+				if (curStop) {
+					const curYearsMatch = curStop.sub.match(/\b(18\d{2}|19\d{2}|20\d{2})\b/);
+					const curStartYr = curYearsMatch ? parseInt(curYearsMatch[1], 10) : null;
+					const fnSummaryText = await page.locator('.story-box .fn-summary').first().innerText().catch(() => '');
+					const beatRows = beatYears.map((y, idx) => ({ year: y, text: beatTexts[idx] || '' }));
+					const citedOpeningYr = findCitedOpeningYear(curStop.name, fnSummaryText, beatRows);
+
+					if (curStartYr && citedOpeningYr && curStartYr > citedOpeningYr + 1) {
+						failures.push(
+							`Universal date contradiction: Field Note/Highlights say "${curStop.name}" opened in ${citedOpeningYr}, but WHAT USED TO BE HERE shows "${curStop.sub}"`
+						);
+					}
+					// Catch duplicate "New New" formatting bugs
+					if (/\bNew\s+New\b/i.test(curStop.sub)) {
+						failures.push(`Duplicate tenure label in Room Lineage: "${curStop.sub}"`);
+					}
+				}
+			}
+
+			// (iii) Focused-doorway scope isolation: when ?space= or ?tenant= selects one Bay Map tile,
+			//       sibling-only doorway tenants must NEVER leak into Spotlight lineage / era chips.
+			const isScopedUrl = /[?&](?:space|tenant)=/i.test(item.path);
+			if (isScopedUrl) {
+				const bayScopeLeak = await page
+					.evaluate(() => {
+						const activeTile = document.querySelector('.bay-map .bm-tile.active');
+						const spotlight = document.querySelector('.storefront-spotlight');
+						if (!activeTile || !spotlight) return null;
+						const activeText = (activeTile.textContent || '').toLowerCase();
+						const spotLineageText = (
+							spotlight.querySelector('.htb-rail-wrap, .era-section')?.textContent || ''
+						).toLowerCase();
+						if (!spotLineageText) return null;
+						const ignoreRe =
+							/^(?:commercial bay|vacant|evicted|new permit|dob review|plans approved|active permit|for lease|side doorway|main doorway|buildout|sign plans)$/i;
+						const siblingTiles = [
+							...document.querySelectorAll('.bay-map .bm-street:not(.is-lotwide) .bm-tile:not(.active)')
+						];
+						const leaks = [];
+						for (const tile of siblingTiles) {
+							const tenantEl = tile.querySelector('.bm-tenant, .bm-sub');
+							const raw = (tenantEl?.textContent || '').split('·')[0].replace(/\s*\+\d+$/, '').trim();
+							if (!raw || raw.length < 5 || ignoreRe.test(raw)) continue;
+							const low = raw.toLowerCase();
+							if (activeText.includes(low)) continue; // shared tenant across bays is fine
+							if (spotLineageText.includes(low)) {
+								leaks.push(raw);
+							}
+						}
+						return leaks.length > 0 ? leaks : null;
+					})
+					.catch(() => null);
+				if (bayScopeLeak && bayScopeLeak.length > 0) {
+					failures.push(
+						`Universal scope leak: sibling-doorway tenant(s) [${bayScopeLeak.join(', ')}] leaked into focused doorway Spotlight`
+					);
+				}
+			}
+
+			// (iv) Status coherence: never show bare "Now open" verdict next to an unexplained active For Lease card
+			const verdictText = (await page.locator('.story-box .fn-verdict').first().innerText().catch(() => '')).trim();
+			const hasVisibleForLease = await page
+				.locator('.lx-card, .lease-card')
+				.filter({ hasText: /For Lease|Asking Rent/i })
+				.first()
+				.isVisible()
+				.catch(() => false);
+			if (/^now\s+open$/i.test(verdictText) && hasVisibleForLease) {
+				const fnText = (await page.locator('.story-box .fn-summary').first().innerText().catch(() => '')).toLowerCase();
+				if (!/\b(?:for lease|listing|sublease|available|bay|bays|storefronts|turnover|partial)\b/.test(fnText)) {
+					failures.push(
+						'Universal status contradiction: Field Note verdict is bare "Now open" alongside an active For Lease card without explaining multi-bay split or turnover'
+					);
 				}
 			}
 
@@ -408,7 +592,7 @@ async function auditCase(browser, baseUrl, item) {
 				}
 			}
 
-			// 8. Promoted Stacking Plan + Condo / KPI orphan-row layout invariants
+			// 8. Promoted Stacking Plan + universal KPI/Comps orphan-row layout invariant
 			if (item.expectPromotedStackingPlan) {
 				const stackingVisible = await page
 					.locator('.stacking-wrap, .sp-card, .kpi-strip')
@@ -421,11 +605,9 @@ async function auditCase(browser, baseUrl, item) {
 					);
 				}
 			}
-			if (item.expectNoOrphanKpi) {
-				const kpiOrphans = await checkGridForOrphanLastRow(page, '.kpi-strip');
-				const compOrphans = await checkGridForOrphanLastRow(page, '.comps-grid');
-				failures.push(...kpiOrphans, ...compOrphans);
-			}
+			const kpiOrphans = await checkGridForOrphanLastRow(page, '.kpi-strip');
+			const compOrphans = await checkGridForOrphanLastRow(page, '.comps-grid');
+			failures.push(...kpiOrphans, ...compOrphans);
 
 			// 9. Ownership & Money tab (ACRIS parties) check when requested
 			if (item.checkOwnershipTabText) {
@@ -442,9 +624,9 @@ async function auditCase(browser, baseUrl, item) {
 		}
 
 		// 10. Save desktop screenshot on --shots or failure
-		if (SAVE_SHOTS || failures.length > 0) {
-			fs.mkdirSync(SHOTS_DIR, { recursive: true });
-			await page.screenshot({ path: path.join(SHOTS_DIR, `${item.id}-desktop.png`), fullPage: false });
+		if (saveShots || failures.length > 0) {
+			fs.mkdirSync(shotsDir, { recursive: true });
+			await page.screenshot({ path: path.join(shotsDir, `${item.id}-desktop.png`), fullPage: false });
 		}
 
 		// 11. Mobile viewport (390x844) overflow check
@@ -520,7 +702,9 @@ async function main() {
 	process.exit(totalFailures > 0 ? 1 : 0);
 }
 
-main().catch((err) => {
-	console.error(err);
-	process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+	main().catch((err) => {
+		console.error(err);
+		process.exit(1);
+	});
+}

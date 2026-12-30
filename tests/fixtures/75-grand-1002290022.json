@@ -1,0 +1,264 @@
+{
+  "bbl": "1002290022",
+  "address": "75 Grand Street",
+  "borough": "Manhattan",
+  "dofHistory": [
+    {
+      "year": 2025,
+      "total": 5,
+      "vacant": 0,
+      "occupied": 5,
+      "units": [
+        {
+          "address": "79 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "75 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "85 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "83 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "81 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        }
+      ]
+    },
+    {
+      "year": 2024,
+      "total": 5,
+      "vacant": 0,
+      "occupied": 5,
+      "units": [
+        {
+          "address": "75 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "83 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "81 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "85 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "79 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        }
+      ]
+    },
+    {
+      "year": 2023,
+      "total": 5,
+      "vacant": 0,
+      "occupied": 5,
+      "units": [
+        {
+          "address": "75 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2023-12-31"
+        },
+        {
+          "address": "75 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2023-12-31"
+        },
+        {
+          "address": "75 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2023-12-31"
+        },
+        {
+          "address": "75 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2023-12-31"
+        },
+        {
+          "address": "75 Grand Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2023-12-31"
+        }
+      ]
+    }
+  ],
+  "tenants": [
+    {
+      "name": "Team Gallery",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2013-02-13",
+      "lastDate": "2013-10-30",
+      "inspections": 0,
+      "address": "83 Grand St",
+      "addresses": [
+        "83 Grand St"
+      ]
+    },
+    {
+      "name": "Jose Freire Team Gallery",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2008-07-03",
+      "lastDate": "2009-06-18",
+      "inspections": 0,
+      "address": "83 Grand St",
+      "addresses": [
+        "83 Grand St"
+      ]
+    }
+  ],
+  "permits": [
+    {
+      "date": "2026-11-30",
+      "expiredDate": "2027-04-01",
+      "jobType": "M01457758-S1-GC",
+      "jobFilingNumber": "M01457758-S1",
+      "workType": "General Construction",
+      "workOnFloor": "Floor Number(s) 1 through 1",
+      "status": "Permit Issued",
+      "description": "construction of interior partitions, ceilings, floors, doors and frames all as shown on plan filed herewith",
+      "estimatedCost": 450000,
+      "contractor": "Capital Improvement Servi",
+      "architect": "David Stern Architecture",
+      "owner": "GRAND LOFT CORPORATION",
+      "ownerName": "Sam O'Donahue",
+      "permitAddress": "31 1/2 Greene Street"
+    },
+    {
+      "date": "2026-11-16",
+      "expiredDate": "2027-01-04",
+      "jobType": "M01488687-I1-SC",
+      "jobFilingNumber": "M01488687-I1",
+      "workType": "Suspended Scaffold",
+      "workOnFloor": null,
+      "status": "Permit Issued",
+      "description": "Suspended Scaffold for Facade Restoration as Shown on Plans",
+      "estimatedCost": null,
+      "contractor": "Jc Santana Contracting Co",
+      "architect": "Michael Walsh, PE · Pcs Engineering",
+      "owner": "NICHE WATERPROOFING LLC",
+      "ownerName": "Mordechai Nacca",
+      "permitAddress": "85 Grand Street"
+    },
+    {
+      "date": "2026-10-14",
+      "expiredDate": "2027-04-01",
+      "jobType": "M01457758-I1-GC",
+      "jobFilingNumber": "M01457758-I1",
+      "workType": "General Construction",
+      "workOnFloor": "Cellar, Floor Number(s) 1 through 1",
+      "status": "Permit Issued",
+      "description": "Demolition of interior partitions, partial floors and partial ceilings all as shown on drawings filed herewith. no change in use, egress or occupancy under this application.",
+      "estimatedCost": 90000,
+      "contractor": "Capital Improvement Servi",
+      "architect": "David Stern Architecture",
+      "owner": "GRAND LOFT CORPORATION",
+      "ownerName": "Sam O'Donahue",
+      "permitAddress": "31 1/2 Greene Street"
+    },
+    {
+      "date": "2026-10-01",
+      "expiredDate": null,
+      "jobType": "M01447060-I1",
+      "jobFilingNumber": "M01447060-I1",
+      "workType": "Alteration",
+      "workOnFloor": null,
+      "status": "Under DOB Review",
+      "description": "Filed Alteration — Chief Plan Examiner/ Assistant Chief Plan Examiner Review at NYC DOB.",
+      "estimatedCost": null,
+      "contractor": null,
+      "architect": "Jc Santana Contracting Co",
+      "owner": "",
+      "ownerName": null,
+      "permitAddress": "85 Grand Street",
+      "isPendingFiling": true
+    },
+    {
+      "date": "2026-09-21",
+      "expiredDate": null,
+      "jobType": "M00849869-P2",
+      "jobFilingNumber": "M00849869-P2",
+      "workType": "Signage",
+      "workOnFloor": "Facade",
+      "status": "Plans Approved (Pre-Permit)",
+      "description": "Filed Facade Alteration (Signage) — Plans approved by NYC DOB; work permit not yet pulled.",
+      "estimatedCost": 1275,
+      "contractor": null,
+      "architect": "David Stern Architecture",
+      "owner": "",
+      "ownerName": null,
+      "permitAddress": "81 Grand Street",
+      "isPendingFiling": true
+    },
+    {
+      "date": "2026-09-16",
+      "expiredDate": "2027-07-15",
+      "jobType": "M01366158-S1-ST",
+      "jobFilingNumber": "M01366158-S1",
+      "workType": "Structural",
+      "workOnFloor": "Floor Number(s) 01 through 01",
+      "status": "Permit Issued",
+      "description": "Interior structural installation",
+      "estimatedCost": 10000,
+      "contractor": "Opc Management Inc.",
+      "architect": "Ivan Luk, PE · Ivan Design Eng. Analysis, PLLC",
+      "owner": "GRAND LOFT CORPORATION",
+      "ownerName": "Sam O'Donahue",
+      "permitAddress": "79 Grand Street"
+    }
+  ]
+}

@@ -1,0 +1,327 @@
+{
+  "bbl": "1004830017",
+  "address": "524 Broadway",
+  "borough": "Manhattan",
+  "dofHistory": [
+    {
+      "year": 2025,
+      "total": 2,
+      "vacant": 0,
+      "occupied": 2,
+      "units": [
+        {
+          "address": "68 Crosby Street",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "524 Broadway",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        }
+      ]
+    },
+    {
+      "year": 2024,
+      "total": 2,
+      "vacant": 0,
+      "occupied": 2,
+      "units": [
+        {
+          "address": "524 Broadway",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        },
+        {
+          "address": "524 Broadway",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": null
+        }
+      ]
+    },
+    {
+      "year": 2023,
+      "total": 2,
+      "vacant": 0,
+      "occupied": 2,
+      "units": [
+        {
+          "address": "524 Broadway",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2025-01-15"
+        },
+        {
+          "address": "524 Broadway",
+          "vacant": false,
+          "activity": "Commercial",
+          "construction": false,
+          "leaseExpiry": "2025-03-31"
+        }
+      ]
+    }
+  ],
+  "tenants": [
+    {
+      "name": "Balthazar",
+      "category": "French",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2024-05-03",
+      "lastDate": "2026-11-10",
+      "inspections": 8,
+      "healthGrade": "A",
+      "healthGradeDate": "2026-11-10",
+      "address": "80 Spring St",
+      "addresses": [
+        "80 Spring St",
+        "80-82 Spring St"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Humphreys Bakery",
+      "category": "Stoop Line Stand",
+      "source": "DCWP",
+      "status": "active",
+      "firstDate": "2026-07-27",
+      "lastDate": "2026-07-27",
+      "inspections": 0,
+      "address": "80 Spring St",
+      "addresses": [
+        "80 Spring St"
+      ]
+    },
+    {
+      "name": "Balthazar Bakery",
+      "category": "Bakery Products/Desserts",
+      "source": "DOHMH",
+      "status": "active",
+      "firstDate": "2020-07-14",
+      "lastDate": "2025-11-19",
+      "inspections": 6,
+      "healthGrade": "A",
+      "healthGradeDate": "2025-11-19",
+      "address": "80 Spring St",
+      "addresses": [
+        "80 Spring St"
+      ],
+      "awaitingInspection": false
+    },
+    {
+      "name": "Balthazar-Baker",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2022-12-17",
+      "lastDate": "2022-12-18",
+      "inspections": 0,
+      "address": "80 Spring St",
+      "addresses": [
+        "80 Spring St"
+      ]
+    },
+    {
+      "name": "Brend Restoration",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2017-07-06",
+      "lastDate": "2022-07-06",
+      "inspections": 0,
+      "address": "68 Spring St",
+      "addresses": [
+        "68 Spring St"
+      ]
+    },
+    {
+      "name": "Balthazar Restaurant",
+      "category": "Restaurant (Outdoor Dining Archive)",
+      "source": "OPEN_RESTAURANTS",
+      "status": "former",
+      "firstDate": "2020-07-14",
+      "lastDate": "2021-05-12",
+      "inspections": 0,
+      "address": "80 Spring St",
+      "addresses": [
+        "80 Spring St"
+      ],
+      "healthGrade": null,
+      "healthGradeDate": null,
+      "awaitingInspection": false
+    },
+    {
+      "name": "Brend Renovation",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2015-06-03",
+      "lastDate": "2017-03-31",
+      "inspections": 0,
+      "address": "524 Broadway",
+      "addresses": [
+        "524 Broadway"
+      ]
+    },
+    {
+      "name": "Banana Republic 8433",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2010-06-01",
+      "lastDate": "2011-01-06",
+      "inspections": 0,
+      "address": "528 Broadway",
+      "addresses": [
+        "528 Broadway"
+      ]
+    },
+    {
+      "name": "Scholastic",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2006-11-08",
+      "lastDate": "2007-11-28",
+      "inspections": 0,
+      "address": "524 Broadway",
+      "addresses": [
+        "524 Broadway"
+      ]
+    },
+    {
+      "name": "Iramo Shoes",
+      "category": "Retail / Apparel",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2005-08-03",
+      "lastDate": "2005-08-03",
+      "inspections": 0,
+      "address": "86 Spring St",
+      "addresses": [
+        "86 Spring St"
+      ]
+    },
+    {
+      "name": "Cheong Mei",
+      "category": "Storefront Business",
+      "source": "OATH",
+      "status": "former",
+      "firstDate": "2004-05-13",
+      "lastDate": "2004-05-13",
+      "inspections": 0,
+      "address": "524 Broadway",
+      "addresses": [
+        "524 Broadway"
+      ]
+    }
+  ],
+  "permits": [
+    {
+      "date": "2026-09-29",
+      "expiredDate": "2027-07-01",
+      "jobType": "M01364089-I1-MS",
+      "jobFilingNumber": "M01364089-I1",
+      "workType": "Mechanical Systems",
+      "workOnFloor": "Floor Number(s) 7 through 7",
+      "status": "Permit Issued",
+      "description": "MECHANICAL MODIFICATIONS TAKING PLACE ON THE 7TH FLOOR AS PER PLANS FILED HEREWITH. NO CHANGE IN USE, EGRESS, OR OCCUPANCY.",
+      "estimatedCost": 424992,
+      "contractor": "John Gallin & Son, Inc.",
+      "architect": "Douglas Mass, PE · Cosentini Associates",
+      "owner": "CANNON HILL CAPITAL PARTNERS",
+      "ownerName": "Gregory Mead",
+      "permitAddress": "524 Broadway"
+    },
+    {
+      "date": "2026-09-22",
+      "expiredDate": "2027-02-19",
+      "jobType": "M01364117-I1-PL",
+      "jobFilingNumber": "M01364117-I1",
+      "workType": "Plumbing",
+      "workOnFloor": "Floor Number(s) 7 through 7",
+      "status": "Permit Issued",
+      "description": "PLUMBING MODIFICATIONS TAKING PLACE ON 7TH FLOOR AS PER PLANS FILED HEREWITH. NO CHANGE IN USE, EGRESS, OR OCCUPANCY.",
+      "estimatedCost": 72995,
+      "contractor": "S.B.A. Plumbing Corp.",
+      "architect": "Douglas Mass, PE · Cosentini Associates",
+      "owner": "CANNON HILL CAPITAL PARTNERS",
+      "ownerName": "Gregory Mead",
+      "permitAddress": "524 Broadway"
+    },
+    {
+      "date": "2026-09-21",
+      "expiredDate": "2027-02-03",
+      "jobType": "M01364125-I1-EW-SP",
+      "jobFilingNumber": "M01364125-I1",
+      "workType": "Sprinklers",
+      "workOnFloor": "Floor Number(s) 7 through 7",
+      "status": "Permit Issued",
+      "description": "SPRINKLER MODIFICATIONS TAKING PLACE ON 7TH FLOOR AS PER PLANS FILED HEREWITH. NO CHANGE IN USE, EGRESS, OR OCCUPANCY.",
+      "estimatedCost": 62458,
+      "contractor": "Bedrock Mechanical Inc.",
+      "architect": "Douglas Mass, PE · Cosentini Associates",
+      "owner": "CANNON HILL CAPITAL PARTNERS",
+      "ownerName": "Gregory Mead",
+      "permitAddress": "524 Broadway"
+    },
+    {
+      "date": "2026-09-08",
+      "expiredDate": "2027-07-01",
+      "jobType": "M01362043-I1-GC",
+      "jobFilingNumber": "M01362043-I1",
+      "workType": "General Construction",
+      "workOnFloor": "Floor Number(s) 7 through 7",
+      "status": "Permit Issued",
+      "description": "GENERAL CONSTRUCTION TAKING PLACE ON 7TH  FLOOR AS SHOWN ON DRAWINGS SUBMITTED HEREWITH. NO CHANGE IN USE, EGRESS, OR OCCUPANCY.",
+      "estimatedCost": 1693554,
+      "contractor": "John Gallin & Son, Inc.",
+      "architect": "Fogarty Finger Architecture PLLC",
+      "owner": "CANNON HILL CAPITAL PARTNERS",
+      "ownerName": "Gregory Mead",
+      "permitAddress": "524 Broadway"
+    },
+    {
+      "date": "2026-08-28",
+      "expiredDate": null,
+      "jobType": "M01169873-P1",
+      "jobFilingNumber": "M01169873-P1",
+      "workType": "Mechanical",
+      "workOnFloor": "Floor Number(s) 001 through 002",
+      "status": "Plans Approved (Pre-Permit)",
+      "description": "Filed Floor Number(s) 001 through 002 Alteration (Mechanical) — Plans approved by NYC DOB; work permit not yet pulled.",
+      "estimatedCost": 600000,
+      "contractor": null,
+      "architect": "Joseph Delpozzo, PE · Meyers+ Engineers",
+      "owner": "",
+      "ownerName": null,
+      "permitAddress": "524 Broadway",
+      "isPendingFiling": true
+    },
+    {
+      "date": "2025-10-27",
+      "expiredDate": "2026-06-30",
+      "jobType": "M01292945-I1-SG",
+      "jobFilingNumber": "M01292945-I1",
+      "workType": "Sign",
+      "workOnFloor": "Facade",
+      "status": "Signed-Off",
+      "description": "ERECT A NON-ILLUMINATED BUSINESS ACCESSORY FLAG ON EXISTING POLES. NO CHANGE IN USE, EGRESS, OR OCCUPANCY.",
+      "estimatedCost": 924,
+      "contractor": "Mauceri Sign Systems LLC",
+      "architect": "Israel Wertentheil, RA · Iw Architecture, PLLC",
+      "owner": "PR",
+      "ownerName": "Chris Masotto",
+      "permitAddress": "524 Broadway"
+    }
+  ]
+}
