@@ -413,14 +413,13 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 	},
 	dining_press: {
 		id: 'dining_press',
-		name: 'NYC Dining Reviews & Reservations (Outbound Deep Links)',
+		name: 'Dining Press & Guides',
 		shortName: 'Press & Guides',
-		agency: 'NY Times, The Infatuation, Eater NY, Grub Street, The New Yorker, Resy/OpenTable/Tock',
-		cadence: 'On-demand link index (cached)',
+		agency: 'NYC Dining Critics & Guides',
+		cadence: 'Cached live lookup',
 		trustTier: 'live_signal',
-		caveat: 'Direct outbound links discovered via search index only (no article scraping, scores, or excerpts stored).',
 		aboutGroup: 'tenants',
-		aboutLabel: 'NYC Dining Review & Reservation Deep Links (NYT, Infatuation, Eater, Grub Street, New Yorker, Resy)'
+		aboutLabel: 'NYC Dining Reviews & Reservations (NYT, Infatuation, Eater, Grub Street, New Yorker, Resy)'
 	},
 	sidewalk_cafes: {
 		id: 'sidewalk_cafes',

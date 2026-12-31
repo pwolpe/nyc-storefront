@@ -157,6 +157,6 @@
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",
     "isStaticPage": true,
-    "mustIncludeText": ["Recorded Parties", "Pre-Permit Job Filings", "NYC Dining Review & Reservation Deep Links"]
+    "mustIncludeText": ["Recorded Parties", "Pre-Permit Job Filings", "NYC Dining Reviews & Reservations"]
   }
 ]

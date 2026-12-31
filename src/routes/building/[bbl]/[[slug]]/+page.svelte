@@ -5177,13 +5177,7 @@
 								target="_blank"
 								rel="noopener noreferrer"
 								class="rf-link rf-book"
-								use:cite={{
-									source: 'dining_press',
-									field: `Reservations · ${activeDiningPress.booking.label}`,
-									detail: `Book ${featuredName} on ${activeDiningPress.booking.label}`,
-									href: activeDiningPress.booking.url,
-									hrefLabel: `Open on ${activeDiningPress.booking.label} ↗`
-								}}
+								title="Book {featuredName} on {activeDiningPress.booking.label}"
 							>
 								{activeDiningPress.booking.label} ↗
 							</a>
@@ -5221,14 +5215,7 @@
 									rel="noopener noreferrer"
 									class="pg-link"
 									class:is-nyt={item.source === 'nytimes'}
-									use:cite={{
-										source: 'dining_press',
-										field: `${item.label} · ${item.kindLabel}`,
-										detail: item.title,
-										asOf: item.publishedAt ? formatMonthYear(item.publishedAt) : undefined,
-										href: item.url,
-										hrefLabel: `Read on ${item.label} ↗`
-									}}
+									title="{item.title}{item.publishedAt ? ` (${formatMonthYear(item.publishedAt)})` : ''}"
 								>
 									<span>{item.label}</span>
 									<span class="pg-arr" aria-hidden="true">↗</span>
@@ -5936,14 +5923,7 @@
 														rel="noopener noreferrer"
 														class="pg-link"
 														class:is-nyt={item.source === 'nytimes'}
-														use:cite={{
-															source: 'dining_press',
-															field: `${item.label} · ${item.kindLabel}`,
-															detail: item.title,
-															asOf: item.publishedAt ? formatMonthYear(item.publishedAt) : undefined,
-															href: item.url,
-															hrefLabel: `Read on ${item.label} ↗`
-														}}
+														title="{item.title}{item.publishedAt ? ` (${formatMonthYear(item.publishedAt)})` : ''}"
 													>
 														<span>{item.label}</span>
 														<span class="pg-arr" aria-hidden="true">↗</span>
@@ -5970,13 +5950,7 @@
 												target="_blank"
 												rel="noopener noreferrer"
 												class="sfr-btn"
-												use:cite={{
-													source: 'dining_press',
-													field: `Reservations · ${activeDiningPress.booking.label}`,
-													detail: `Book ${featuredName} on ${activeDiningPress.booking.label}`,
-													href: activeDiningPress.booking.url,
-													hrefLabel: `Open on ${activeDiningPress.booking.label} ↗`
-												}}
+												title="Book {featuredName} on {activeDiningPress.booking.label}"
 											>
 												{activeDiningPress.booking.label} ↗
 											</a>
