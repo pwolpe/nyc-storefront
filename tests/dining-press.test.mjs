@@ -368,3 +368,122 @@ test('skips national chains with zero network calls and never invokes scrape or 
 	assert.equal(res.instagram, 'https://www.instagram.com/somssinyc/');
 	assert.equal(buildDiningPressQuery({ name: 'Diljān', borough: 'Brooklyn', category: 'Bakery' }), '"Diljān" Brooklyn New York bakery review');
 });
+
+test('Decision 2 anti-slop filter keeps NYT pinned first, picks critic review over brief, drops low-value slop, and triggers NYT-crowding guide supplement', async () => {
+	const calls = [];
+	const res = await lookupDiningPressLinks(
+		{ name: 'Balthazar', borough: 'Manhattan', category: 'French' },
+		{
+			apiKey: 'test-key',
+			fetchImpl: async (url, init) => {
+				const body = JSON.parse(String(init?.body || '{}'));
+				calls.push({ url: String(url), body });
+				if (calls.length === 1) {
+					// 4 NYT articles crowding out non-NYT guides
+					return new Response(
+						JSON.stringify({
+							results: [
+								{
+									url: 'https://www.nytimes.com/2025/05/01/dining/former-balthazar-chef-opens-west-village-bistro.html',
+									title: 'Former Balthazar Chef Opens a New Bistro in the West Village',
+									published_at: '2025-05-01T00:00:00.000Z'
+								},
+								{
+									url: 'https://www.nytimes.com/2019/04/02/dining/balthazar-review-pete-wells.html',
+									title: 'Restaurant Review: Balthazar Still Glows in SoHo',
+									published_at: '2019-04-02T00:00:00.000Z'
+								},
+								{
+									url: 'https://www.nytimes.com/2022/01/10/dining/balthazar-bakery-recipe.html',
+									title: "Balthazar's Classic Onion Soup Recipe",
+									published_at: '2022-01-10T00:00:00.000Z'
+								},
+								{
+									url: 'https://www.nytimes.com/2023/08/12/dining/nyc-brunch-roundup.html',
+									title: '12 NYC Brunch Spots Including Balthazar',
+									published_at: '2023-08-12T00:00:00.000Z'
+								}
+							]
+						}),
+						{ status: 200, headers: { 'Content-Type': 'application/json' } }
+					);
+				}
+				if (calls.length === 2) {
+					// NYT-crowding non-NYT guide supplement!
+					return new Response(
+						JSON.stringify({
+							results: [
+								{
+									url: 'https://www.newyorker.com/magazine/2024/06/10/balthazar-tables-for-two',
+									title: 'Balthazar, Still the Center of SoHo',
+									published_at: '2024-06-10T00:00:00.000Z'
+								},
+								{
+									url: 'https://ny.eater.com/2021/3/12/22326999/balthazar-reopens-soho',
+									title: 'Balthazar Reopens in SoHo',
+									published_at: '2021-03-12T00:00:00.000Z'
+								},
+								{
+									url: 'https://www.grubstreet.com/2023/02/balthazar-passing-mention.html',
+									title: 'Quick Balthazar Brief',
+									published_at: '2023-02-01T00:00:00.000Z'
+								}
+							]
+						}),
+						{ status: 200, headers: { 'Content-Type': 'application/json' } }
+					);
+				}
+				// Booking fallback
+				return new Response(
+					JSON.stringify({
+						results: [
+							{
+								url: 'https://www.opentable.com/balthazar',
+								title: 'Balthazar Restaurant - New York, NY | OpenTable'
+							}
+						]
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			},
+			decisionRanker: async () => ({
+				answers: {
+					// c0: NYT chef spin-off -> dropped (rel 0.08)
+					rel_0: { type: 'noul', noul: 0.08 },
+					val_0: { type: 'score', score: 1.4 },
+					// c1: NYT Pete Wells review -> kept & pinned #1!
+					rel_1: { type: 'noul', noul: 0.98 },
+					val_1: { type: 'score', score: 3.8 },
+					// c2: NYT recipe -> dropped (rel 0.12)
+					rel_2: { type: 'noul', noul: 0.12 },
+					val_2: { type: 'score', score: 1.1 },
+					// c3: New Yorker Tables for Two -> kept, outranks older Eater blurb!
+					rel_3: { type: 'noul', noul: 0.96 },
+					val_3: { type: 'score', score: 3.9 },
+					// c4: Eater reopening -> kept behind New Yorker
+					rel_4: { type: 'noul', noul: 0.92 },
+					val_4: { type: 'score', score: 2.3 },
+					// c5: Grub Street thin brief -> dropped below 1.35 value floor!
+					rel_5: { type: 'noul', noul: 0.72 },
+					val_5: { type: 'score', score: 1.1 }
+				}
+			})
+		}
+	);
+
+	// NYT-crowding supplement fired as call #2!
+	assert.equal(calls.length, 3);
+	assert.equal(calls[1].body.index.includeDomains.includes('nytimes.com'), false);
+	// NY Times stays strictly #1 even though New Yorker scored 3.9 vs 3.8, and New Yorker dynamically outranks Eater!
+	assert.deepEqual(
+		res.press.map((p) => p.source),
+		['nytimes', 'newyorker', 'eater']
+	);
+	assert.equal(res.press[0].url, 'https://www.nytimes.com/2019/04/02/dining/balthazar-review-pete-wells.html');
+	// Low-value Grub Street brief (val 1.1 < 1.35) was cleanly dropped!
+	assert.equal(
+		res.press.some((p) => p.source === 'grubstreet'),
+		false
+	);
+	assert.equal(res.booking?.label, 'OpenTable');
+});

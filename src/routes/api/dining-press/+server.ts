@@ -14,12 +14,14 @@ import {
 	cleanDisplayNameForSearch,
 	foldText,
 	isSkippedChainName,
-	lookupDiningPressLinks
+	lookupDiningPressLinks,
+	type PressDecisionRanker
 } from '$lib/server/diningPress';
+import { callOpenRouterDecision, getDecisionModel, getOpenRouterKey } from '$lib/server/openrouter';
 
-// 14 days fresh, 45 days stale-while-revalidate on Railway volume (`CACHE_DIR/dining-press-v2.json`)
+// 14 days fresh, 45 days stale-while-revalidate on Railway volume (`CACHE_DIR/dining-press-v3.json`)
 const pressCache = new PersistentCache<DiningPressLookupResult>(
-	'dining-press-v2',
+	'dining-press-v3',
 	1000 * 60 * 60 * 24 * 14,
 	4000,
 	1000 * 60 * 60 * 24 * 45
@@ -83,13 +85,27 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 	const cacheKey = `${bbl || (borough || 'nyc').toLowerCase()}:${folded}${modeSuffix}`;
 	const cached = pressCache.getWithStatus(cacheKey);
 	const apiKey = getContextDevApiKey(platform);
+	const openRouterKey = getOpenRouterKey(platform);
+	const decisionModel = getDecisionModel(platform);
+	const decisionRanker: PressDecisionRanker | undefined = openRouterKey
+		? async ({ state, questions, timeoutMs }) => {
+				const dec = await callOpenRouterDecision({
+					apiKey: openRouterKey,
+					model: decisionModel,
+					state,
+					questions,
+					timeoutMs: timeoutMs ?? 3500
+				});
+				return { answers: dec.answers, model: dec.model };
+			}
+		: undefined;
 
 	if (cached) {
 		if (cached.stale && apiKey && (isLocalHost(url) || !isBotRequest(request))) {
 			pressCache.revalidate(cacheKey, async () => {
 				const fresh = await lookupDiningPressLinks(
 					{ name: cleanedName, borough, neighborhood, category, isFormer, needInstagram },
-					{ apiKey }
+					{ apiKey, decisionRanker }
 				);
 				return fresh.configured ? fresh : null;
 			});
@@ -154,7 +170,7 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 		(async () => {
 			const res = await lookupDiningPressLinks(
 				{ name: cleanedName, borough, neighborhood, category, isFormer, needInstagram },
-				{ apiKey }
+				{ apiKey, decisionRanker }
 			);
 			if (res.configured) {
 				pressCache.set(cacheKey, res);

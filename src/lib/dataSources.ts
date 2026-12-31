@@ -48,6 +48,7 @@ export type SourceId =
 	| 'dining_honors'
 	| 'dining_press'
 	| 'cultural_press'
+	| 'turnover_press'
 	| 'sidewalk_cafes'
 	| 'open_restaurants'
 	| 'nys_retail_food'
@@ -431,6 +432,16 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		trustTier: 'live_signal',
 		aboutGroup: 'tenants',
 		aboutLabel: 'NYC Cultural Venues & Live Schedules (Screen Slate, Artforum, Artsy, BrooklynVegan, Playbill, New Yorker, NYT, Vulture, Hyperallergic, LitHub)'
+	},
+	turnover_press: {
+		id: 'turnover_press',
+		name: 'NYC Storefront Turnover Press',
+		shortName: 'Local Press',
+		agency: 'NYC Retail, Dining & Neighborhood Press',
+		cadence: 'Cached live lookup',
+		trustTier: 'live_signal',
+		aboutGroup: 'tenants',
+		aboutLabel: 'NYC Openings, Closings & Retail Lease Press (Eater NY, Grub Street, NYT, Gothamist, Hell Gate, Commercial Observer, The Real Deal, EV Grieve, Tribeca Citizen, West Side Rag)'
 	},
 	sidewalk_cafes: {
 		id: 'sidewalk_cafes',

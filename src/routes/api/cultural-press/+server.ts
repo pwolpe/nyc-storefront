@@ -15,9 +15,9 @@ import { cleanDisplayNameForSearch, foldText } from '$lib/server/diningPress';
 import { lookupCulturalPressLinks, type CulturalDecisionRanker } from '$lib/server/culturalPress';
 import { callOpenRouterDecision, getDecisionModel, getOpenRouterKey } from '$lib/server/openrouter';
 
-// 14 days fresh, 45 days stale-while-revalidate on Railway volume (`CACHE_DIR/cultural-press-v3.json`)
+// 14 days fresh, 45 days stale-while-revalidate on Railway volume (`CACHE_DIR/cultural-press-v4.json`)
 const culturalCache = new PersistentCache<CulturalPressLookupResult>(
-	'cultural-press-v3',
+	'cultural-press-v4',
 	1000 * 60 * 60 * 24 * 14,
 	3000,
 	1000 * 60 * 60 * 24 * 45

@@ -20,6 +20,8 @@
 		LiveReconciliation,
 		ResidentialProfile,
 		StreetViewAuditResult,
+		TurnoverPressKind,
+		TurnoverPressLookupResult,
 		VacancyDiagnosisResult
 	} from '$lib/types';
 	import { classifyCulturalVenueKind } from '$lib/culturalVenues';
@@ -4813,6 +4815,132 @@
 		return wholeBuildingActiveWork;
 	});
 
+	const turnoverPressClientCache = new Map<string, TurnoverPressLookupResult>();
+	let turnoverPressState = $state<{ key: string; data: TurnoverPressLookupResult } | null>(null);
+
+	// Fires ONLY on active turnover storefronts (buildouts, pending liquor licenses, Marshal evictions,
+	// recent closings, or vacant/listed storefronts — never on quiet stable retail).
+	const focusedTurnoverPressTarget = $derived.by(() => {
+		if (!dossier || isResidentialOnly || isCivicBuilding) return null;
+		// When viewing a specific active restaurant/cultural tenant in ?tenant= mode, let PRESS & GUIDES own the hero
+		if (isTenantScopedView && (focusedDiningPressTarget || focusedCulturalPressTarget)) return null;
+
+		const hasActiveBuildout = Boolean(
+			activeStorefrontWork &&
+				(activeStorefrontWork.permits.length > 0 || activeStorefrontWork.lpcPermits.length > 0)
+		);
+		const hasOpening = Boolean(openingSignal || hasActiveBuildout);
+		const hasClosing = Boolean(
+			closingSignal ||
+				focusedFrontage?.hasMarshalEviction ||
+				liveReconciliation?.status === 'closed' ||
+				liveReconciliation?.status === 'demolished'
+		);
+		const latestDofVac = dossier.dofHistory[0]?.vacant ?? 0;
+		const hasListing = Boolean(
+			(contextListing?.bbl === dossier.bbl && contextListing.status === 'for_lease') ||
+				activeListing?.status === 'for_lease'
+		);
+		const hasVacancy = Boolean(
+			latestDofVac > 0 || hasListing || liveReconciliation?.status === 'vacant'
+		);
+
+		if (!hasOpening && !hasClosing && !hasVacancy) return null;
+
+		const kind: TurnoverPressKind = hasOpening ? 'opening' : hasClosing ? 'closing' : 'vacant';
+		const address = (focusedFrontage?.display || dossier.address || '').trim();
+		if (address.length < 4) return null;
+
+		// Extract a clean incoming/outgoing tenant name if an authoritative turnover signal names one
+		let tenantName = '';
+		if (kind === 'opening') {
+			const sigLabel = (openingSignal?.label || '').trim();
+			const incomingTenant = activeTenantsList.find((t) => t.awaitingInspection)?.name || '';
+			if (incomingTenant) {
+				tenantName = incomingTenant;
+			} else if (
+				sigLabel &&
+				!/^(?:dob|permit|alteration|buildout|redevelopment|commercial|liquor|sla|new\s+permit)/i.test(sigLabel)
+			) {
+				tenantName = sigLabel;
+			}
+		} else if (kind === 'closing' || kind === 'vacant') {
+			const formerHero =
+				isTenantScopedView && focusedTenantScope?.bucket === 'former'
+					? focusedTenantScope.displayName
+					: formerTenantsList[0]?.name || '';
+			if (formerHero) tenantName = formerHero;
+		}
+
+		return {
+			key: `${dossier.bbl}:${kind}:${address.toLowerCase()}${tenantName ? `:${tenantName.toLowerCase()}` : ''}`,
+			bbl: dossier.bbl,
+			address,
+			borough: dossier.borough || '',
+			kind,
+			tenantName
+		};
+	});
+
+	const activeTurnoverPress = $derived.by(() => {
+		const target = focusedTurnoverPressTarget;
+		if (!target) return null;
+		const payload =
+			turnoverPressState?.key === target.key
+				? turnoverPressState.data
+				: turnoverPressClientCache.get(target.key) ?? null;
+		if (!payload || payload.press.length === 0) return null;
+		// Deduplicate against any URL already rendered in PRESS & GUIDES
+		const existingUrls = new Set((activePressStrip?.items || []).map((i) => i.url));
+		const filtered = payload.press.filter((item) => !existingUrls.has(item.url));
+		return filtered.length > 0 ? filtered : null;
+	});
+
+	const turnoverPressInFlight = new Set<string>();
+
+	$effect(() => {
+		const target = focusedTurnoverPressTarget;
+		if (!target) return;
+		const memHit = turnoverPressClientCache.get(target.key);
+		if (memHit) {
+			if (turnoverPressState?.key !== target.key) {
+				turnoverPressState = { key: target.key, data: memHit };
+			}
+			return;
+		}
+		if (turnoverPressInFlight.has(target.key)) return;
+		turnoverPressInFlight.add(target.key);
+		const controller = new AbortController();
+		const params = new URLSearchParams({
+			address: target.address,
+			kind: target.kind,
+			bbl: target.bbl
+		});
+		if (target.borough) params.set('borough', target.borough);
+		if (target.tenantName) params.set('tenant', target.tenantName);
+
+		fetch(`/api/turnover-press?${params.toString()}`, { signal: controller.signal })
+			.then((r) => (r.ok ? (r.json() as Promise<TurnoverPressLookupResult>) : null))
+			.then((payload) => {
+				if (!payload || controller.signal.aborted) return;
+				if (payload.configured) {
+					turnoverPressClientCache.set(target.key, payload);
+				}
+				turnoverPressState = { key: target.key, data: payload };
+			})
+			.catch(() => {
+				// Silent progressive enhancement
+			})
+			.finally(() => {
+				turnoverPressInFlight.delete(target.key);
+			});
+
+		return () => {
+			controller.abort();
+			turnoverPressInFlight.delete(target.key);
+		};
+	});
+
 	const frontageBayMapModel = $derived.by(() => {
 		if (!ssrDossier || !spaceLedger || isResidentialOnly || isCivicBuilding) return null;
 		const cl = contextListing?.bbl === ssrDossier.bbl ? contextListing : null;
@@ -5479,6 +5607,26 @@
 						</span>
 					{/if}
 				</div>
+
+				{#if activeTurnoverPress}
+					<div class="press-guides-line turnover-press-line" aria-label="Local storefront turnover coverage">
+						<span class="pg-kicker">Local press</span>
+						{#each activeTurnoverPress as item, idx (`turnover:${item.source}:${item.url}`)}
+							{#if idx > 0}<span class="rf-sep" aria-hidden="true">·</span>{/if}
+							<a
+								href={item.url}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="pg-link"
+								class:is-nyt={idx === 0}
+								title="{item.title}{item.publishedAt ? ` (${formatMonthYear(item.publishedAt)})` : ''}"
+							>
+								<span>{item.label}</span>
+								<span class="pg-arr" aria-hidden="true">↗</span>
+							</a>
+						{/each}
+					</div>
+				{/if}
 
 				{#if xrayOpen && xray}
 					<div class="xray-drawer" role="region" aria-label="Landlord portfolio X-Ray">

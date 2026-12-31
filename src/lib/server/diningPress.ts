@@ -538,6 +538,12 @@ export function matchesEntitySlug(slug: string, name: string): boolean {
 		// e.g. "Toyo Ramen Bar" has full=["toyo","ramen","bar"], core=["toyo","ramen"] -> won't match "toyo-sushi"
 		if (checkMatch(slugNoThe, core) || checkMatch(slugTokens, core)) return true;
 	}
+
+	// Apostrophe-hyphenated slugs (e.g. "joe-s-pizza" -> "joes-pizza", "baby-s-all-right" -> "babys-all-right")
+	const despaceSlug = slug.toLowerCase().replace(/-s(?=-|$)/g, 's');
+	if (despaceSlug !== slug.toLowerCase()) {
+		return matchesEntitySlug(despaceSlug, name);
+	}
 	return false;
 }
 
@@ -550,8 +556,10 @@ export function matchesArticleTitleOrSlug(title: string, urlPath: string, name: 
 	if (core.length === 0) return false;
 
 	const titleFolded = foldText(title);
+	const titleNoPossessive = foldText(title.replace(/['’]s\b/gi, ''));
 	const slugSegment = urlPath.replace(/\.html?$/i, '').split('/').filter(Boolean).pop() || '';
 	const slugFolded = foldText(slugSegment.replace(/-/g, ' '));
+	const slugDespace = foldText(slugSegment.replace(/-s(?=-|$)/gi, 's').replace(/-/g, ' '));
 
 	// Guard against ultra-short ambiguous 1-word names matching unrelated words
 	const coreNoThe = core.length > 1 && core[0] === 'the' ? core.slice(1) : core;
@@ -567,7 +575,12 @@ export function matchesArticleTitleOrSlug(title: string, urlPath: string, name: 
 	const genericOnly = new Set(['pizza', 'deli', 'cafe', 'bar', 'bistro', 'grill', 'kitchen', 'bakery', 'sushi', 'ramen', 'tacos', 'pub']);
 	for (const phrase of candidates) {
 		if (genericOnly.has(phrase)) continue;
-		if (containsWholePhrase(titleFolded, phrase) || containsWholePhrase(slugFolded, phrase)) {
+		if (
+			containsWholePhrase(titleFolded, phrase) ||
+			containsWholePhrase(titleNoPossessive, phrase) ||
+			containsWholePhrase(slugFolded, phrase) ||
+			containsWholePhrase(slugDespace, phrase)
+		) {
 			return true;
 		}
 	}
@@ -1046,29 +1059,74 @@ export function classifyInstagramCandidate(
 	return `https://www.instagram.com/${m[1]}/`;
 }
 
+export type PressDecisionQuestion =
+	| {
+			type: 'noul';
+			instructions: string;
+			criteria: { true: string; false: string };
+	  }
+	| {
+			type: 'score';
+			instructions: string;
+			criteria: string[];
+	  };
+
+export type PressDecisionAnswer =
+	| { type: 'noul'; noul: number; confidence?: number }
+	| { type: 'score'; score: number; confidence?: number }
+	| { type: 'choice'; choice: string; confidence?: number };
+
+export type PressDecisionRanker = (opts: {
+	state: string;
+	questions: Record<string, PressDecisionQuestion>;
+	timeoutMs?: number;
+}) => Promise<{ answers: Record<string, PressDecisionAnswer>; model?: string }>;
+
+const DINING_VALUE_CRITERIA = [
+	'Slop, off-topic, wrong restaurant, recipe, or passing mention',
+	'Thin brief, generic citywide roundup/listicle, or very minor old blurb',
+	'Solid guide listing or straightforward opening/closing report',
+	'Strong dedicated critic review or in-depth feature (The Infatuation review, Eater review/feature, Grub Street profile, Punch bar feature)',
+	'Flagship critic review or iconic journalism dedicated to this restaurant (NY Times Pete Wells / star review, The New Yorker Tables for Two, landmark magazine feature)'
+];
+
+const NON_NYT_DINING_DOMAINS = [
+	'theinfatuation.com',
+	'ny.eater.com',
+	'grubstreet.com',
+	'newyorker.com'
+] as const;
+
 /**
- * Pure deterministic reducer: takes raw Context.dev search index rows (never scraped content)
- * and selects at most 1 verified canonical link per publication (ordered strictly with
- * NY Times first), at most 1 verified booking platform link, and an optional Instagram profile.
+ * Collects up to 3 verified press candidates per publication (max 12 total, deduped by URL)
+ * alongside the best booking link and optional Instagram profile, so Decision 2 can reject
+ * passing mentions/roundups and pick the single strongest review per publication.
  */
-export function selectDiningPressLinks(
+export function collectDiningPressCandidates(
 	results: readonly RawContextSearchResult[],
 	input: Pick<DiningPressLookupInput, 'name' | 'borough'>
-): { press: DiningPressLink[]; booking: DiningBookingLink | null; instagram: string | null } {
-	const bestBySource = new Map<DiningPressSourceId, ScoredPressCandidate>();
+): {
+	pressCandidates: ScoredPressCandidate[];
+	booking: DiningBookingLink | null;
+	instagram: string | null;
+} {
+	const seenUrls = new Set<string>();
+	const countBySource = new Map<DiningPressSourceId, number>();
+	const pressCandidates: ScoredPressCandidate[] = [];
 	const bestBookingBySource = new Map<DiningBookingSourceId, ScoredBookingCandidate>();
 	let instagram: string | null = null;
 
 	for (const row of results) {
 		const pressHit = classifyPressCandidate(row, input.name, input.borough);
 		if (pressHit) {
-			const prev = bestBySource.get(pressHit.source);
-			const isBetter =
-				!prev ||
-				pressHit.score > prev.score ||
-				(pressHit.score === prev.score &&
-					(pressHit.publishedAt || '') > (prev.publishedAt || ''));
-			if (isBetter) bestBySource.set(pressHit.source, pressHit);
+			if (!seenUrls.has(pressHit.url)) {
+				const prevCount = countBySource.get(pressHit.source) ?? 0;
+				if (prevCount < 3 && pressCandidates.length < 12) {
+					seenUrls.add(pressHit.url);
+					countBySource.set(pressHit.source, prevCount + 1);
+					pressCandidates.push(pressHit);
+				}
+			}
 			continue;
 		}
 
@@ -1086,7 +1144,34 @@ export function selectDiningPressLinks(
 		}
 	}
 
-	// Emit strictly in PRESS_SOURCE_ORDER (NY Times ALWAYS first)
+	let booking: DiningBookingLink | null = null;
+	for (const src of BOOKING_SOURCE_ORDER) {
+		const item = bestBookingBySource.get(src);
+		if (item) {
+			booking = {
+				source: item.source,
+				label: item.label,
+				url: item.url
+			};
+			break;
+		}
+	}
+
+	return { pressCandidates, booking, instagram };
+}
+
+function finalizeDeterministicDiningPress(candidates: readonly ScoredPressCandidate[]): DiningPressLink[] {
+	const bestBySource = new Map<DiningPressSourceId, ScoredPressCandidate>();
+	for (const pressHit of candidates) {
+		const prev = bestBySource.get(pressHit.source);
+		const isBetter =
+			!prev ||
+			pressHit.score > prev.score ||
+			(pressHit.score === prev.score &&
+				(pressHit.publishedAt || '') > (prev.publishedAt || ''));
+		if (isBetter) bestBySource.set(pressHit.source, pressHit);
+	}
+
 	const press: DiningPressLink[] = [];
 	for (const src of PRESS_SOURCE_ORDER) {
 		const item = bestBySource.get(src);
@@ -1101,22 +1186,127 @@ export function selectDiningPressLinks(
 			});
 		}
 	}
+	return press;
+}
 
-	// Emit at most 1 booking link in BOOKING_SOURCE_ORDER (Resy > SevenRooms > OpenTable > Tock)
-	let booking: DiningBookingLink | null = null;
-	for (const src of BOOKING_SOURCE_ORDER) {
-		const item = bestBookingBySource.get(src);
-		if (item) {
-			booking = {
-				source: item.source,
-				label: item.label,
-				url: item.url
-			};
-			break;
+/**
+ * Builds a single-prefill google/gemini-decision-2 anti-slop evaluation plan using ONLY public
+ * search-index metadata (publication, title, URL, date — zero scraped text).
+ */
+export function buildDiningPressDecisionPlan(
+	candidates: readonly DiningPressLink[],
+	input: Pick<DiningPressLookupInput, 'name' | 'borough' | 'category' | 'isFormer'>
+): { state: string; questions: Record<string, PressDecisionQuestion> } {
+	const locBits = [input.borough || 'New York City', input.category || 'restaurant'].filter(Boolean).join(', ');
+	const statusNote = input.isFormer ? 'former / closed restaurant (archive press mode)' : 'active NYC restaurant/bar';
+	const lines = [
+		`NYC Restaurant/Bar: ${input.name} (${locBits}; ${statusNote}).`,
+		'Evaluate these search-index links strictly to eliminate link slop (passing mentions, roundups, recipes, chef-alumni spin-offs, or wrong venues) and pick the best review/feature per publication:',
+		...candidates.map((c, idx) => {
+			const dateStr = c.publishedAt || 'undated';
+			return `c${idx} | ${c.label} | ${c.kindLabel} | ${dateStr} | ${c.title} | ${c.url}`;
+		})
+	];
+
+	const questions: Record<string, PressDecisionQuestion> = {};
+	for (let i = 0; i < candidates.length; i++) {
+		questions[`rel_${i}`] = {
+			type: 'noul',
+			instructions: input.isFormer
+				? `Is c${i} specifically about the NYC restaurant/bar ${input.name} itself (its closing, review, legacy, or profile) rather than a passing mention, recipe, chef spin-off elsewhere, or a different restaurant?`
+				: `Is c${i} specifically about the NYC restaurant/bar ${input.name} itself (a dedicated critic review, guide review, profile, or opening/feature about ${input.name}) rather than a passing mention, a generic citywide roundup, a recipe, a former-chef spin-off, or a non-NYC outpost?`,
+			criteria: {
+				true: `Dedicated review, guide entry, or feature specifically about ${input.name} in NYC`,
+				false: 'Passing mention, generic roundup, recipe, chef spin-off, or wrong/non-NYC venue'
+			}
+		};
+		questions[`val_${i}`] = {
+			type: 'score',
+			instructions: `Rate how valuable and authoritative c${i} is for someone standing outside ${input.name} in NYC. Dedicated critic reviews (NY Times Pete Wells / star reviews, The New Yorker Tables for Two, full Infatuation/Eater/Grub Street/Punch reviews) score highest; generic roundups or passing mentions score 0-1.`,
+			criteria: DINING_VALUE_CRITERIA
+		};
+	}
+
+	return { state: lines.join('\n'), questions };
+}
+
+/**
+ * Applies calibrated Decision 2 anti-slop filtering and ranking for restaurants:
+ * - Drops link slop (`rel_i < 0.50` OR `val_i < 1.35`)
+ * - Picks the single strongest article per publication (e.g. Pete Wells review over brief)
+ * - Keeps NY Times ALWAYS pinned #1 whenever NYT survives, and dynamically ranks remaining
+ *   outlets (Infatuation, Eater NY, Grub Street, New Yorker, Punch) by usefulness behind it.
+ */
+export function applyDiningPressDecisionScores(
+	candidates: readonly ScoredPressCandidate[],
+	answers: Record<string, PressDecisionAnswer>
+): DiningPressLink[] {
+	const bestBySource = new Map<DiningPressSourceId, { item: DiningPressLink; rankScore: number }>();
+
+	for (let i = 0; i < candidates.length; i++) {
+		const cand = candidates[i];
+		const rel = answers[`rel_${i}`];
+		const val = answers[`val_${i}`];
+
+		const relNoul = rel && rel.type === 'noul' && Number.isFinite(rel.noul) ? rel.noul : null;
+		const valScore = val && val.type === 'score' && Number.isFinite(val.score) ? val.score : null;
+
+		// Strict anti-slop gates: empty is always better than weak filler or off-topic mentions
+		if (relNoul !== null && relNoul < 0.5) continue;
+		if (valScore !== null && valScore < 1.35) continue;
+
+		const rankScore =
+			valScore !== null
+				? valScore * 25 + (relNoul !== null ? (relNoul - 0.5) * 14 : 0) + Math.min(4, cand.score * 0.03)
+				: cand.score;
+
+		const prev = bestBySource.get(cand.source);
+		if (
+			!prev ||
+			rankScore > prev.rankScore ||
+			(rankScore === prev.rankScore && (cand.publishedAt || '') > (prev.item.publishedAt || ''))
+		) {
+			bestBySource.set(cand.source, {
+				item: {
+					source: cand.source,
+					label: cand.label,
+					kindLabel: cand.kindLabel,
+					url: cand.url,
+					title: cand.title,
+					publishedAt: cand.publishedAt
+				},
+				rankScore
+			});
 		}
 	}
 
-	return { press, booking, instagram };
+	const entries = [...bestBySource.values()];
+	entries.sort((a, b) => {
+		// Preserve Pete Wells / NYT-first preference for restaurants whenever NYT survives the anti-slop gate
+		if (a.item.source === 'nytimes' && b.item.source !== 'nytimes') return -1;
+		if (b.item.source === 'nytimes' && a.item.source !== 'nytimes') return 1;
+		if (Math.abs(b.rankScore - a.rankScore) > 0.5) return b.rankScore - a.rankScore;
+		return PRESS_SOURCE_ORDER.indexOf(a.item.source) - PRESS_SOURCE_ORDER.indexOf(b.item.source);
+	});
+
+	return entries.map((e) => e.item);
+}
+
+/**
+ * Pure deterministic reducer: takes raw Context.dev search index rows (never scraped content)
+ * and selects at most 1 verified canonical link per publication (ordered strictly with
+ * NY Times first), at most 1 verified booking platform link, and an optional Instagram profile.
+ */
+export function selectDiningPressLinks(
+	results: readonly RawContextSearchResult[],
+	input: Pick<DiningPressLookupInput, 'name' | 'borough'>
+): { press: DiningPressLink[]; booking: DiningBookingLink | null; instagram: string | null } {
+	const { pressCandidates, booking, instagram } = collectDiningPressCandidates(results, input);
+	return {
+		press: finalizeDeterministicDiningPress(pressCandidates),
+		booking,
+		instagram
+	};
 }
 
 export function buildDiningBookingQuery(input: DiningPressLookupInput): string {
@@ -1146,6 +1336,7 @@ export async function lookupDiningPressLinks(
 	opts: {
 		apiKey: string;
 		fetchImpl?: typeof fetch;
+		decisionRanker?: PressDecisionRanker;
 	}
 ): Promise<DiningPressLookupResult> {
 	const name = cleanDisplayNameForSearch(input.name);
@@ -1236,10 +1427,55 @@ export async function lookupDiningPressLinks(
 		};
 	}
 
-	let { press, booking, instagram } = selectDiningPressLinks(rows, {
+	let mergedRows = [...rows];
+	let { pressCandidates, booking, instagram } = collectDiningPressCandidates(mergedRows, {
 		name,
 		borough: input.borough
 	});
+
+	// NYT-crowding guard: when a classic restaurant's 30-year NYT archive eats the top slots and crowds out
+	// Infatuation / Eater / Grub Street / New Yorker, run one targeted 1-credit non-NYT guide supplement.
+	const nytRawCount = rows.filter((r) => /nytimes\.com/i.test(String(r.url || ''))).length;
+	const hasNonNytPress = pressCandidates.some((c) => c.source !== 'nytimes');
+	if (nytRawCount >= 4 && !hasNonNytPress) {
+		const guideDomains = [
+			...NON_NYT_DINING_DOMAINS,
+			...(includePunch ? [BAR_PRESS_DOMAIN] : [])
+		];
+		const guideRows = await runSearch(query, guideDomains, 6);
+		if (guideRows && guideRows.length > 0) {
+			mergedRows = [...mergedRows, ...guideRows];
+			const next = collectDiningPressCandidates(mergedRows, {
+				name,
+				borough: input.borough
+			});
+			pressCandidates = next.pressCandidates;
+			if (!booking) booking = next.booking;
+			if (!instagram) instagram = next.instagram;
+		}
+	}
+
+	let press = finalizeDeterministicDiningPress(pressCandidates);
+	if (opts.decisionRanker && pressCandidates.length > 0) {
+		try {
+			const plan = buildDiningPressDecisionPlan(pressCandidates, {
+				name,
+				borough: input.borough,
+				category: input.category,
+				isFormer
+			});
+			const dec = await opts.decisionRanker({
+				state: plan.state,
+				questions: plan.questions,
+				timeoutMs: 3500
+			});
+			if (dec && dec.answers && Object.keys(dec.answers).length > 0) {
+				press = applyDiningPressDecisionScores(pressCandidates, dec.answers);
+			}
+		} catch {
+			// Graceful fallback to deterministic ordering
+		}
+	}
 
 	if (isFormer) {
 		// Closed/former spots get archive press links only — never booking or Instagram links

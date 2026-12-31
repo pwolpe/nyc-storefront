@@ -1352,6 +1352,39 @@ export interface CulturalPressLookupResult {
 	cached?: boolean;
 }
 
+export type TurnoverPressKind = 'opening' | 'closing' | 'vacant';
+
+export type TurnoverPressSourceId =
+	| 'nytimes'
+	| 'eater'
+	| 'grubstreet'
+	| 'gothamist'
+	| 'hellgate'
+	| 'commercialobserver'
+	| 'therealdeal'
+	| 'evgrieve'
+	| 'tribecacitizen'
+	| 'westsiderag'
+	| 'brownstoner'
+	| 'greenpointers';
+
+export interface TurnoverPressLink {
+	source: TurnoverPressSourceId;
+	label: string;
+	url: string;
+	title: string;
+	publishedAt: string | null;
+	usefulnessScore: number;
+}
+
+export interface TurnoverPressLookupResult {
+	configured: boolean;
+	address: string;
+	kind: TurnoverPressKind;
+	press: TurnoverPressLink[];
+	cached?: boolean;
+}
+
 export type DiningRadarStage = 'just_opened' | 'liquor_pending' | 'buildout';
 
 export interface DiningRadarItem {

@@ -653,7 +653,7 @@ export function collectCulturalCandidates(
 		if (!pressHit) continue;
 		if (seenUrls.has(pressHit.url)) continue;
 		const prevCount = countBySource.get(pressHit.source) ?? 0;
-		if (prevCount >= 2 || pressCandidates.length >= 10) continue;
+		if (prevCount >= 4 || pressCandidates.length >= 10) continue;
 		seenUrls.add(pressHit.url);
 		countBySource.set(pressHit.source, prevCount + 1);
 		pressCandidates.push(pressHit);
@@ -716,7 +716,8 @@ export function buildCulturalPressDecisionPlan(
 
 /**
  * Applies calibrated google/gemini-decision-2 answers to press candidates:
- * - Rejects off-topic hits (rel_i < 0.45)
+ * - Rejects off-topic hits (`rel_i < 0.50`, or `< 0.70` for Wikipedia)
+ * - Rejects low-value non-Wikipedia slop (`val_i < 1.35`)
  * - Ranks surviving links by decision usefulness score (with subtle relevance & recency tie-breaks)
  * - Deduplicates to the single strongest link per publication and caps at 4 links.
  */
@@ -735,8 +736,11 @@ export function applyCulturalPressDecisionScores(
 		const relNoul = rel && rel.type === 'noul' && Number.isFinite(rel.noul) ? rel.noul : null;
 		const valScore = val && val.type === 'score' && Number.isFinite(val.score) ? val.score : null;
 
-		if (relNoul !== null && relNoul < 0.45) {
-			continue;
+		if (cand.source === 'wikipedia') {
+			if (relNoul !== null && relNoul < 0.7) continue;
+		} else {
+			if (relNoul !== null && relNoul < 0.5) continue;
+			if (valScore !== null && valScore < 1.35) continue;
 		}
 
 		if (valScore !== null) {
@@ -863,8 +867,25 @@ export async function lookupCulturalPressLinks(
 			address: input.address,
 			isFormer: input.isFormer
 		};
-		const mergedRows = [...scheduleRows, ...editorialRows];
-		const { schedule, pressCandidates } = collectCulturalCandidates(mergedRows, lookupMeta);
+		let mergedRows = [...scheduleRows, ...editorialRows];
+		let { schedule, pressCandidates } = collectCulturalCandidates(mergedRows, lookupMeta);
+
+		// Wikipedia-only fallback: when Call 1 returns only Wikipedia (or zero editorial press),
+		// try one bare-name magazine/newspaper lookup excluding Wikipedia so iconic venues surface real journalism.
+		const hasEditorialPress = pressCandidates.some((c) => c.source !== 'wikipedia');
+		if (!hasEditorialPress) {
+			const nonWikiDomains = editorialDomains.filter((d) => d !== 'en.wikipedia.org');
+			if (nonWikiDomains.length > 0) {
+				const extraRows = await runContextSearch(`"${name}"`, nonWikiDomains, 8);
+				if (extraRows.length > 0) {
+					mergedRows = [...mergedRows, ...extraRows];
+					const next = collectCulturalCandidates(mergedRows, lookupMeta);
+					if (!schedule) schedule = next.schedule;
+					pressCandidates = next.pressCandidates;
+				}
+			}
+		}
+
 		let press = finalizeCulturalPressList(pressCandidates, schedule);
 
 		if (opts.decisionRanker && pressCandidates.length > 0) {
@@ -880,6 +901,16 @@ export async function lookupCulturalPressLinks(
 				}
 			} catch {
 				// Graceful fallback to deterministic usefulnessScore
+			}
+		}
+
+		// If Decision 2 rejected all editorial gig/film-review hits (leaving 0 press) and Wikipedia wasn't in the top-10,
+		// fetch a clean canonical Wikipedia fallback so landmark cultural venues still get an authoritative reference link.
+		if (press.length === 0 && !pressCandidates.some((c) => c.source === 'wikipedia')) {
+			const wikiRows = await runContextSearch(`"${name}"`, ['en.wikipedia.org'], 3);
+			if (wikiRows.length > 0) {
+				const wikiNext = collectCulturalCandidates(wikiRows, lookupMeta);
+				press = finalizeCulturalPressList(wikiNext.pressCandidates, schedule);
 			}
 		}
 
