@@ -30,6 +30,7 @@ import {
 	pickDistinctiveSocrataTokens,
 	scoreBusinessNameMatch
 } from '$lib/businessSearch';
+import { normalizeNycAddressTypos } from '$lib/searchRescue';
 import { buildingHref } from '$lib/urls';
 
 export interface BusinessSearchHit {
@@ -796,15 +797,205 @@ async function queryExternalPlacesAndArchive(
 const extMissCache = new Map<string, number>();
 const EXT_MISS_TTL_MS = 1000 * 60 * 5;
 
-export const GET: RequestHandler = async ({ url, platform, request, getClientAddress }) => {
-	const rawQ = (url.searchParams.get('q') || '').trim().slice(0, 90);
-	const qNorm = normBiz(rawQ);
-	if (qNorm.length < 2) {
-		return json({ hits: [] as BusinessSearchHit[] });
-	}
-	const qTokens = qNorm.split(' ').filter(Boolean);
+interface AiSearchRescueDecision {
+	found: boolean;
+	corrected?: string;
+	kind?: 'business' | 'address';
+	address?: string;
+	borough?: string;
+}
 
-	const locMap = getBblLocationMap();
+const searchRescueCache = new PersistentCache<AiSearchRescueDecision>(
+	'search-rescue-v1',
+	1000 * 60 * 60 * 24 * 30,
+	2500
+);
+
+const GENERIC_RESCUE_SKIP = new Set([
+	'pizza',
+	'coffee',
+	'bakery',
+	'deli',
+	'bar',
+	'bars',
+	'hotel',
+	'sushi',
+	'ramen',
+	'cafe',
+	'restaurant',
+	'restaurants',
+	'pharmacy',
+	'grocery',
+	'gym',
+	'bank',
+	'store',
+	'shop',
+	'food',
+	'wine',
+	'tacos',
+	'burger',
+	'burgers',
+	'bookstore',
+	'cinema',
+	'gallery',
+	'museum'
+]);
+
+function boroughCodeFromName(borough?: string): string | undefined {
+	if (!borough) return undefined;
+	if (/manhattan|new york/i.test(borough)) return '1';
+	if (/bronx/i.test(borough)) return '2';
+	if (/brooklyn|kings/i.test(borough)) return '3';
+	if (/queens/i.test(borough)) return '4';
+	if (/staten island/i.test(borough)) return '5';
+	return undefined;
+}
+
+async function resolveCorrectedAddressHit(
+	addressStr: string,
+	borough?: string,
+	labelName?: string
+): Promise<BusinessSearchHit | null> {
+	const cleaned = addressStr.trim();
+	if (!cleaned) return null;
+	const boroCode = boroughCodeFromName(borough);
+	let resolved = findLocationByAddressOrCoord(cleaned, null, null, { boroughCode: boroCode });
+	let geoLat: number | undefined;
+	let geoLng: number | undefined;
+	let geoBbl = '';
+	let geoLabel = cleaned;
+
+	if (!resolved) {
+		try {
+			const geoUrl = `https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(`${cleaned}, ${borough || 'New York'}, NY`)}&size=1`;
+			const gRes = await globalThis.fetch(geoUrl, { signal: AbortSignal.timeout(2500) });
+			if (gRes.ok) {
+				const geo = (await gRes.json()) as {
+					features?: Array<{
+						geometry?: { coordinates?: [number, number] };
+						properties?: { name?: string; addendum?: { pad?: { bbl?: string } } };
+					}>;
+				};
+				const feat = geo.features?.[0];
+				const coords = feat?.geometry?.coordinates;
+				if (coords && coords.length >= 2) {
+					geoLng = coords[0];
+					geoLat = coords[1];
+					geoBbl = String(feat?.properties?.addendum?.pad?.bbl || '').replace(/\D/g, '');
+					geoLabel = String(feat?.properties?.name || cleaned);
+					const locMap = getBblLocationMap();
+					const directLoc = geoBbl ? locMap.get(geoBbl) : undefined;
+					if (directLoc) {
+						resolved = { bbl: geoBbl, loc: directLoc };
+					} else {
+						resolved = findLocationByAddressOrCoord(geoLabel, geoLat, geoLng, {
+							forBbl: geoBbl || undefined,
+							boroughCode: boroCode
+						});
+					}
+				}
+			}
+		} catch {
+			// non-fatal
+		}
+	}
+
+	if (!resolved && (geoLat == null || geoLng == null)) return null;
+	const finalAddr = resolved?.loc.address || geoLabel;
+	const finalName = labelName ? labelName.trim() : finalAddr;
+	const href = resolved
+		? labelName
+			? buildingHrefWithTenant(
+					resolved.loc.cid,
+					resolved.loc.sid,
+					resolved.bbl,
+					finalName,
+					cleaned,
+					resolved.loc.address
+				)
+			: buildingHref(resolved.bbl, { address: resolved.loc.address })
+		: '';
+
+	return {
+		name: finalName,
+		address: finalAddr,
+		category: labelName ? 'NYC Venue' : 'NYC Address',
+		status: 'active',
+		source: 'NYC Address',
+		bbl: resolved?.bbl || geoBbl,
+		cid: resolved?.loc.cid || '',
+		sid: resolved?.loc.sid || '',
+		href,
+		lat: resolved?.loc.lat ?? geoLat,
+		lng: resolved?.loc.lng ?? geoLng,
+		score: 96
+	};
+}
+
+/**
+ * Ultra-fast cached AI spell & intent rescue (fires ONLY when normal search returns 0 strong hits).
+ * Rewrites phonetic typos ("balthazaar" -> "Balthazar", "le bernadin" -> "Le Bernardin",
+ * "peter looger" -> "Peter Luger", "52 gansevort" -> "52 Gansevoort St") or short descriptive
+ * cues ("jazz club 7th ave" -> "Village Vanguard") into a canonical NYC lookup query, which
+ * is then verified strictly against our own NYC tenant/Places/GeoSearch indexes.
+ */
+async function resolveSearchSpellOrIntentViaAi(
+	query: string,
+	orKey: string,
+	platform?: App.Platform
+): Promise<AiSearchRescueDecision> {
+	const qNorm = normBiz(query);
+	if (!orKey || qNorm.length < 4 || GENERIC_RESCUE_SKIP.has(qNorm)) {
+		return { found: false };
+	}
+
+	const cached = searchRescueCache.get(qNorm);
+	if (cached) return cached;
+
+	try {
+		const ai = await callOpenRouter({
+			apiKey: orKey,
+			model: getFastModel(platform),
+			system: `You are a New York City storefront, restaurant, bar, cultural venue, and street-address spell-checker.
+Given a user's search string (which may contain typos, phonetic spellings, dropped apostrophes, or a short descriptive cue like "balthazaar", "le bernadin", "peter looger", "katz delly", "via carotta", "lartuzi", "52 gansevort", "french bistro spring st", "jazz club 7th ave"), identify the single real NYC business, venue, or street address the user most likely meant.
+Return strict JSON ONLY:
+{"found":true,"corrected":"Official NYC Name or Street Address","kind":"business"|"address","address":"optional exact street address if helpful","borough":"optional NYC borough"}
+or {"found":false} if it is gibberish, too generic (like "pizza" or "best bars"), or you are not confident.
+NEVER invent a fake business or guess an uncertain house number.`,
+			user: `NYC search rescue: "${query}"`,
+			jsonMode: true,
+			temperature: 0.0,
+			maxTokens: 120,
+			timeoutMs: 3200,
+			injectTemporalContext: false
+		});
+
+		const parsed = extractJsonObject<AiSearchRescueDecision>(ai.text);
+		const result: AiSearchRescueDecision =
+			parsed?.found && typeof parsed.corrected === 'string' && parsed.corrected.trim().length >= 2
+				? {
+						found: true,
+						corrected: parsed.corrected.trim().slice(0, 80),
+						kind: parsed.kind === 'address' ? 'address' : 'business',
+						address: typeof parsed.address === 'string' ? parsed.address.trim().slice(0, 80) : undefined,
+						borough: typeof parsed.borough === 'string' ? parsed.borough.trim().slice(0, 30) : undefined
+					}
+				: { found: false };
+
+		searchRescueCache.set(qNorm, result);
+		return result;
+	} catch {
+		return { found: false };
+	}
+}
+
+function searchLocalBusinessIndex(
+	rawQ: string,
+	locMap: ReturnType<typeof getBblLocationMap>
+): BusinessSearchHit[] {
+	const qNorm = normBiz(rawQ);
+	if (qNorm.length < 2) return [];
+	const qTokens = qNorm.split(' ').filter(Boolean);
 	const hits: BusinessSearchHit[] = [];
 
 	// 1. Live reconciliations first (always fresh from disk/RAM ledger)
@@ -852,7 +1043,7 @@ export const GET: RequestHandler = async ({ url, platform, request, getClientAdd
 		}
 	}
 
-	// 2. Fast in-memory NYC tenants + openings index
+	// 2. Fast in-memory NYC tenants + openings + Michelin/Beard honors index
 	const index = getStaticBizIndex();
 	for (const item of index) {
 		const s = scoreMatch(qNorm, qTokens, item);
@@ -874,11 +1065,47 @@ export const GET: RequestHandler = async ({ url, platform, request, getClientAdd
 	}
 
 	hits.sort((a, b) => b.score - a.score);
+	return hits;
+}
+
+export const GET: RequestHandler = async ({ url, platform, request, getClientAddress }) => {
+	const rawQ = (url.searchParams.get('q') || '').trim().slice(0, 90);
+	const allowAddress = url.searchParams.get('allowAddress') === '1';
+	const qNorm = normBiz(rawQ);
+	if (qNorm.length < 2) {
+		return json({ hits: [] as BusinessSearchHit[] });
+	}
+
+	const locMap = getBblLocationMap();
+	const hits: BusinessSearchHit[] = searchLocalBusinessIndex(rawQ, locMap);
+	let correctedQuery: string | null = null;
+
+	// Instant 0ms NYC street/neighborhood typo normalization (e.g. "bleeker st pizza" -> "bleecker st pizza")
+	const typoFix = normalizeNycAddressTypos(rawQ);
+	if (typoFix.changed && (hits.length === 0 || hits[0].score < 90)) {
+		const normHits = searchLocalBusinessIndex(typoFix.normalized, locMap);
+		if (normHits.length > 0 && normHits[0].score > (hits[0]?.score ?? 0)) {
+			hits.push(...normHits);
+			hits.sort((a, b) => b.score - a.score);
+			correctedQuery = typoFix.normalized;
+		}
+	}
+
 	const hasExactActiveLocal = hits.some(
 		(h) =>
 			h.score >= 120 &&
 			(h.status === 'active' || h.status === 'reopened' || h.status === 'opening')
 	);
+
+	const mapsKey = (
+		env.GOOGLE_MAPS_API_KEY ||
+		(platform?.env as Record<string, string> | undefined)?.GOOGLE_MAPS_API_KEY ||
+		''
+	).trim();
+	const orKey = getOpenRouterKey(platform);
+	const isLocal = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1';
+	const allowExternal = isLocal || !isBotRequest(request);
+	const clientIp = getClientIpSafe(getClientAddress, request);
 
 	// 3. Query live DOHMH + Google Places + NYC Open Restaurants Archive whenever we don't already have
 	//    an exact active local match — so non-DOF buildings, relocated venues, and multi-location spots
@@ -887,31 +1114,78 @@ export const GET: RequestHandler = async ({ url, platform, request, getClientAdd
 		qNorm.length >= 3 &&
 		!hasExactActiveLocal &&
 		!looksLikePureStreetAddress(rawQ) &&
-		!isBotRequest(request)
+		allowExternal
 	) {
 		const missAt = extMissCache.get(qNorm);
 		const isRecentMiss = missAt !== undefined && Date.now() - missAt < EXT_MISS_TTL_MS;
-		const clientIp = getClientIpSafe(getClientAddress, request);
 		const isCachedHit = Boolean(extCache.get(qNorm));
-		if (!isRecentMiss && (isCachedHit || !checkAiRateLimit('biz-ext', clientIp, 45, 10 * 60 * 1000))) {
-			const mapsKey = (
-				env.GOOGLE_MAPS_API_KEY ||
-				(platform?.env as Record<string, string> | undefined)?.GOOGLE_MAPS_API_KEY ||
-				''
-			).trim();
-			const orKey = getOpenRouterKey(platform);
+		if (!isRecentMiss && (isCachedHit || isLocal || !checkAiRateLimit('biz-ext', clientIp, 45, 10 * 60 * 1000))) {
 			const extHits = await dedupeInFlight(`biz-ext:${qNorm}`, () =>
-				queryExternalPlacesAndArchive(rawQ, mapsKey, orKey, platform)
+				queryExternalPlacesAndArchive(rawQ, mapsKey, '', platform)
 			);
 			hits.push(...extHits);
 			hits.sort((a, b) => b.score - a.score);
 		}
 	}
 
+	// 4. Cached AI Spell & Intent Rescue: ONLY fires when normal search returned 0 strong hits (< 82)
+	//    and re-queries our OWN verified NYC indexes so every returned link is grounded in a real BBL.
+	const topScoreBeforeRescue = hits[0]?.score ?? 0;
+	if (
+		qNorm.length >= 4 &&
+		(hits.length === 0 || topScoreBeforeRescue < 82) &&
+		(!looksLikePureStreetAddress(rawQ) || allowAddress) &&
+		orKey &&
+		allowExternal
+	) {
+		const isCachedRescue = Boolean(searchRescueCache.get(qNorm));
+		if (isCachedRescue || isLocal || !checkAiRateLimit('biz-rescue', clientIp, 30, 10 * 60 * 1000)) {
+			const rescue = await dedupeInFlight(`biz-rescue:${qNorm}`, () =>
+				resolveSearchSpellOrIntentViaAi(rawQ, orKey, platform)
+			);
+			if (rescue.found && rescue.corrected) {
+				const rescuedHits: BusinessSearchHit[] = [];
+				if (rescue.kind === 'address') {
+					const addrHit = await resolveCorrectedAddressHit(rescue.corrected, rescue.borough);
+					if (addrHit) rescuedHits.push(addrHit);
+				} else if (normBiz(rescue.corrected) !== qNorm) {
+					const localRescued = searchLocalBusinessIndex(rescue.corrected, locMap);
+					rescuedHits.push(...localRescued);
+					const hasStrongRescuedLocal = localRescued.some((h) => h.score >= 100);
+					if (!hasStrongRescuedLocal) {
+						const extRescued = await dedupeInFlight(`biz-ext:${normBiz(rescue.corrected)}`, () =>
+							queryExternalPlacesAndArchive(rescue.corrected!, mapsKey, '', platform)
+						);
+						rescuedHits.push(...extRescued);
+					}
+					if (rescuedHits.length === 0 && rescue.address) {
+						const histHit = await resolveCorrectedAddressHit(
+							rescue.address,
+							rescue.borough,
+							rescue.corrected
+						);
+						if (histHit) rescuedHits.push(histHit);
+					}
+				}
+
+				if (rescuedHits.length > 0) {
+					rescuedHits.sort((a, b) => b.score - a.score);
+					// Replace weak noisy hits (< 82) with the verified rescued hits
+					hits.length = 0;
+					hits.push(...rescuedHits);
+					correctedQuery = rescue.corrected;
+				}
+			}
+		}
+	}
+
 	const deduped = dedupeBusinessHits(hits, 5);
 
 	return json(
-		{ hits: deduped },
+		{
+			hits: deduped,
+			...(correctedQuery ? { correctedQuery } : {})
+		},
 		{
 			headers: {
 				'Cache-Control': 'public, max-age=60'

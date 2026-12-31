@@ -21,6 +21,10 @@
 		looksLikePureStreetAddress,
 		looksLikeQuestionQuery
 	} from '$lib/businessSearch';
+	import {
+		matchLocalClustersFuzzy,
+		normalizeNycAddressTypos
+	} from '$lib/searchRescue';
 	import { parseManagerSearchQuery } from '$lib/managingAgent';
 	import { withLens, type MapLens } from '$lib/lens';
 	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
@@ -90,6 +94,7 @@
 	let geoHitsQuery = $state('');
 	let bizHits = $state<BizSuggestion[]>([]);
 	let bizHitsQuery = $state('');
+	let bizCorrectedQuery = $state<string | null>(null);
 	let managerHits = $state<ManagingAgentSearchHit[]>([]);
 	let mgrHitsQuery = $state('');
 	let aiLoading = $state(false);
@@ -201,47 +206,18 @@
 		return looksLikeQuestionQuery(q);
 	}
 
-	// Instant 0ms local match across all 349 clusters, neighborhoods, boroughs & top streets
+	// Instant 0ms local match across all 349 clusters, neighborhoods, boroughs & top streets (with typo tolerance)
 	const localClusters = $derived.by(() => {
-		const q = query.trim().toLowerCase();
+		const q = query.trim();
 		if (q.length < 2) return [] as Array<{ c: ClusterProps; matchedStreet: string | null }>;
-		const tokens = q.split(/\s+/).filter(Boolean);
-		const scored: Array<{ c: ClusterProps; score: number; matchedStreet: string | null }> = [];
-
-		for (const f of clustersData.clusters.features) {
-			const c = f.properties;
-			const nameL = c.name.toLowerCase();
-			const boroL = c.borough.toLowerCase();
-			const hoods = (c.neighborhoods || []).join(' ').toLowerCase();
-			const streets = (c.top_streets || []).map((s) => s.toLowerCase());
-			const borders = c.borders?.summary?.toLowerCase() || '';
-			const hay = `${nameL} ${boroL} ${hoods} ${streets.join(' ')} ${borders}`;
-
-			if (!tokens.every((t) => hay.includes(t))) continue;
-
-			let score = 0;
-			let matchedStreet: string | null = null;
-			if (nameL.startsWith(q)) score += 120;
-			else if (nameL.includes(q)) score += 80;
-			if (hoods.includes(q)) score += 45;
-			for (let i = 0; i < streets.length; i++) {
-				if (streets[i].includes(q)) {
-					score += 55 - i * 4;
-					if (!matchedStreet) matchedStreet = c.top_streets[i];
-				}
-			}
-			if (boroL === q) score += 20;
-			score += Math.min(20, c.total_storefronts / 40);
-			scored.push({ c, score, matchedStreet });
-		}
-
-		return scored
-			.sort((a, b) => b.score - a.score)
-			.slice(0, 4)
-			.map(({ c, matchedStreet }) => ({ c, matchedStreet }));
+		const allClusters = clustersData.clusters.features.map((f) => f.properties);
+		return matchLocalClustersFuzzy(q, allClusters, 4).map(({ c, matchedStreet }) => ({
+			c,
+			matchedStreet
+		}));
 	});
 
-	// Debounced live NYC GeoSearch typeahead for street addresses
+	// Debounced live NYC GeoSearch typeahead for street addresses (with 0ms NYC street typo normalization)
 	$effect(() => {
 		const q = query.trim();
 		if (geoTimer) clearTimeout(geoTimer);
@@ -255,8 +231,9 @@
 		geoTimer = setTimeout(async () => {
 			geoAbort = new AbortController();
 			try {
+				const geoQuery = normalizeNycAddressTypos(q).normalized || q;
 				const res = await fetch(
-					`https://geosearch.planninglabs.nyc/v2/autocomplete?text=${encodeURIComponent(q)}&size=3`,
+					`https://geosearch.planninglabs.nyc/v2/autocomplete?text=${encodeURIComponent(geoQuery)}&size=3`,
 					{ signal: geoAbort.signal }
 				);
 				if (!res.ok) return;
@@ -293,7 +270,7 @@
 		};
 	});
 
-	// Debounced instant business, former tenant & old-bar search (/api/business-search)
+	// Debounced instant business, former tenant & old-bar search (/api/business-search with AI typo rescue)
 	$effect(() => {
 		const q = query.trim();
 		if (bizTimer) clearTimeout(bizTimer);
@@ -307,6 +284,7 @@
 		) {
 			bizHits = [];
 			bizHitsQuery = '';
+			bizCorrectedQuery = null;
 			return;
 		}
 
@@ -317,11 +295,18 @@
 					signal: bizAbort.signal
 				});
 				if (!res.ok) return;
-				const parsed = (await res.json()) as { hits?: BizSuggestion[] };
+				const parsed = (await res.json()) as {
+					hits?: BizSuggestion[];
+					correctedQuery?: string | null;
+				};
 				if (!bizAbort.signal.aborted) {
 					const list = Array.isArray(parsed.hits) ? parsed.hits : [];
 					bizHits = list;
 					bizHitsQuery = q;
+					bizCorrectedQuery =
+						list.length > 0 && typeof parsed.correctedQuery === 'string' && parsed.correctedQuery.trim()
+							? parsed.correctedQuery.trim()
+							: null;
 					if (list[0]) {
 						if (list[0].cid) warmClusterShard(list[0].cid);
 						if (list[0].bbl) warmBuilding(list[0].bbl);
@@ -627,10 +612,17 @@
 				try {
 					const bRes = await fetch(`/api/business-search?q=${encodeURIComponent(q)}`);
 					if (bRes.ok) {
-						const bData = (await bRes.json()) as { hits?: BizSuggestion[] };
+						const bData = (await bRes.json()) as {
+							hits?: BizSuggestion[];
+							correctedQuery?: string | null;
+						};
 						resolvedBiz = Array.isArray(bData.hits) ? bData.hits : [];
 						bizHits = resolvedBiz;
 						bizHitsQuery = q;
+						bizCorrectedQuery =
+							resolvedBiz.length > 0 && typeof bData.correctedQuery === 'string' && bData.correctedQuery.trim()
+								? bData.correctedQuery.trim()
+								: null;
 					}
 				} catch {
 					// fall through to standard lookup
@@ -652,11 +644,12 @@
 			return;
 		}
 
-		// Otherwise try GeoSearch first, and fall back to AI if GeoSearch doesn't recognize it (e.g. business/landmark name!)
+		// Otherwise try GeoSearch first (with 0ms NYC street typo normalization), then AI address rescue, then AI Q&A
 		searching = true;
 		try {
+			const geoQ = normalizeNycAddressTypos(q).normalized || q;
 			const res = await fetch(
-				`https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(q)}&size=1`
+				`https://geosearch.planninglabs.nyc/v2/search?text=${encodeURIComponent(geoQ)}&size=1`
 			);
 			const json = await res.json();
 			const feat = json.features?.[0];
@@ -667,6 +660,19 @@
 				const addrLabel = String(feat.properties?.name || feat.properties?.label || '');
 				const ok = await jumpToCoord(lng, lat, String(feat.properties?.street || ''), bbl, addrLabel);
 				if (ok) return;
+			}
+			// If a misspelled street address missed GeoSearch, let AI spell rescue fix the street name before falling back to Q&A
+			if (isPureAddress && q.length >= 4) {
+				const rRes = await fetch(`/api/business-search?q=${encodeURIComponent(q)}&allowAddress=1`);
+				if (rRes.ok) {
+					const rData = (await rRes.json()) as { hits?: BizSuggestion[] };
+					const topRescue = rData.hits?.[0];
+					if (topRescue && topRescue.score >= 70) {
+						searching = false;
+						await selectBizHit(topRescue, 'biz:0');
+						return;
+					}
+				}
 			}
 			// GeoSearch didn't find it → seamlessly hand off to AI search!
 			searching = false;
@@ -1256,7 +1262,12 @@
 						<!-- Instant Business, Former Tenant & Old-Bar Matches -->
 						{#if bizHits.length > 0}
 							<div class="drop-sec">
-								<div class="drop-kicker">Businesses &amp; Past Tenants</div>
+								<div class="drop-kicker">
+									<span>Businesses &amp; Past Tenants</span>
+									{#if bizCorrectedQuery}
+										<span class="drop-kicker-rescue">· Showing “{bizCorrectedQuery}”</span>
+									{/if}
+								</div>
 								{#each bizHits as hit, i}
 									{@const navId = `biz:${i}`}
 									{@const isJumping = jumpingNavId === navId}
@@ -1801,6 +1812,10 @@
 	}
 
 	.drop-kicker {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 5px;
 		font-family: var(--font-mono);
 		font-size: 10px;
 		font-weight: 600;
@@ -1808,6 +1823,15 @@
 		letter-spacing: 0.06em;
 		color: var(--muted-light);
 		padding: 3px 8px 2px;
+	}
+
+	.drop-kicker-rescue {
+		font-family: var(--font-sans, inherit);
+		font-size: 11px;
+		font-weight: 500;
+		text-transform: none;
+		letter-spacing: 0;
+		color: var(--ink-2, var(--ink));
 	}
 
 	.ai-kicker {
