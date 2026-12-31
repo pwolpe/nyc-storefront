@@ -834,7 +834,8 @@ export async function lookupCulturalPressLinks(
 					index: {
 						id: 'web',
 						languages: ['en'],
-						includeDomains
+						includeDomains,
+						excludeDomains: ['links.newyorker.com', 'link.newyorker.com']
 					},
 					limit,
 					timeoutOpts: {

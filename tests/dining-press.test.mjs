@@ -474,6 +474,8 @@ test('Decision 2 anti-slop filter keeps NYT pinned first, picks critic review ov
 	// NYT-crowding supplement fired as call #2!
 	assert.equal(calls.length, 3);
 	assert.equal(calls[1].body.index.includeDomains.includes('nytimes.com'), false);
+	assert.equal(calls[2].body.index.excludeDomains.includes('blog.resy.com'), true);
+	assert.equal(calls[0].body.index.excludeDomains.includes('links.newyorker.com'), true);
 	// NY Times stays strictly #1 even though New Yorker scored 3.9 vs 3.8, and New Yorker dynamically outranks Eater!
 	assert.deepEqual(
 		res.press.map((p) => p.source),

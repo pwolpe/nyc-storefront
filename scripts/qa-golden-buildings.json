@@ -171,6 +171,13 @@
     "forbidPressSources": ["The Infatuation", "Eater NY", "Grub Street", "Punch"]
   },
   {
+    "id": "pulse-dining-honors-stars",
+    "label": "/pulse?view=dining&lane=honors&tier=stars — Michelin Stars tier filter & shareable URL sync",
+    "path": "/pulse?view=dining&lane=honors&tier=stars",
+    "isStaticPage": true,
+    "mustIncludeText": ["★ Michelin Stars", "Bib Gourmand", "James Beard", "Le Bernardin"]
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",

@@ -1376,10 +1376,19 @@ export async function lookupDiningPressLinks(
 	const timeoutMs = Math.min(Math.max(input.timeoutMs ?? 10000, 3000), 15000);
 	const fetchFn = opts.fetchImpl ?? fetch;
 
+const EXCLUDED_DINING_SUBDOMAINS = [
+	'blog.resy.com',
+	'stories.opentable.com',
+	'blog.exploretock.com',
+	'links.newyorker.com',
+	'link.newyorker.com'
+] as const;
+
 	const runSearch = async (
 		q: string,
 		domains: readonly string[],
-		limit: number
+		limit: number,
+		excludeDomains: readonly string[] = EXCLUDED_DINING_SUBDOMAINS
 	): Promise<RawContextSearchResult[] | null> => {
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1396,7 +1405,8 @@ export async function lookupDiningPressLinks(
 					index: {
 						id: 'web',
 						languages: ['en'],
-						includeDomains: [...domains]
+						includeDomains: [...domains],
+						...(excludeDomains.length > 0 ? { excludeDomains: [...excludeDomains] } : {})
 					},
 					limit,
 					timeoutOpts: {

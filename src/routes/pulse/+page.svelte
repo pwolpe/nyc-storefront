@@ -48,6 +48,7 @@
 
 	type ViewMode = 'all' | 'dining' | 'leases';
 	type DiningLane = 'just_opened' | 'liquor_pending' | 'honors' | 'buildout' | 'all_radar';
+	type HonorTierFilter = 'all' | 'stars' | 'bib' | 'beard';
 	type KindFilter = 'all' | 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
 	type DateFilter = 'all' | '30d' | '90d';
 	type CorridorMode = 'active' | 'up' | 'down';
@@ -56,6 +57,7 @@
 
 	let viewMode = $state<ViewMode>('all');
 	let diningLane = $state<DiningLane>('just_opened');
+	let honorTierFilter = $state<HonorTierFilter>('all');
 	let onlyWithHistory = $state(false);
 	let leaseFilter = $state<LeaseFilter>('all');
 	let diningData = $state<DiningRadarApiResponse | null>(null);
@@ -139,6 +141,41 @@
 				u.searchParams.delete('borough');
 				u.searchParams.delete('q');
 			}
+			if (next !== 'dining') {
+				u.searchParams.delete('lane');
+				u.searchParams.delete('tier');
+			}
+			void goto(u, { replaceState: true, keepFocus: true, noScroll: true });
+		}
+	}
+
+	function setDiningLane(next: DiningLane, tier?: HonorTierFilter) {
+		diningLane = next;
+		if (tier !== undefined) honorTierFilter = tier;
+		showCount = 40;
+		if (typeof window !== 'undefined') {
+			const u = new URL(window.location.href);
+			u.searchParams.set('view', 'dining');
+			if (next !== 'just_opened') u.searchParams.set('lane', next);
+			else u.searchParams.delete('lane');
+			if (next === 'honors' && honorTierFilter !== 'all') {
+				u.searchParams.set('tier', honorTierFilter);
+			} else {
+				u.searchParams.delete('tier');
+			}
+			void goto(u, { replaceState: true, keepFocus: true, noScroll: true });
+		}
+	}
+
+	function setHonorTier(next: HonorTierFilter) {
+		honorTierFilter = next;
+		showCount = 40;
+		if (typeof window !== 'undefined') {
+			const u = new URL(window.location.href);
+			u.searchParams.set('view', 'dining');
+			u.searchParams.set('lane', 'honors');
+			if (next !== 'all') u.searchParams.set('tier', next);
+			else u.searchParams.delete('tier');
 			void goto(u, { replaceState: true, keepFocus: true, noScroll: true });
 		}
 	}
@@ -201,10 +238,11 @@
 		return Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
 	}
 
-	// Reactively sync ?view= and ?lane= changes (including client-side navigation & Back/Forward)
+	// Reactively sync ?view=, ?lane=, and ?tier= changes (including client-side navigation & Back/Forward)
 	$effect(() => {
 		const qView = $page.url.searchParams.get('view');
 		const qLane = $page.url.searchParams.get('lane');
+		const qTier = $page.url.searchParams.get('tier');
 		if (qView === 'dining') {
 			viewMode = 'dining';
 			if (
@@ -215,6 +253,9 @@
 				qLane === 'all_radar'
 			) {
 				diningLane = qLane;
+			}
+			if (qTier === 'stars' || qTier === 'bib' || qTier === 'beard' || qTier === 'all') {
+				honorTierFilter = qTier;
 			}
 			untrack(() => ensureDiningRadar());
 		} else if (qView === 'leases') {
@@ -426,11 +467,32 @@
 		});
 	});
 
+	const honorTierCounts = $derived.by(() => {
+		const items = diningData?.honors.items ?? [];
+		const scoped = boroFilter === 'All' ? items : items.filter((h) => h.borough === boroFilter);
+		let stars = 0;
+		let bib = 0;
+		let beard = 0;
+		for (const h of scoped) {
+			if (h.michelin === '3-star' || h.michelin === '2-star' || h.michelin === '1-star') stars++;
+			if (h.michelin === 'bib-gourmand') bib++;
+			if (h.jamesBeard) beard++;
+		}
+		return { all: scoped.length, stars, bib, beard };
+	});
+
 	const filteredHonors = $derived.by<DiningHonorItem[]>(() => {
 		if (!diningData || diningLane !== 'honors') return [];
 		const q = search.trim().toLowerCase();
 		return diningData.honors.items.filter((h) => {
 			if (boroFilter !== 'All' && h.borough !== boroFilter) return false;
+			if (honorTierFilter === 'stars') {
+				if (h.michelin !== '3-star' && h.michelin !== '2-star' && h.michelin !== '1-star') return false;
+			} else if (honorTierFilter === 'bib') {
+				if (h.michelin !== 'bib-gourmand') return false;
+			} else if (honorTierFilter === 'beard') {
+				if (!h.jamesBeard) return false;
+			}
 			if (q) {
 				const hay = `${h.name} ${h.cuisine} ${h.address} ${h.clusterName} ${h.michelin || ''} ${h.jamesBeard || ''}`.toLowerCase();
 				if (!hay.includes(q)) return false;
@@ -642,10 +704,7 @@
 							class:active={diningLane === 'just_opened'}
 							data-cite="dining_radar"
 							data-cite-field="New DOHMH permits & active NYS SLA licenses"
-							onclick={() => {
-								diningLane = 'just_opened';
-								showCount = 40;
-							}}
+							onclick={() => setDiningLane('just_opened')}
 						>
 							<span class="ib-kicker">Just Opened</span>
 							<strong class="reopened">{numFmt(diningData.radar.totals.justOpened)}</strong>
@@ -657,10 +716,7 @@
 							class:active={diningLane === 'liquor_pending'}
 							data-cite="sla"
 							data-cite-field="Pending NYS SLA liquor applications"
-							onclick={() => {
-								diningLane = 'liquor_pending';
-								showCount = 40;
-							}}
+							onclick={() => setDiningLane('liquor_pending')}
 						>
 							<span class="ib-kicker">Liquor License Pending</span>
 							<strong class="pending">{numFmt(diningData.radar.totals.liquorPending)}</strong>
@@ -672,10 +728,7 @@
 							class:active={diningLane === 'honors'}
 							data-cite="dining_honors"
 							data-cite-field="Michelin Guide NYC & James Beard Awards"
-							onclick={() => {
-								diningLane = 'honors';
-								showCount = 40;
-							}}
+							onclick={() => setDiningLane('honors')}
 						>
 							<span class="ib-kicker">Michelin &amp; James Beard</span>
 							<strong class="honor">{numFmt(diningData.honors.total)}</strong>
@@ -1139,10 +1192,7 @@
 									type="button"
 									class="fpill"
 									class:active={diningLane === lane}
-									onclick={() => {
-										diningLane = lane as DiningLane;
-										showCount = 40;
-									}}
+									onclick={() => setDiningLane(lane as DiningLane)}
 								>
 									{lbl}
 								</button>
@@ -1177,6 +1227,27 @@
 							/>
 						</div>
 					</div>
+					{#if diningLane === 'honors' && diningData}
+						<div class="honor-tier-bar" role="tablist" aria-label="Filter Michelin and James Beard tier">
+							{#each [
+								['all', `All Honors (${numFmt(honorTierCounts.all)})`],
+								['stars', `★ Michelin Stars (${numFmt(honorTierCounts.stars)})`],
+								['bib', `Bib Gourmand (${numFmt(honorTierCounts.bib)})`],
+								['beard', `James Beard (${numFmt(honorTierCounts.beard)})`]
+							] as [tier, lbl]}
+								<button
+									type="button"
+									role="tab"
+									aria-selected={honorTierFilter === tier}
+									class="fpill honor-tier-pill"
+									class:active={honorTierFilter === tier}
+									onclick={() => setHonorTier(tier as HonorTierFilter)}
+								>
+									{lbl}
+								</button>
+							{/each}
+						</div>
+					{/if}
 
 					{#if diningLoading}
 						<p class="empty">Loading NYC Dining Radar &amp; Michelin / James Beard index…</p>
@@ -1917,6 +1988,20 @@
 		flex-wrap: wrap;
 		padding-bottom: 12px;
 		border-bottom: 1px solid var(--rule);
+	}
+
+	.honor-tier-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		padding: 10px 0 12px;
+		border-bottom: 1px solid var(--rule);
+	}
+
+	.honor-tier-pill {
+		font-size: 11px;
+		padding: 4px 10px;
 	}
 
 	.pill-group {
