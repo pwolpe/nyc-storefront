@@ -144,10 +144,19 @@
     "forbidOwnershipTabTexts": ["Miami NY", "Miami, NY"]
   },
   {
+    "id": "79-macdougal-st-somssi",
+    "label": "79 MacDougal St (Somssi) — NYT-first Press & guides deep-link strip + Resy booking link",
+    "path": "/building/1005260028/79-macdougal-st?tenant=Somssi",
+    "mustIncludeText": ["Somssi"],
+    "expectPressFirst": "NY Times",
+    "expectPressSources": ["NY Times", "The Infatuation"],
+    "expectBookingLabel": "Resy"
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",
     "isStaticPage": true,
-    "mustIncludeText": ["Recorded Parties", "Pre-Permit Job Filings"]
+    "mustIncludeText": ["Recorded Parties", "Pre-Permit Job Filings", "NYC Dining Review & Reservation Deep Links"]
   }
 ]

@@ -691,6 +691,48 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 			const compOrphans = await checkGridForOrphanLastRow(page, '.comps-grid');
 			failures.push(...kpiOrphans, ...compOrphans);
 
+			// 8b. Dining Press & Booking deep-link invariants (strictly NY Times first when configured)
+			if (item.expectPressFirst || (Array.isArray(item.expectPressSources) && item.expectPressSources.length > 0) || item.expectBookingLabel) {
+				await page.locator('.press-guides-line .pg-link').first().waitFor({ state: 'visible', timeout: 7000 }).catch(() => {});
+				const pressLabels = await page
+					.locator('.press-guides-line .pg-link')
+					.allInnerTexts()
+					.then((arr) => arr.map((t) => t.replace(/↗/g, '').trim()))
+					.catch(() => []);
+				const hasContextKey = Boolean(process.env.CONTEXT_DEV_API_KEY);
+				if (pressLabels.length === 0) {
+					if (hasContextKey) {
+						failures.push('Expected .press-guides-line deep links to render for this restaurant, but none appeared');
+					} else {
+						warnings.push('Skipped dining press assertion (CONTEXT_DEV_API_KEY not set in environment)');
+					}
+				} else {
+					if (item.expectPressFirst && pressLabels[0] !== item.expectPressFirst) {
+						failures.push(
+							`Expected first dining press link to be "${item.expectPressFirst}", got "${pressLabels[0]}" (all: ${pressLabels.join(', ')})`
+						);
+					}
+					for (const want of item.expectPressSources || []) {
+						if (!pressLabels.includes(want)) {
+							failures.push(
+								`Expected dining press link "${want}" in .press-guides-line, got [${pressLabels.join(', ')}]`
+							);
+						}
+					}
+				}
+				if (item.expectBookingLabel && hasContextKey) {
+					const bookVisible = await page
+						.locator('.rf-link.rf-book, .sfr-actions .sfr-btn')
+						.filter({ hasText: item.expectBookingLabel })
+						.first()
+						.isVisible()
+						.catch(() => false);
+					if (!bookVisible) {
+						failures.push(`Expected booking deep link "${item.expectBookingLabel}" to be visible`);
+					}
+				}
+			}
+
 			// 9. Ownership & Money tab (ACRIS parties & Residential card) check when requested
 			const ownershipNeedles = [
 				...(item.checkOwnershipTabText ? [item.checkOwnershipTabText] : []),

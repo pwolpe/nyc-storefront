@@ -13,6 +13,7 @@
 		BuildingLivePlace,
 		BuildingStoryBeat,
 		BuildingTenantItem,
+		DiningPressLookupResult,
 		LandlordXrayResponse,
 		LeaseXrayData,
 		LiveReconciliation,
@@ -3076,6 +3077,89 @@
 		);
 	});
 
+	const DINING_PRESS_SOURCES = new Set<BuildingTenantItem['source']>([
+		'DOHMH',
+		'SLA_ACTIVE',
+		'DINING_OUT',
+		'OPEN_RESTAURANTS',
+		'SIDEWALK_CAFE'
+	]);
+	const DINING_PRESS_CAT_RE =
+		/\b(restaurant|food|drink|bar|pub|tavern|cocktail|wine|lounge|cafe|café|coffee|tea|bakery|bake|pastry|bagel|donut|bistro|brasserie|trattoria|osteria|ristorante|pizzeria|pizza|steakhouse|seafood|oyster|sushi|ramen|noodle|dim\s*sum|izakaya|omakase|taco|taqueria|burger|bbq|barbecue|diner|ice\s*cream|gelato|italian|french|japanese|korean|chinese|thai|indian|mexican|latin|american|mediterranean|greek|spanish|vietnamese|caribbean|middle\s*eastern|ethiopian|peruvian|argentin|turkish|afghan|asian|soul\s*food)\b/i;
+
+	const diningPressClientCache = new Map<string, DiningPressLookupResult>();
+	let diningPressState = $state<{ key: string; data: DiningPressLookupResult } | null>(null);
+
+	const focusedDiningPressTarget = $derived.by(() => {
+		if (!dossier || !heroFeaturedTenantName) return null;
+		const matchedTenant = isTenantScopedView
+			? focusedTenantScope?.matchedTenant ?? null
+			: soleSpaceTenant;
+		// Only fetch for active/current storefronts (not former/closed slots)
+		if (isTenantScopedView && focusedTenantScope?.bucket === 'former') return null;
+		if (matchedTenant?.status === 'former') return null;
+
+		const isDiningBySource = matchedTenant ? DINING_PRESS_SOURCES.has(matchedTenant.source) : false;
+		const isDiningByGrade = Boolean(matchedTenant?.healthGrade || matchedTenant?.awaitingInspection);
+		const isDiningByHonor = activeDiningHonors.length > 0;
+		const catText = `${matchedTenant?.category ?? ''} ${focusedRestaurantPlace?.primaryType ?? ''}`;
+		const isDiningByCat = DINING_PRESS_CAT_RE.test(catText);
+
+		if (!isDiningBySource && !isDiningByGrade && !isDiningByHonor && !isDiningByCat) {
+			return null;
+		}
+		const name = heroFeaturedTenantName.trim();
+		if (name.length < 2) return null;
+		return {
+			key: `${dossier.bbl}:${name.toLowerCase()}`,
+			bbl: dossier.bbl,
+			name,
+			borough: dossier.borough || '',
+			category: matchedTenant?.category || focusedRestaurantPlace?.primaryType || ''
+		};
+	});
+
+	const activeDiningPress = $derived.by(() => {
+		const target = focusedDiningPressTarget;
+		if (!target) return null;
+		if (diningPressState?.key === target.key) return diningPressState.data;
+		return diningPressClientCache.get(target.key) ?? null;
+	});
+
+	$effect(() => {
+		const target = focusedDiningPressTarget;
+		if (!target) return;
+		const memHit = diningPressClientCache.get(target.key);
+		if (memHit) {
+			if (diningPressState?.key !== target.key) {
+				diningPressState = { key: target.key, data: memHit };
+			}
+			return;
+		}
+		const controller = new AbortController();
+		const params = new URLSearchParams({
+			name: target.name,
+			bbl: target.bbl
+		});
+		if (target.borough) params.set('borough', target.borough);
+		if (target.category) params.set('category', target.category);
+
+		fetch(`/api/dining-press?${params.toString()}`, { signal: controller.signal })
+			.then((r) => (r.ok ? (r.json() as Promise<DiningPressLookupResult>) : null))
+			.then((payload) => {
+				if (!payload || controller.signal.aborted) return;
+				if (payload.configured) {
+					diningPressClientCache.set(target.key, payload);
+				}
+				diningPressState = { key: target.key, data: payload };
+			})
+			.catch(() => {
+				// Silent progressive enhancement: never surface errors for optional outbound links
+			});
+
+		return () => controller.abort();
+	});
+
 	// Latest recorded NYC DOF commercial lease expiration across the building's filings (e.g. "Lease thru Aug 2031" or "Lot lease thru Aug 2031")
 	const latestCommercialLease = $derived.by(() =>
 		dossier
@@ -5086,6 +5170,24 @@
 								{focusedRestaurantLink.label} ↗
 							</a>
 						{/if}
+						{#if activeDiningPress?.booking}
+							<span class="rf-sep" aria-hidden="true">·</span>
+							<a
+								href={activeDiningPress.booking.url}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="rf-link rf-book"
+								use:cite={{
+									source: 'dining_press',
+									field: `Reservations · ${activeDiningPress.booking.label}`,
+									detail: `Book ${featuredName} on ${activeDiningPress.booking.label}`,
+									href: activeDiningPress.booking.url,
+									hrefLabel: `Open on ${activeDiningPress.booking.label} ↗`
+								}}
+							>
+								{activeDiningPress.booking.label} ↗
+							</a>
+						{/if}
 						{#if focusedRestaurantPlace?.mapsUrl}
 							<span class="rf-sep" aria-hidden="true">·</span>
 							<a
@@ -5108,6 +5210,32 @@
 							</span>
 						{/if}
 					</div>
+					{#if activeDiningPress && activeDiningPress.press.length > 0}
+						<div class="press-guides-line" aria-label="Dining press and guides">
+							<span class="pg-kicker">Press &amp; guides</span>
+							{#each activeDiningPress.press as item, idx (item.source)}
+								{#if idx > 0}<span class="rf-sep" aria-hidden="true">·</span>{/if}
+								<a
+									href={item.url}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="pg-link"
+									class:is-nyt={item.source === 'nytimes'}
+									use:cite={{
+										source: 'dining_press',
+										field: `${item.label} · ${item.kindLabel}`,
+										detail: item.title,
+										asOf: item.publishedAt ? formatMonthYear(item.publishedAt) : undefined,
+										href: item.url,
+										hrefLabel: `Read on ${item.label} ↗`
+									}}
+								>
+									<span>{item.label}</span>
+									<span class="pg-arr" aria-hidden="true">↗</span>
+								</a>
+							{/each}
+						</div>
+					{/if}
 				{/if}
 
 				<div class="sub-meta">
@@ -5797,6 +5925,32 @@
 												</span>
 											{/if}
 										</div>
+										{#if activeDiningPress && activeDiningPress.press.length > 0}
+											<div class="press-guides-line in-card" aria-label="Dining press and guides">
+												<span class="pg-kicker">Press &amp; guides</span>
+												{#each activeDiningPress.press as item, idx (item.source)}
+													{#if idx > 0}<span class="rf-sep" aria-hidden="true">·</span>{/if}
+													<a
+														href={item.url}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="pg-link"
+														class:is-nyt={item.source === 'nytimes'}
+														use:cite={{
+															source: 'dining_press',
+															field: `${item.label} · ${item.kindLabel}`,
+															detail: item.title,
+															asOf: item.publishedAt ? formatMonthYear(item.publishedAt) : undefined,
+															href: item.url,
+															hrefLabel: `Read on ${item.label} ↗`
+														}}
+													>
+														<span>{item.label}</span>
+														<span class="pg-arr" aria-hidden="true">↗</span>
+													</a>
+												{/each}
+											</div>
+										{/if}
 									</div>
 									<div class="sfr-actions">
 										{#if focusedRestaurantLink?.isOfficialSite}
@@ -5808,6 +5962,23 @@
 												title="Visit {featuredName} official website"
 											>
 												{focusedRestaurantLink.label} ↗
+											</a>
+										{/if}
+										{#if activeDiningPress?.booking}
+											<a
+												href={activeDiningPress.booking.url}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="sfr-btn"
+												use:cite={{
+													source: 'dining_press',
+													field: `Reservations · ${activeDiningPress.booking.label}`,
+													detail: `Book ${featuredName} on ${activeDiningPress.booking.label}`,
+													href: activeDiningPress.booking.url,
+													hrefLabel: `Open on ${activeDiningPress.booking.label} ↗`
+												}}
+											>
+												{activeDiningPress.booking.label} ↗
 											</a>
 										{/if}
 										{#if focusedRestaurantPlace?.mapsUrl}
@@ -9084,6 +9255,77 @@
 	.rf-outdoor {
 		color: #0e7c4f;
 		font-weight: 500;
+	}
+
+	.rf-book {
+		font-weight: 600;
+		color: var(--ink);
+	}
+
+	.press-guides-line {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--muted);
+		margin-top: 2px;
+		animation: pressFadeIn 0.18s ease-out;
+	}
+
+	.press-guides-line.in-card {
+		margin-top: 5px;
+	}
+
+	@keyframes pressFadeIn {
+		from {
+			opacity: 0;
+		}
+		to {
+			opacity: 1;
+		}
+	}
+
+	.pg-kicker {
+		font-family: var(--font-mono);
+		font-size: 10px;
+		font-weight: 600;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		color: var(--muted);
+		margin-right: 2px;
+	}
+
+	.pg-link {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 2px;
+		color: var(--ink-2, var(--ink));
+		font-weight: 500;
+		text-decoration: none;
+		border-bottom: 1px solid transparent;
+		transition: border-color 0.12s ease, color 0.12s ease;
+	}
+
+	.pg-link.is-nyt {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.pg-link:hover {
+		color: var(--ink);
+		border-bottom-color: var(--ink);
+	}
+
+	.pg-arr {
+		font-size: 10px;
+		opacity: 0.65;
+	}
+
+	.press-guides-line .rf-sep {
+		color: var(--muted);
+		opacity: 0.45;
 	}
 
 	.sub-meta {

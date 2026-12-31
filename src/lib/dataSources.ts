@@ -46,6 +46,7 @@ export type SourceId =
 	| 'sla_archive'
 	| 'dining_radar'
 	| 'dining_honors'
+	| 'dining_press'
 	| 'sidewalk_cafes'
 	| 'open_restaurants'
 	| 'nys_retail_food'
@@ -409,6 +410,17 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		url: 'https://guide.michelin.com/us/en/new-york-state/new-york/restaurants',
 		aboutGroup: 'tenants',
 		aboutLabel: 'Michelin Guide NYC & James Beard Awards (Public Honors)'
+	},
+	dining_press: {
+		id: 'dining_press',
+		name: 'NYC Dining Reviews & Reservations (Outbound Deep Links)',
+		shortName: 'Press & Guides',
+		agency: 'NY Times, The Infatuation, Eater NY, Grub Street, The New Yorker, Resy/OpenTable/Tock',
+		cadence: 'On-demand link index (cached)',
+		trustTier: 'live_signal',
+		caveat: 'Direct outbound links discovered via search index only (no article scraping, scores, or excerpts stored).',
+		aboutGroup: 'tenants',
+		aboutLabel: 'NYC Dining Review & Reservation Deep Links (NYT, Infatuation, Eater, Grub Street, New Yorker, Resy)'
 	},
 	sidewalk_cafes: {
 		id: 'sidewalk_cafes',

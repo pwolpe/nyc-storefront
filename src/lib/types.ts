@@ -1265,6 +1265,39 @@ export interface DiningHonorItem extends DiningHonorBadge {
 	lng: number;
 }
 
+export type DiningPressSourceId =
+	| 'nytimes'
+	| 'infatuation'
+	| 'eater'
+	| 'grubstreet'
+	| 'newyorker';
+
+export type DiningBookingSourceId = 'resy' | 'opentable' | 'tock';
+
+export interface DiningPressLink {
+	source: DiningPressSourceId;
+	label: string;
+	kindLabel: string;
+	url: string;
+	title: string;
+	publishedAt: string | null;
+}
+
+export interface DiningBookingLink {
+	source: DiningBookingSourceId;
+	label: string;
+	url: string;
+}
+
+export interface DiningPressLookupResult {
+	configured: boolean;
+	skippedChain?: boolean;
+	restaurantName: string;
+	press: DiningPressLink[];
+	booking: DiningBookingLink | null;
+	cached?: boolean;
+}
+
 export type DiningRadarStage = 'just_opened' | 'liquor_pending' | 'buildout';
 
 export interface DiningRadarItem {
