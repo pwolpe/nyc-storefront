@@ -83,6 +83,7 @@
     "mustIncludeText": ["Balthazar", "1997–now"],
     "mustNotIncludeInSpotlight": ["2020–now"],
     "mustNotHaveLineageStop": ["Industrial", "Balthazar-Baker"],
+    "expectBookingLabel": "OpenTable",
     "minStoryBeats": 2
   },
   {

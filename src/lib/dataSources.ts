@@ -419,7 +419,7 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		cadence: 'Cached live lookup',
 		trustTier: 'live_signal',
 		aboutGroup: 'tenants',
-		aboutLabel: 'NYC Dining Reviews & Reservations (NYT, Infatuation, Eater, Grub Street, New Yorker, Resy)'
+		aboutLabel: 'NYC Dining Reviews & Reservations (NYT, Infatuation, Eater, Grub Street, New Yorker, Punch, Resy/SevenRooms/OpenTable)'
 	},
 	sidewalk_cafes: {
 		id: 'sidewalk_cafes',

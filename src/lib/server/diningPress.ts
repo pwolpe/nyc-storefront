@@ -30,8 +30,11 @@ export const DINING_PRESS_DOMAINS = [
 	'newyorker.com'
 ] as const;
 
+export const BAR_PRESS_DOMAIN = 'punchdrink.com';
+
 export const DINING_BOOKING_DOMAINS = [
 	'resy.com',
+	'sevenrooms.com',
 	'opentable.com',
 	'exploretock.com'
 ] as const;
@@ -47,20 +50,33 @@ export const PRESS_SOURCE_ORDER: readonly DiningPressSourceId[] = [
 	'infatuation',
 	'eater',
 	'grubstreet',
-	'newyorker'
+	'newyorker',
+	'punch'
 ];
 
 export const BOOKING_SOURCE_ORDER: readonly DiningBookingSourceId[] = [
 	'resy',
+	'sevenrooms',
 	'opentable',
 	'tock'
 ];
+
+const BAR_VENUE_RE =
+	/\b(bar|bars|pub|tavern|cocktail|cocktails|wine\s+bar|wine|lounge|speakeasy|brewery|taproom|spirits|drinks|saloon|ale\s+house|beer\s+hall|izakaya|sake|distillery)\b/i;
+
+export function isBarLikeVenue(name: string, category?: string | null): boolean {
+	return BAR_VENUE_RE.test(`${category || ''} ${name || ''}`);
+}
 
 export interface DiningPressLookupInput {
 	name: string;
 	borough?: string | null;
 	neighborhood?: string | null;
 	category?: string | null;
+	/** True for closed/former storefronts: searches press archives only and suppresses booking/Instagram links. */
+	isFormer?: boolean;
+	/** True when an active dining spot has no official website: allows an Instagram profile fallback link. */
+	needInstagram?: boolean;
 	timeoutMs?: number;
 }
 
@@ -574,7 +590,7 @@ export function hasLocationConflict(title: string, url: string, expectedBorough?
 				return true;
 			}
 			// For booking URLs, never tolerate a non-NYC city in the URL path itself
-			if (/resy\.com|opentable\.com|exploretock\.com/i.test(url) && re.test(url.toLowerCase())) {
+			if (/resy\.com|sevenrooms\.com|opentable\.com|exploretock\.com/i.test(url) && re.test(url.toLowerCase())) {
 				return true;
 			}
 		}
@@ -644,6 +660,7 @@ function classifyPressCandidate(
 
 	// Never accept paginated archive/tag/contributor/search pages
 	if (parsed.searchParams.has('page') || parsed.searchParams.has('s')) return null;
+	if (/\/page\/\d+\/?$/i.test(pathLow)) return null;
 	if (/\/(?:contributor|author|authors|tag|tags|topic|topics|section|column|by|search|neighborhoods|cuisines|perfect-for)\b/i.test(pathLow)) {
 		return null;
 	}
@@ -753,8 +770,90 @@ function classifyPressCandidate(
 		};
 	}
 
+	// 6. Punch (cocktail bars, wine bars, lounges)
+	if (host === 'punchdrink.com') {
+		const isPunchArticle = /^\/(?:articles|venues)\/[a-z0-9-]+\/?$/i.test(pathLow);
+		if (!isPunchArticle) return null;
+		if (!matchesArticleTitleOrSlug(title, pathLow, name)) return null;
+		return {
+			source: 'punch',
+			label: 'Punch',
+			kindLabel: pathLow.startsWith('/venues/') ? 'Bar Guide' : 'Feature',
+			url: `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`,
+			title,
+			publishedAt: pubDate,
+			score: pathLow.startsWith('/venues/') ? 95 : 88
+		};
+	}
+
 	return null;
 }
+
+const SEVENROOMS_NON_NYC_SUFFIX_RE =
+	/(?:lv|lasvegas|miami|dallas|london|riyadh|riviera|hongkong|hk|dubai|chicago|austin|boston|dc|nashville|palmbeach|westpalm|wynwood|toronto|paris|tokyo|la|sf|seattle|atlanta|denver|houston|vegas|malibu|aspen|boca|doha|abudhabi)$/;
+
+const SEVENROOMS_NYC_SUFFIXES = new Set([
+	'',
+	'ny',
+	'nyc',
+	'newyork',
+	'newyorkcity',
+	'manhattan',
+	'brooklyn',
+	'bk',
+	'queens',
+	'soho',
+	'tribeca',
+	'westvillage',
+	'eastvillage',
+	'midtown',
+	'restaurant',
+	'bar',
+	'bistro',
+	'nyc1',
+	'ny1'
+]);
+
+export function matchesCompactVenueSlug(slug: string, name: string): boolean {
+	const cleanSlug = slug.toLowerCase().replace(/[^a-z0-9]/g, '');
+	if (!cleanSlug || cleanSlug.length < 2) return false;
+	if (SEVENROOMS_NON_NYC_SUFFIX_RE.test(cleanSlug)) return false;
+
+	const { full, core } = extractNameTokens(name);
+	const fullNoThe = full.length > 1 && full[0] === 'the' ? full.slice(1) : full;
+	const candidates = [
+		full.join(''),
+		fullNoThe.join(''),
+		core.join('')
+	].filter((c) => c.length >= 3);
+
+	for (const base of candidates) {
+		if (!cleanSlug.startsWith(base)) continue;
+		const rest = cleanSlug.slice(base.length);
+		if (SEVENROOMS_NYC_SUFFIXES.has(rest)) return true;
+	}
+	return false;
+}
+
+const OPENTABLE_RESERVED_SLUGS = new Set([
+	'r',
+	's',
+	'c',
+	'metro',
+	'landmark',
+	'neighborhood',
+	'cuisine',
+	'start',
+	'about',
+	'promo',
+	'features',
+	'blog',
+	'press',
+	'new-york-restaurant-listings',
+	'manhattan-restaurants',
+	'brooklyn-restaurants',
+	'queens-restaurants'
+]);
 
 function classifyBookingCandidate(
 	raw: RawContextSearchResult,
@@ -790,46 +889,175 @@ function classifyBookingCandidate(
 		};
 	}
 
-	// 2. OpenTable
-	if (host === 'opentable.com') {
-		const m = pathLow.match(/^\/r\/([a-z0-9-]+)\/?$/);
+	// 2. SevenRooms (/reservations/<slug> or /explore/<slug>/reservations/...)
+	if (host === 'sevenrooms.com') {
+		const m =
+			pathLow.match(/^\/reservations\/([a-z0-9-]+)\/?$/) ||
+			pathLow.match(/^\/explore\/([a-z0-9-]+)\/reservations(?:\/|$)/);
 		if (!m) return null;
-		if (!matchesEntitySlug(m[1], name)) return null;
+		const slug = m[1];
+		if (SEVENROOMS_NON_NYC_SUFFIX_RE.test(slug.replace(/-/g, ''))) return null;
+		if (!matchesEntitySlug(slug, name) && !matchesCompactVenueSlug(slug, name)) return null;
+		// Reject if title explicitly names a non-NYC location (e.g. "Carbone Las Vegas", "Carbone Riviera")
+		if (/\b(?:las\s+vegas|riviera|dallas|miami|london|riyadh|hong\s+kong|dubai|doha|palm\s+beach|wynwood|nashville)\b/i.test(title)) {
+			return null;
+		}
+		return {
+			source: 'sevenrooms',
+			label: 'SevenRooms',
+			url: `https://www.sevenrooms.com/reservations/${slug}`,
+			score: 92
+		};
+	}
+
+	// 3. OpenTable (/r/<slug> or legacy top-level /<slug> like opentable.com/pastis)
+	if (host === 'opentable.com') {
+		const rMatch = pathLow.match(/^\/r\/([a-z0-9-]+)\/?$/);
+		const topMatch = !rMatch ? pathLow.match(/^\/([a-z0-9-]+)\/?$/) : null;
+		const slug = rMatch?.[1] || (topMatch && !OPENTABLE_RESERVED_SLUGS.has(topMatch[1]) ? topMatch[1] : null);
+		if (!slug) return null;
+		if (!matchesEntitySlug(slug, name)) return null;
 		return {
 			source: 'opentable',
 			label: 'OpenTable',
 			url: `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`,
-			score: 85
+			score: rMatch ? 85 : 80
 		};
 	}
 
-	// 3. Tock
+	// 4. Tock
 	if (host === 'exploretock.com') {
 		const m = pathLow.match(/^\/([a-z0-9-]+)\/?$/);
 		if (!m) return null;
-		if (!matchesEntitySlug(m[1], name)) return null;
+		if (!matchesEntitySlug(m[1], name) && !matchesCompactVenueSlug(m[1], name)) return null;
 		return {
 			source: 'tock',
 			label: 'Tock',
 			url: `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`,
-			score: 80
+			score: 78
 		};
 	}
 
 	return null;
 }
 
+const INSTAGRAM_RESERVED_PATHS = new Set([
+	'p',
+	'reel',
+	'reels',
+	'stories',
+	'explore',
+	'popular',
+	'tags',
+	'tv',
+	'accounts',
+	'about',
+	'legal',
+	'developer',
+	'direct',
+	'directory'
+]);
+
+const INSTAGRAM_HANDLE_SUFFIXES = new Set([
+	'',
+	'nyc',
+	'ny',
+	'newyork',
+	'bk',
+	'bklyn',
+	'brooklyn',
+	'queens',
+	'manhattan',
+	'bronx',
+	'bakery',
+	'bakeshop',
+	'bar',
+	'cafe',
+	'coffee',
+	'restaurant',
+	'kitchen',
+	'pizza',
+	'pizzeria',
+	'bistro',
+	'dining',
+	'eats',
+	'food',
+	'official',
+	'the',
+	'shop'
+]);
+
+/**
+ * Strict matcher for official restaurant Instagram profiles (`https://www.instagram.com/<handle>/`).
+ * Rejects individual posts/reels/explore pages and requires handle or profile title match.
+ */
+export function classifyInstagramCandidate(
+	raw: RawContextSearchResult,
+	name: string,
+	borough?: string | null
+): string | null {
+	const rawUrl = String(raw.url || '').trim();
+	const title = String(raw.title || '').trim();
+	if (!rawUrl) return null;
+
+	let parsed: URL;
+	try {
+		parsed = new URL(rawUrl);
+	} catch {
+		return null;
+	}
+
+	const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+	if (host !== 'instagram.com') return null;
+
+	const m = parsed.pathname.match(/^\/([a-zA-Z0-9._]{2,30})\/?$/);
+	if (!m) return null;
+	const handle = m[1].toLowerCase();
+	if (INSTAGRAM_RESERVED_PATHS.has(handle)) return null;
+	if (hasLocationConflict(title, rawUrl, borough)) return null;
+
+	const handleCompact = handle.replace(/[._]/g, '');
+	const { full, core } = extractNameTokens(name);
+	const fullNoThe = full.length > 1 && full[0] === 'the' ? full.slice(1) : full;
+	const bases = [full.join(''), fullNoThe.join(''), core.join('')].filter((b) => b.length >= 4);
+
+	let handleMatches = false;
+	for (const base of bases) {
+		if (handleCompact === base) {
+			handleMatches = true;
+			break;
+		}
+		if (handleCompact.startsWith(base)) {
+			const tail = handleCompact.slice(base.length);
+			if (INSTAGRAM_HANDLE_SUFFIXES.has(tail)) {
+				handleMatches = true;
+				break;
+			}
+		}
+	}
+
+	// Also allow match when Instagram profile title explicitly starts with the restaurant name + (@handle)
+	const titleMatches =
+		Boolean(title) &&
+		/\(@[a-z0-9._]+\)/i.test(title) &&
+		matchesArticleTitleOrSlug(title.split('(@')[0] || title, '', name);
+
+	if (!handleMatches && !titleMatches) return null;
+	return `https://www.instagram.com/${m[1]}/`;
+}
+
 /**
  * Pure deterministic reducer: takes raw Context.dev search index rows (never scraped content)
  * and selects at most 1 verified canonical link per publication (ordered strictly with
- * NY Times first) plus at most 1 verified booking platform link.
+ * NY Times first), at most 1 verified booking platform link, and an optional Instagram profile.
  */
 export function selectDiningPressLinks(
 	results: readonly RawContextSearchResult[],
 	input: Pick<DiningPressLookupInput, 'name' | 'borough'>
-): { press: DiningPressLink[]; booking: DiningBookingLink | null } {
+): { press: DiningPressLink[]; booking: DiningBookingLink | null; instagram: string | null } {
 	const bestBySource = new Map<DiningPressSourceId, ScoredPressCandidate>();
 	const bestBookingBySource = new Map<DiningBookingSourceId, ScoredBookingCandidate>();
+	let instagram: string | null = null;
 
 	for (const row of results) {
 		const pressHit = classifyPressCandidate(row, input.name, input.borough);
@@ -850,6 +1078,11 @@ export function selectDiningPressLinks(
 			if (!prev || bookingHit.score > prev.score) {
 				bestBookingBySource.set(bookingHit.source, bookingHit);
 			}
+			continue;
+		}
+
+		if (!instagram) {
+			instagram = classifyInstagramCandidate(row, input.name, input.borough);
 		}
 	}
 
@@ -869,7 +1102,7 @@ export function selectDiningPressLinks(
 		}
 	}
 
-	// Emit at most 1 booking link in BOOKING_SOURCE_ORDER (Resy > OpenTable > Tock)
+	// Emit at most 1 booking link in BOOKING_SOURCE_ORDER (Resy > SevenRooms > OpenTable > Tock)
 	let booking: DiningBookingLink | null = null;
 	for (const src of BOOKING_SOURCE_ORDER) {
 		const item = bestBookingBySource.get(src);
@@ -883,7 +1116,7 @@ export function selectDiningPressLinks(
 		}
 	}
 
-	return { press, booking };
+	return { press, booking, instagram };
 }
 
 export function buildDiningBookingQuery(input: DiningPressLookupInput): string {
@@ -895,6 +1128,17 @@ export function buildDiningBookingQuery(input: DiningPressLookupInput): string {
 			? `${boro} New York`
 			: 'New York';
 	return `"${name}" ${loc} reservations`;
+}
+
+export function buildDiningInstagramQuery(input: DiningPressLookupInput): string {
+	const name = cleanDisplayNameForSearch(input.name);
+	const boro = String(input.borough || '').trim();
+	const boroLow = boro.toLowerCase();
+	const loc =
+		boroLow && boroLow !== 'manhattan' && boroLow !== 'new york'
+			? `${boro} New York`
+			: 'New York';
+	return `"${name}" ${loc}`;
 }
 
 export async function lookupDiningPressLinks(
@@ -911,7 +1155,8 @@ export async function lookupDiningPressLinks(
 			skippedChain: true,
 			restaurantName: name || input.name,
 			press: [],
-			booking: null
+			booking: null,
+			instagram: null
 		};
 	}
 
@@ -921,9 +1166,20 @@ export async function lookupDiningPressLinks(
 			configured: false,
 			restaurantName: name,
 			press: [],
-			booking: null
+			booking: null,
+			instagram: null
 		};
 	}
+
+	const isFormer = Boolean(input.isFormer);
+	const needInstagram = !isFormer && Boolean(input.needInstagram);
+	const includePunch = isBarLikeVenue(name, input.category);
+
+	const primaryDomains: string[] = [
+		...DINING_PRESS_DOMAINS,
+		...(includePunch ? [BAR_PRESS_DOMAIN] : []),
+		...(isFormer ? [] : DINING_BOOKING_DOMAINS)
+	];
 
 	const query = buildDiningPressQuery({ ...input, name });
 	const timeoutMs = Math.min(Math.max(input.timeoutMs ?? 10000, 3000), 15000);
@@ -969,28 +1225,39 @@ export async function lookupDiningPressLinks(
 		}
 	};
 
-	const rows = await runSearch(query, DINING_SEARCH_INCLUDE_DOMAINS, 10);
+	const rows = await runSearch(query, primaryDomains, 10);
 	if (!rows) {
 		return {
 			configured: true,
 			restaurantName: name,
 			press: [],
-			booking: null
+			booking: null,
+			instagram: null
 		};
 	}
 
-	let { press, booking } = selectDiningPressLinks(rows, {
+	let { press, booking, instagram } = selectDiningPressLinks(rows, {
 		name,
 		borough: input.borough
 	});
 
-	// When a restaurant has verified editorial coverage but the review-focused query crowded out
-	// Resy/OpenTable/Tock from the top 10, run one targeted booking-domain search (never for uncovered spots).
+	if (isFormer) {
+		// Closed/former spots get archive press links only — never booking or Instagram links
+		return {
+			configured: true,
+			restaurantName: name,
+			press,
+			booking: null,
+			instagram: null
+		};
+	}
+
+	// Clean booking-only fallback when verified editorial reviews filled the top 10
 	if (press.length > 0 && !booking) {
 		const bookingRows = await runSearch(
 			buildDiningBookingQuery({ ...input, name }),
 			DINING_BOOKING_DOMAINS,
-			5
+			6
 		);
 		if (bookingRows && bookingRows.length > 0) {
 			booking = selectDiningPressLinks(bookingRows, {
@@ -1000,10 +1267,26 @@ export async function lookupDiningPressLinks(
 		}
 	}
 
+	// Clean Instagram-only fallback when an active covered spot has no official website
+	if (press.length > 0 && needInstagram && !instagram) {
+		const igRows = await runSearch(
+			buildDiningInstagramQuery({ ...input, name }),
+			['instagram.com'],
+			4
+		);
+		if (igRows && igRows.length > 0) {
+			instagram = selectDiningPressLinks(igRows, {
+				name,
+				borough: input.borough
+			}).instagram;
+		}
+	}
+
 	return {
 		configured: true,
 		restaurantName: name,
 		press,
-		booking
+		booking,
+		instagram
 	};
 }

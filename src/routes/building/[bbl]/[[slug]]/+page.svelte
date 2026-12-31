@@ -3079,7 +3079,9 @@
 
 	const DINING_PRESS_SOURCES = new Set<BuildingTenantItem['source']>([
 		'DOHMH',
+		'DOHMH_ARCHIVE',
 		'SLA_ACTIVE',
+		'SLA_ARCHIVE',
 		'DINING_OUT',
 		'OPEN_RESTAURANTS',
 		'SIDEWALK_CAFE'
@@ -3095,9 +3097,10 @@
 		const matchedTenant = isTenantScopedView
 			? focusedTenantScope?.matchedTenant ?? null
 			: soleSpaceTenant;
-		// Only fetch for active/current storefronts (not former/closed slots)
-		if (isTenantScopedView && focusedTenantScope?.bucket === 'former') return null;
-		if (matchedTenant?.status === 'former') return null;
+		const isFormer = Boolean(
+			(isTenantScopedView && focusedTenantScope?.bucket === 'former') ||
+				matchedTenant?.status === 'former'
+		);
 
 		const isDiningBySource = matchedTenant ? DINING_PRESS_SOURCES.has(matchedTenant.source) : false;
 		const isDiningByGrade = Boolean(matchedTenant?.healthGrade || matchedTenant?.awaitingInspection);
@@ -3111,11 +3114,12 @@
 		const name = heroFeaturedTenantName.trim();
 		if (name.length < 2) return null;
 		return {
-			key: `${dossier.bbl}:${name.toLowerCase()}`,
+			key: `${dossier.bbl}:${name.toLowerCase()}${isFormer ? ':former' : ''}`,
 			bbl: dossier.bbl,
 			name,
 			borough: dossier.borough || '',
-			category: matchedTenant?.category || focusedRestaurantPlace?.primaryType || ''
+			category: matchedTenant?.category || (isDiningBySource || isDiningByGrade || isDiningByHonor ? '' : focusedRestaurantPlace?.primaryType || ''),
+			isFormer
 		};
 	});
 
@@ -3125,6 +3129,8 @@
 		if (diningPressState?.key === target.key) return diningPressState.data;
 		return diningPressClientCache.get(target.key) ?? null;
 	});
+
+	const diningPressInFlight = new Set<string>();
 
 	$effect(() => {
 		const target = focusedDiningPressTarget;
@@ -3136,6 +3142,8 @@
 			}
 			return;
 		}
+		if (diningPressInFlight.has(target.key)) return;
+		diningPressInFlight.add(target.key);
 		const controller = new AbortController();
 		const params = new URLSearchParams({
 			name: target.name,
@@ -3143,6 +3151,12 @@
 		});
 		if (target.borough) params.set('borough', target.borough);
 		if (target.category) params.set('category', target.category);
+		if (target.isFormer) {
+			params.set('former', '1');
+		} else {
+			const settledNoSite = untrack(() => Boolean(focusedRestaurantPlace && !focusedRestaurantLink?.isOfficialSite));
+			if (settledNoSite) params.set('needInstagram', '1');
+		}
 
 		fetch(`/api/dining-press?${params.toString()}`, { signal: controller.signal })
 			.then((r) => (r.ok ? (r.json() as Promise<DiningPressLookupResult>) : null))
@@ -3155,9 +3169,15 @@
 			})
 			.catch(() => {
 				// Silent progressive enhancement: never surface errors for optional outbound links
+			})
+			.finally(() => {
+				diningPressInFlight.delete(target.key);
 			});
 
-		return () => controller.abort();
+		return () => {
+			controller.abort();
+			diningPressInFlight.delete(target.key);
+		};
 	});
 
 	// Latest recorded NYC DOF commercial lease expiration across the building's filings (e.g. "Lease thru Aug 2031" or "Lot lease thru Aug 2031")
@@ -5165,12 +5185,23 @@
 								target="_blank"
 								rel="noopener noreferrer"
 								class="rf-link"
-								title="Visit {featuredName} official website"
+								title={focusedRestaurantLink.label === 'instagram.com' ? `Open ${featuredName} on Instagram` : `Visit ${featuredName} official website`}
 							>
-								{focusedRestaurantLink.label} ↗
+								{focusedRestaurantLink.label === 'instagram.com' ? 'Instagram' : focusedRestaurantLink.label} ↗
+							</a>
+						{:else if !focusedDiningPressTarget?.isFormer && activeDiningPress?.instagram}
+							<span class="rf-sep" aria-hidden="true">·</span>
+							<a
+								href={activeDiningPress.instagram}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="rf-link"
+								title="Open {featuredName} on Instagram"
+							>
+								Instagram ↗
 							</a>
 						{/if}
-						{#if activeDiningPress?.booking}
+						{#if !focusedDiningPressTarget?.isFormer && activeDiningPress?.booking}
 							<span class="rf-sep" aria-hidden="true">·</span>
 							<a
 								href={activeDiningPress.booking.url}
@@ -5205,8 +5236,8 @@
 						{/if}
 					</div>
 					{#if activeDiningPress && activeDiningPress.press.length > 0}
-						<div class="press-guides-line" aria-label="Dining press and guides">
-							<span class="pg-kicker">Press &amp; guides</span>
+						<div class="press-guides-line" aria-label={focusedDiningPressTarget?.isFormer ? 'Archive press coverage' : 'Dining press and guides'}>
+							<span class="pg-kicker">{focusedDiningPressTarget?.isFormer ? 'Archive press' : 'Press & guides'}</span>
 							{#each activeDiningPress.press as item, idx (item.source)}
 								{#if idx > 0}<span class="rf-sep" aria-hidden="true">·</span>{/if}
 								<a
@@ -5913,8 +5944,8 @@
 											{/if}
 										</div>
 										{#if activeDiningPress && activeDiningPress.press.length > 0}
-											<div class="press-guides-line in-card" aria-label="Dining press and guides">
-												<span class="pg-kicker">Press &amp; guides</span>
+											<div class="press-guides-line in-card" aria-label={focusedDiningPressTarget?.isFormer ? 'Archive press coverage' : 'Dining press and guides'}>
+												<span class="pg-kicker">{focusedDiningPressTarget?.isFormer ? 'Archive press' : 'Press & guides'}</span>
 												{#each activeDiningPress.press as item, idx (item.source)}
 													{#if idx > 0}<span class="rf-sep" aria-hidden="true">·</span>{/if}
 													<a
@@ -5939,12 +5970,22 @@
 												target="_blank"
 												rel="noopener noreferrer"
 												class="sfr-btn primary"
-												title="Visit {featuredName} official website"
+												title={focusedRestaurantLink.label === 'instagram.com' ? `Open ${featuredName} on Instagram` : `Visit ${featuredName} official website`}
 											>
-												{focusedRestaurantLink.label} ↗
+												{focusedRestaurantLink.label === 'instagram.com' ? 'Instagram' : focusedRestaurantLink.label} ↗
+											</a>
+										{:else if !focusedDiningPressTarget?.isFormer && activeDiningPress?.instagram}
+											<a
+												href={activeDiningPress.instagram}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="sfr-btn primary"
+												title="Open {featuredName} on Instagram"
+											>
+												Instagram ↗
 											</a>
 										{/if}
-										{#if activeDiningPress?.booking}
+										{#if !focusedDiningPressTarget?.isFormer && activeDiningPress?.booking}
 											<a
 												href={activeDiningPress.booking.url}
 												target="_blank"

@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+	BAR_PRESS_DOMAIN,
 	CONTEXT_DEV_SEARCH_URL,
 	buildDiningPressQuery,
+	classifyInstagramCandidate,
 	hasLocationConflict,
+	isBarLikeVenue,
 	isSkippedChainName,
 	lookupDiningPressLinks,
 	matchesArticleTitleOrSlug,
+	matchesCompactVenueSlug,
 	matchesEntitySlug,
 	selectDiningPressLinks
 } from '../src/lib/server/diningPress.ts';
@@ -151,6 +155,130 @@ test('hasLocationConflict rejects wrong NYC borough or non-NYC city', () => {
 	);
 });
 
+test('SevenRooms matches NYC slugs and rejects non-NYC outposts; OpenTable supports legacy top-level slugs', () => {
+	assert.equal(matchesCompactVenueSlug('carbonenyc', 'Carbone'), true);
+	assert.equal(matchesCompactVenueSlug('carbonelv', 'Carbone'), false);
+	assert.equal(matchesCompactVenueSlug('carbonedallas', 'Carbone'), false);
+	assert.equal(matchesCompactVenueSlug('carboneriyadh', 'Carbone'), false);
+
+	const carboneRows = [
+		{ url: 'https://www.sevenrooms.com/reservations/carbonelv', title: 'Reservation at Carbone Las Vegas' },
+		{ url: 'https://www.sevenrooms.com/explore/carbonedallas/reservations/create/search?date=2026-11-27', title: 'Carbone Dallas' },
+		{ url: 'https://www.sevenrooms.com/reservations/carboneriviera', title: 'Reservation at Carbone Riviera' },
+		{ url: 'https://www.sevenrooms.com/explore/carbonenyc/reservations/create/search?date=2026-12-31', title: 'Carbone New York' }
+	];
+	const { booking: srBooking } = selectDiningPressLinks(carboneRows, { name: 'Carbone', borough: 'Manhattan' });
+	assert.deepEqual(srBooking, {
+		source: 'sevenrooms',
+		label: 'SevenRooms',
+		url: 'https://www.sevenrooms.com/reservations/carbonenyc'
+	});
+
+	// OpenTable legacy top-level slug (e.g. Pastis)
+	const { booking: otBooking } = selectDiningPressLinks(
+		[
+			{ url: 'https://www.opentable.com/new-york-restaurant-listings', title: 'Pastis NYC' },
+			{ url: 'https://www.opentable.com/pastis', title: 'Pastis Restaurant - New York, NY' }
+		],
+		{ name: 'Pastis', borough: 'Manhattan' }
+	);
+	assert.deepEqual(otBooking, {
+		source: 'opentable',
+		label: 'OpenTable',
+		url: 'https://www.opentable.com/pastis'
+	});
+});
+
+test('Punch matches cocktail bar features only for bar-like venues and rejects paginated archives', async () => {
+	assert.equal(isBarLikeVenue('Superbueno', 'Cocktail Bar'), true);
+	assert.equal(isBarLikeVenue('Echo Lake Bar', 'Food & Drink'), true);
+	assert.equal(isBarLikeVenue('Via Carota', 'Italian'), false);
+
+	const rows = [
+		{ url: 'https://punchdrink.com/articles/worlds-50-best-cocktail-bars-2025/', title: "The World's 50 Best Cocktail Bars - PUNCH" },
+		{ url: 'https://punchdrink.com/article/high-concept/page/2/', title: 'Superbueno - Page 2 - PUNCH' },
+		{ url: 'https://punchdrink.com/articles/vodka-soda-superbueno-cocktail/', title: "A Vodka-Soda That's Anything But Basic - PUNCH", published_at: '2023-07-28T00:00:00.000Z' },
+		{ url: 'https://www.nytimes.com/2023/04/12/dining/drinks/superbueno-east-village-agave-mexican-american-bar.html', title: 'Superbueno, in the East Village, Wants to Redefine Mexican-American Bars', published_at: '2023-04-12T00:00:00.000Z' }
+	];
+	const { press } = selectDiningPressLinks(rows, { name: 'Superbueno', borough: 'Manhattan' });
+	assert.deepEqual(
+		press.map((p) => p.source),
+		['nytimes', 'punch']
+	);
+	assert.equal(press[1].label, 'Punch');
+
+	// Verify lookupDiningPressLinks only includes punchdrink.com for bar-like venues
+	const seenDomains = [];
+	const mockFetch = async (_u, init) => {
+		const body = JSON.parse(String(init?.body || '{}'));
+		seenDomains.push(body.index?.includeDomains || []);
+		return new Response(JSON.stringify({ results: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+	};
+	await lookupDiningPressLinks({ name: 'Via Carota', borough: 'Manhattan', category: 'Italian' }, { apiKey: 'k', fetchImpl: mockFetch });
+	await lookupDiningPressLinks({ name: 'Superbueno', borough: 'Manhattan', category: 'Cocktail Bar' }, { apiKey: 'k', fetchImpl: mockFetch });
+	assert.equal(seenDomains[0].includes(BAR_PRESS_DOMAIN), false);
+	assert.equal(seenDomains[1].includes(BAR_PRESS_DOMAIN), true);
+});
+
+test('Instagram profile fallback matches clean handles and rejects reels, posts, and wrong places', () => {
+	assert.equal(
+		classifyInstagramCandidate({ url: 'https://www.instagram.com/diljanbakery/', title: 'Diljān (@diljanbakery) · New York, NY' }, 'Diljān', 'Brooklyn'),
+		'https://www.instagram.com/diljanbakery/'
+	);
+	assert.equal(
+		classifyInstagramCandidate({ url: 'https://www.instagram.com/reel/DfktXr0BMCS/', title: 'Diljan Bakery' }, 'Diljān', 'Brooklyn'),
+		null
+	);
+	assert.equal(
+		classifyInstagramCandidate({ url: 'https://www.instagram.com/p/DSkmBHhESTU/', title: 'Diljan Bakery' }, 'Diljān', 'Brooklyn'),
+		null
+	);
+	assert.equal(
+		classifyInstagramCandidate({ url: 'https://www.instagram.com/popular/diljan-bakery-brooklyn-menu/', title: 'Diljan Bakery' }, 'Diljān', 'Brooklyn'),
+		null
+	);
+	assert.equal(
+		classifyInstagramCandidate({ url: 'https://www.instagram.com/randomfoodie/', title: 'Foodie NYC' }, 'Diljān', 'Brooklyn'),
+		null
+	);
+});
+
+test('former restaurants return archive press only and never run booking or Instagram lookups', async () => {
+	const calls = [];
+	const res = await lookupDiningPressLinks(
+		{ name: 'Uncle Boons', borough: 'Manhattan', category: 'Thai', isFormer: true, needInstagram: true },
+		{
+			apiKey: 'test-key',
+			fetchImpl: async (_u, init) => {
+				const body = JSON.parse(String(init?.body || '{}'));
+				calls.push(body);
+				return new Response(
+					JSON.stringify({
+						results: [
+							{
+								url: 'https://www.nytimes.com/2013/08/21/dining/reviews/restaurant-review-uncle-boons-in-nolita.html',
+								title: 'Restaurant Review: Uncle Boons in NoLita',
+								published_at: '2013-08-20T00:00:00.000Z'
+							},
+							{
+								url: 'https://resy.com/cities/new-york-ny/venues/uncle-boons',
+								title: 'Uncle Boons on Resy'
+							}
+						]
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+		}
+	);
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].index.includeDomains.includes('resy.com'), false);
+	assert.equal(calls[0].index.includeDomains.includes('instagram.com'), false);
+	assert.deepEqual(res.press.map((p) => p.source), ['nytimes']);
+	assert.equal(res.booking, null);
+	assert.equal(res.instagram, null);
+});
+
 test('skips national chains with zero network calls and never invokes scrape or highlights', async () => {
 	assert.equal(isSkippedChainName('Dunkin'), true);
 	assert.equal(isSkippedChainName('Starbucks Coffee'), true);
@@ -171,10 +299,10 @@ test('skips national chains with zero network calls and never invokes scrape or 
 	assert.equal(skipped.skippedChain, true);
 	assert.deepEqual(skipped.press, []);
 
-	// Verify live lookup strictly hits /v1/search with no scrape/highlights and resolves booking fallback
+	// Verify live lookup strictly hits /v1/search with no scrape/highlights and resolves booking + Instagram fallback
 	const calls = [];
 	const res = await lookupDiningPressLinks(
-		{ name: 'Somssi', borough: 'Manhattan', category: 'Food & Drink' },
+		{ name: 'Somssi', borough: 'Manhattan', category: 'Food & Drink', needInstagram: true },
 		{
 			apiKey: 'test-key',
 			fetchImpl: async (url, init) => {
@@ -199,12 +327,25 @@ test('skips national chains with zero network calls and never invokes scrape or 
 						{ status: 200, headers: { 'Content-Type': 'application/json' } }
 					);
 				}
+				if (calls.length === 2) {
+					return new Response(
+						JSON.stringify({
+							results: [
+								{
+									url: 'https://resy.com/cities/new-york-ny/venues/somssi',
+									title: 'Book Your Somssi Reservation Now on Resy'
+								}
+							]
+						}),
+						{ status: 200, headers: { 'Content-Type': 'application/json' } }
+					);
+				}
 				return new Response(
 					JSON.stringify({
 						results: [
 							{
-								url: 'https://resy.com/cities/new-york-ny/venues/somssi',
-								title: 'Book Your Somssi Reservation Now on Resy'
+								url: 'https://www.instagram.com/somssinyc/',
+								title: 'Somssi (@somssinyc) · New York, NY'
 							}
 						]
 					}),
@@ -214,7 +355,7 @@ test('skips national chains with zero network calls and never invokes scrape or 
 		}
 	);
 
-	assert.equal(calls.length, 2);
+	assert.equal(calls.length, 3);
 	for (const c of calls) {
 		assert.equal(c.url, CONTEXT_DEV_SEARCH_URL);
 		assert.equal('highlights' in c.body, false);
@@ -224,5 +365,6 @@ test('skips national chains with zero network calls and never invokes scrape or 
 		['nytimes', 'infatuation']
 	);
 	assert.equal(res.booking?.label, 'Resy');
+	assert.equal(res.instagram, 'https://www.instagram.com/somssinyc/');
 	assert.equal(buildDiningPressQuery({ name: 'Diljān', borough: 'Brooklyn', category: 'Bakery' }), '"Diljān" Brooklyn New York bakery review');
 });

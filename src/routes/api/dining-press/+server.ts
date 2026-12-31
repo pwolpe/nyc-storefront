@@ -17,9 +17,9 @@ import {
 	lookupDiningPressLinks
 } from '$lib/server/diningPress';
 
-// 14 days fresh, 45 days stale-while-revalidate on Railway volume (`CACHE_DIR/dining-press-v1.json`)
+// 14 days fresh, 45 days stale-while-revalidate on Railway volume (`CACHE_DIR/dining-press-v2.json`)
 const pressCache = new PersistentCache<DiningPressLookupResult>(
-	'dining-press-v1',
+	'dining-press-v2',
 	1000 * 60 * 60 * 24 * 14,
 	4000,
 	1000 * 60 * 60 * 24 * 45
@@ -47,6 +47,8 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 	const neighborhood = (url.searchParams.get('neighborhood') || '').trim() || null;
 	const category = (url.searchParams.get('category') || '').trim() || null;
 	const bbl = (url.searchParams.get('bbl') || '').replace(/\D/g, '').slice(0, 10) || null;
+	const isFormer = url.searchParams.get('former') === '1';
+	const needInstagram = !isFormer && url.searchParams.get('needInstagram') === '1';
 
 	const cleanedName = cleanDisplayNameForSearch(rawName);
 	if (!cleanedName || cleanedName.length < 2 || cleanedName.length > 100) {
@@ -55,7 +57,8 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 				configured: true,
 				restaurantName: cleanedName,
 				press: [],
-				booking: null
+				booking: null,
+				instagram: null
 			} satisfies DiningPressLookupResult,
 			{ headers: CACHE_HEADERS }
 		);
@@ -68,14 +71,16 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 				skippedChain: true,
 				restaurantName: cleanedName,
 				press: [],
-				booking: null
+				booking: null,
+				instagram: null
 			} satisfies DiningPressLookupResult,
 			{ headers: CACHE_HEADERS }
 		);
 	}
 
 	const folded = foldText(cleanedName);
-	const cacheKey = `${bbl || (borough || 'nyc').toLowerCase()}:${folded}`;
+	const modeSuffix = isFormer ? ':former' : '';
+	const cacheKey = `${bbl || (borough || 'nyc').toLowerCase()}:${folded}${modeSuffix}`;
 	const cached = pressCache.getWithStatus(cacheKey);
 	const apiKey = getContextDevApiKey(platform);
 
@@ -83,7 +88,7 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 		if (cached.stale && apiKey && (isLocalHost(url) || !isBotRequest(request))) {
 			pressCache.revalidate(cacheKey, async () => {
 				const fresh = await lookupDiningPressLinks(
-					{ name: cleanedName, borough, neighborhood, category },
+					{ name: cleanedName, borough, neighborhood, category, isFormer, needInstagram },
 					{ apiKey }
 				);
 				return fresh.configured ? fresh : null;
@@ -101,7 +106,8 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 				configured: false,
 				restaurantName: cleanedName,
 				press: [],
-				booking: null
+				booking: null,
+				instagram: null
 			} satisfies DiningPressLookupResult,
 			{ headers: { 'Cache-Control': 'no-store' } }
 		);
@@ -114,7 +120,8 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 				configured: true,
 				restaurantName: cleanedName,
 				press: [],
-				booking: null
+				booking: null,
+				instagram: null
 			} satisfies DiningPressLookupResult,
 			{ headers: { 'Cache-Control': 'no-store' } }
 		);
@@ -128,7 +135,8 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 				configured: true,
 				restaurantName: cleanedName,
 				press: [],
-				booking: null
+				booking: null,
+				instagram: null
 			} satisfies DiningPressLookupResult,
 			{ headers: { 'Cache-Control': 'no-store' } }
 		);
@@ -145,7 +153,7 @@ export const GET: RequestHandler = async ({ request, url, platform, getClientAdd
 		inflightKey,
 		(async () => {
 			const res = await lookupDiningPressLinks(
-				{ name: cleanedName, borough, neighborhood, category },
+				{ name: cleanedName, borough, neighborhood, category, isFormer, needInstagram },
 				{ apiKey }
 			);
 			if (res.configured) {

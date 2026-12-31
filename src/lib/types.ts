@@ -1270,9 +1270,10 @@ export type DiningPressSourceId =
 	| 'infatuation'
 	| 'eater'
 	| 'grubstreet'
-	| 'newyorker';
+	| 'newyorker'
+	| 'punch';
 
-export type DiningBookingSourceId = 'resy' | 'opentable' | 'tock';
+export type DiningBookingSourceId = 'resy' | 'sevenrooms' | 'opentable' | 'tock';
 
 export interface DiningPressLink {
 	source: DiningPressSourceId;
@@ -1295,6 +1296,7 @@ export interface DiningPressLookupResult {
 	restaurantName: string;
 	press: DiningPressLink[];
 	booking: DiningBookingLink | null;
+	instagram?: string | null;
 	cached?: boolean;
 }
 
