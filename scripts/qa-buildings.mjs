@@ -141,8 +141,14 @@ export function resolveChromeExecutable() {
 	if (process.env.PLAYWRIGHT_CHROME_PATH && fs.existsSync(process.env.PLAYWRIGHT_CHROME_PATH)) {
 		return process.env.PLAYWRIGHT_CHROME_PATH;
 	}
-	const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-	if (fs.existsSync(macChrome)) return macChrome;
+	for (const sysChrome of [
+		'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+		'/usr/bin/google-chrome',
+		'/usr/bin/chromium',
+		'/usr/bin/chromium-browser'
+	]) {
+		if (fs.existsSync(sysChrome)) return sysChrome;
+	}
 	const cacheRoot = path.join(process.env.HOME || '', 'Library/Caches/ms-playwright');
 	if (fs.existsSync(cacheRoot)) {
 		const dirs = fs.readdirSync(cacheRoot).filter((d) => d.startsWith('chromium')).sort().reverse();
@@ -689,7 +695,10 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 					}
 				}
 			}
-			if (ownershipNeedles.length > 0) {
+			const ownershipForbids = Array.isArray(item.forbidOwnershipTabTexts)
+				? item.forbidOwnershipTabTexts
+				: [];
+			if (ownershipNeedles.length > 0 || ownershipForbids.length > 0) {
 				const ownerTab = page.locator('button[role="tab"]', { hasText: /Ownership/i }).first();
 				if ((await ownerTab.count()) > 0) {
 					await ownerTab.click();
@@ -698,6 +707,11 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 					for (const needle of ownershipNeedles) {
 						if (!tabText.toLowerCase().includes(needle.toLowerCase())) {
 							failures.push(`Ownership tab missing expected text "${needle}"`);
+						}
+					}
+					for (const bad of ownershipForbids) {
+						if (tabText.toLowerCase().includes(bad.toLowerCase())) {
+							failures.push(`Ownership tab leaked forbidden text "${bad}"`);
 						}
 					}
 				} else {

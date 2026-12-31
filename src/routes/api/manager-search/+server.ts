@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
+import { formatMailingAddress } from '$lib/format';
 import {
 	managingAgentHref,
 	managingAgentSlug,
@@ -68,18 +69,13 @@ async function fetchHpdAgents(where: string, limit = 60, timeoutMs = 4500): Prom
 }
 
 function formatOfficeDisplay(row: HpdAgentRow): string | null {
-	const street = [row.businesshousenumber?.trim(), row.businessstreetname?.trim()]
-		.filter(Boolean)
-		.join(' ');
-	const cityLine = [
-		row.businesscity?.trim(),
-		row.businessstate?.trim(),
-		normalizeZip5(row.businesszip)
-	]
-		.filter(Boolean)
-		.join(' ');
-	const combined = [street, cityLine].filter(Boolean).join(', ');
-	return combined ? titleCaseAgentName(combined) : null;
+	return formatMailingAddress({
+		houseNumber: row.businesshousenumber,
+		street: row.businessstreetname,
+		city: row.businesscity,
+		state: row.businessstate,
+		zip: normalizeZip5(row.businesszip)
+	});
 }
 
 function parseNycOfficeFromAddress(formattedAddress: string): {

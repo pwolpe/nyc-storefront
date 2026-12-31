@@ -136,6 +136,14 @@
     ]
   },
   {
+    "id": "675-hudson-st",
+    "label": "675 Hudson St — Out-of-state NYS DOS owner office (Birley Propco LLC in Miami, FL — never hardcoded Miami NY)",
+    "path": "/building/1006290001/675-hudson-street",
+    "mustIncludeText": ["675 Hudson"],
+    "checkOwnershipTabTexts": ["Birley Propco LLC", "1001 South Miami Avenue, Miami, FL 33130"],
+    "forbidOwnershipTabTexts": ["Miami NY", "Miami, NY"]
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",

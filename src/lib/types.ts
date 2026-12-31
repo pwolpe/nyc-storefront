@@ -750,6 +750,7 @@ export interface LandlordXrayResponse {
 		| 'NYS DOS Registry'
 		| 'NYC Owner Name';
 	businessAddress: string | null;
+	businessAddressSource?: 'hpd' | 'nys_dos' | null;
 	totalBuildings: number;
 	commercialBuildings: number;
 	totalStorefronts: number;

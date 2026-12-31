@@ -70,3 +70,81 @@ export function signedNum(v: number | null | undefined): string {
 	const r = Math.round(v);
 	return `${r > 0 ? '+' : ''}${r.toLocaleString('en-US')}`;
 }
+
+export interface MailingAddressParts {
+	houseNumber?: string | null;
+	street?: string | null;
+	street2?: string | null;
+	city?: string | null;
+	state?: string | null;
+	zip?: string | null;
+}
+
+function cleanAddressToken(v: string | null | undefined): string {
+	return (v || '').trim().replace(/\s+/g, ' ');
+}
+
+function titleCaseAddressPart(raw: string): string {
+	return cleanAddressToken(raw)
+		.toLowerCase()
+		.replace(/\b([a-z])/g, (c) => c.toUpperCase())
+		.replace(/\bC\/o\b/g, 'C/O')
+		.replace(/\bP\.o\./g, 'P.O.')
+		.replace(/\bPo\s+Box\b/g, 'PO Box')
+		.replace(/\bPmb\b/g, 'PMB')
+		.replace(/\bLlc\b/g, 'LLC')
+		.replace(/\bLlp\b/g, 'LLP')
+		.replace(/\bLp\b/g, 'LP')
+		.replace(/\bInc\b(?!\.)/g, 'Inc.')
+		.replace(/\bCorp\b(?!\.)/g, 'Corp.')
+		.replace(/\bLtd\b(?!\.)/g, 'Ltd.')
+		.replace(/\bMgmt\b/g, 'Mgmt.')
+		.replace(/\bNyc\b/g, 'NYC')
+		.replace(/\bUsa\b/g, 'USA')
+		.replace(/\b(Ne|Nw|Se|Sw)\b/g, (dir) => dir.toUpperCase())
+		.replace(/\b(\d+)(St|Nd|Rd|Th)\b/g, (_, n, suf) => `${n}${suf.toLowerCase()}`);
+}
+
+/**
+ * Formats a US/international registered office or mailing address from structured fields
+ * (HPD registrations, NYS Dept. of State process addresses, etc.).
+ * Preserves any 2-letter state abbreviation in uppercase and never fabricates "NY" when omitted.
+ */
+export function formatMailingAddress(parts: MailingAddressParts): string | null {
+	const line1Raw = [cleanAddressToken(parts.houseNumber), cleanAddressToken(parts.street)]
+		.filter(Boolean)
+		.join(' ');
+	const line2Raw = cleanAddressToken(parts.street2);
+	const cityRaw = cleanAddressToken(parts.city);
+	const stateRaw = cleanAddressToken(parts.state);
+	const zipRaw = cleanAddressToken(parts.zip);
+
+	const line1 = line1Raw ? titleCaseAddressPart(line1Raw) : '';
+	const line2 =
+		line2Raw &&
+		line2Raw.toLowerCase() !== line1Raw.toLowerCase() &&
+		line2Raw.toLowerCase() !== cityRaw.toLowerCase()
+			? titleCaseAddressPart(line2Raw)
+			: '';
+	const city = cityRaw ? titleCaseAddressPart(cityRaw) : '';
+	const state = stateRaw
+		? /^[A-Za-z]{2}$/.test(stateRaw)
+			? stateRaw.toUpperCase()
+			: titleCaseAddressPart(stateRaw)
+		: '';
+	const zip = zipRaw
+		? /^\d{5}(?:[-\s]?\d{4})?$/.test(zipRaw)
+			? zipRaw.slice(0, 5)
+			: zipRaw.toUpperCase()
+		: '';
+
+	const stateZip = [state, zip].filter(Boolean).join(' ');
+	const locality =
+		city && state
+			? `${city}, ${stateZip}`
+			: [city, stateZip].filter(Boolean).join(' ');
+
+	const segments = [line1, line2, locality].filter(Boolean);
+	return segments.length > 0 ? segments.join(', ') : null;
+}
+

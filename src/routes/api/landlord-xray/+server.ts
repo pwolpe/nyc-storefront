@@ -1,6 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
+import { formatMailingAddress } from '$lib/format';
 import { PersistentCache } from '$lib/server/cache';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
@@ -35,7 +36,7 @@ const GENERIC_OWNERS = new Set([
 	'PARKS AND RECREATION'
 ]);
 
-const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v6', 1000 * 60 * 60 * 48, 1200);
+const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v7', 1000 * 60 * 60 * 48, 1200);
 
 const GENERIC_DOS_AGENT_RE =
 	/\b(C\s*T\s+CORPORATION|CORPORATION\s+SERVICE|CSC\b|REGISTERED\s+AGENTS?|LEGALZOOM|INCFILE|NORTHWEST\s+REGISTERED|COGENCY|UNITED\s+CORPORATE|NATIONAL\s+REGISTERED|CAPITOL\s+SERVICES|HARVARD\s+BUSINESS|PARACORP|INCORP\s+SERVICES|ZENBUSINESS|SECRETARY\s+OF\s+STATE)\b/i;
@@ -294,6 +295,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 	let entityName = plutoOwnerParam || 'Owner';
 	let matchedVia: LandlordXrayResponse['matchedVia'] = 'NYC Owner Name';
 	let businessAddress: string | null = null;
+	let businessAddressSource: LandlordXrayResponse['businessAddressSource'] = null;
 	let managingAgent: string | null = null;
 	let officers: LandlordOfficer[] = [];
 	const portfolioMap = new Map<
@@ -375,9 +377,16 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 				pickContact.businesscity,
 				pickContact.businessstate,
 				pickContact.businesszip
-			].filter(Boolean);
+			].filter((v) => Boolean(v && v.trim()));
 			if (addrParts.length >= 2) {
-				businessAddress = titleCase(addrParts.join(' '));
+				businessAddress = formatMailingAddress({
+					houseNumber: pickContact.businesshousenumber,
+					street: pickContact.businessstreetname,
+					city: pickContact.businesscity,
+					state: pickContact.businessstate,
+					zip: pickContact.businesszip
+				});
+				if (businessAddress) businessAddressSource = 'hpd';
 			}
 		}
 
@@ -519,14 +528,16 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 			current_entity_name?: string;
 			dos_process_name?: string;
 			dos_process_address_1?: string;
+			dos_process_address_2?: string;
 			dos_process_city?: string;
+			dos_process_state?: string;
 			dos_process_zip?: string;
 		};
 		const dosExactUrl =
 			'https://data.ny.gov/resource/n9v6-gdp6.json?' +
 			new URLSearchParams({
 				$select:
-					'current_entity_name,dos_process_name,dos_process_address_1,dos_process_city,dos_process_zip',
+					'current_entity_name,dos_process_name,dos_process_address_1,dos_process_address_2,dos_process_city,dos_process_state,dos_process_zip',
 				$where: `current_entity_name='${escSoql(upperPlutoOwner)}'`,
 				$limit: '3'
 			}).toString();
@@ -535,14 +546,25 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		if (dosHit) {
 			const procName = (dosHit.dos_process_name || '').trim().toUpperCase();
 			const procAddr = (dosHit.dos_process_address_1 || '').trim().toUpperCase();
+			const procAddr2 = (dosHit.dos_process_address_2 || '').trim().toUpperCase();
 			const procCity = (dosHit.dos_process_city || '').trim().toUpperCase();
+			const procState = (dosHit.dos_process_state || '').trim().toUpperCase();
 			const procZip = (dosHit.dos_process_zip || '').trim().slice(0, 5);
 			const isGenericAgent =
-				GENERIC_DOS_AGENT_RE.test(procName) || GENERIC_DOS_AGENT_RE.test(procAddr);
+				GENERIC_DOS_AGENT_RE.test(procName) ||
+				GENERIC_DOS_AGENT_RE.test(procAddr) ||
+				GENERIC_DOS_AGENT_RE.test(procAddr2);
 
-			if (!isGenericAgent && procAddr.length >= 5) {
+			if (!isGenericAgent && (procAddr.length >= 5 || procAddr2.length >= 5)) {
 				if (!businessAddress) {
-					businessAddress = titleCase([procAddr, procCity, 'NY', procZip].filter(Boolean).join(' '));
+					businessAddress = formatMailingAddress({
+						street: procAddr,
+						street2: procAddr2,
+						city: procCity,
+						state: procState,
+						zip: procZip
+					});
+					if (businessAddress) businessAddressSource = 'nys_dos';
 				}
 
 				// If DOS process name reveals a real parent management firm / law office / principal, link sibling LLCs!
@@ -787,6 +809,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		entityName,
 		matchedVia,
 		businessAddress,
+		...(businessAddressSource ? { businessAddressSource } : {}),
 		totalBuildings: portfolioMap.size,
 		commercialBuildings: scored.length,
 		totalStorefronts,

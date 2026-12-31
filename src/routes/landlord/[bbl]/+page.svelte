@@ -184,9 +184,17 @@
 							<p
 								class="sub"
 								use:cite={{
-									source: xraySrc,
+									source:
+										xray.businessAddressSource === 'nys_dos'
+											? 'nys_dos'
+											: xray.businessAddressSource === 'hpd'
+												? 'hpd_registrations'
+												: xraySrc,
 									field: 'Registered business address',
-									detail: `Business office address filed via ${xray.matchedVia}`
+									detail:
+										xray.businessAddressSource === 'nys_dos'
+											? 'Service-of-process address filed with NYS Dept. of State'
+											: `Business office address filed via ${xray.matchedVia}`
 								}}
 							>
 								Registered office: {xray.businessAddress}

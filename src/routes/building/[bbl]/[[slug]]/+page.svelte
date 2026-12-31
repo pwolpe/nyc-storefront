@@ -5223,9 +5223,17 @@
 									<span
 										class="xr-addr"
 										use:cite={{
-											source: xraySourceId,
+											source:
+												xray.businessAddressSource === 'nys_dos'
+													? 'nys_dos'
+													: xray.businessAddressSource === 'hpd'
+														? 'hpd_registrations'
+														: xraySourceId,
 											field: 'Registered business address',
-											detail: `Business office address filed via ${xray.matchedVia}`
+											detail:
+												xray.businessAddressSource === 'nys_dos'
+													? 'Service-of-process address filed with NYS Dept. of State'
+													: `Business office address filed via ${xray.matchedVia}`
 										}}
 									>
 										Registered office: {xray.businessAddress}
@@ -6459,9 +6467,17 @@
 												<span
 													class="moc-sub"
 													use:cite={{
-														source: xraySourceId,
+														source:
+															xray.businessAddressSource === 'nys_dos'
+																? 'nys_dos'
+																: xray.businessAddressSource === 'hpd'
+																	? 'hpd_registrations'
+																	: xraySourceId,
 														field: 'Registered business address',
-														detail: `Business office address filed via ${xray.matchedVia}`
+														detail:
+															xray.businessAddressSource === 'nys_dos'
+																? 'Service-of-process address filed with NYS Dept. of State'
+																: `Business office address filed via ${xray.matchedVia}`
 													}}
 												>
 													Office: {xray.businessAddress}

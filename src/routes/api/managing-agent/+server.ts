@@ -1,6 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
+import { formatMailingAddress } from '$lib/format';
 import {
 	classifyManagedBuildingKind,
 	diceSimilarity,
@@ -94,18 +95,13 @@ function formatOfficeDisplay(row: {
 	businessstate?: string;
 	businesszip?: string;
 }): string | null {
-	const street = [row.businesshousenumber?.trim(), row.businessstreetname?.trim()]
-		.filter(Boolean)
-		.join(' ');
-	const cityLine = [
-		row.businesscity?.trim(),
-		row.businessstate?.trim(),
-		normalizeZip5(row.businesszip)
-	]
-		.filter(Boolean)
-		.join(' ');
-	const combined = [street, cityLine].filter(Boolean).join(', ');
-	return combined ? titleCaseAgentName(combined) : null;
+	return formatMailingAddress({
+		houseNumber: row.businesshousenumber,
+		street: row.businessstreetname,
+		city: row.businesscity,
+		state: row.businessstate,
+		zip: normalizeZip5(row.businesszip)
+	});
 }
 
 function pointInRing(lng: number, lat: number, ring: number[][]): boolean {

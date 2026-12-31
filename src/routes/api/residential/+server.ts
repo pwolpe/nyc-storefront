@@ -1,5 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
+import { formatMailingAddress } from '$lib/format';
 import { PersistentCache } from '$lib/server/cache';
 import { findLocationByAddressOrCoord } from '$lib/server/pulseIndex';
 import {
@@ -915,10 +916,6 @@ async function fetchFreshResidential(
 			const city = (c.businesscity || '').trim() || null;
 			const state = (c.businessstate || '').trim() || null;
 			const zip = (c.businesszip || '').trim().slice(0, 5) || null;
-			const parts = [
-				[houseNumber, streetName].filter(Boolean).join(' '),
-				[city, state, zip].filter(Boolean).join(' ')
-			].filter(Boolean);
 			if (houseNumber || streetName || zip) {
 				managingAgentOffice = {
 					houseNumber,
@@ -926,7 +923,7 @@ async function fetchFreshResidential(
 					city,
 					state,
 					zip,
-					display: parts.length > 0 ? cleanOwnerName(parts.join(', ')) : null
+					display: formatMailingAddress({ houseNumber, street: streetName, city, state, zip })
 				};
 			}
 		} else if (!boardOfficer && (t === 'headofficer' || t === 'officer' || t === 'individualowner')) {
