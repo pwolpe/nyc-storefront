@@ -691,9 +691,17 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 			const compOrphans = await checkGridForOrphanLastRow(page, '.comps-grid');
 			failures.push(...kpiOrphans, ...compOrphans);
 
-			// 8b. Dining Press & Booking deep-link invariants (strictly NY Times first when configured)
-			if (item.expectPressFirst || (Array.isArray(item.expectPressSources) && item.expectPressSources.length > 0) || item.expectBookingLabel) {
-				await page.locator('.press-guides-line .pg-link').first().waitFor({ state: 'visible', timeout: 7000 }).catch(() => {});
+			// 8b. Dining & Cultural Press + Booking/Schedule deep-link invariants
+			const wantsPressCheck = Boolean(
+				item.expectPressFirst ||
+					item.expectAnyPress ||
+					(Array.isArray(item.expectPressSources) && item.expectPressSources.length > 0) ||
+					(Array.isArray(item.forbidPressSources) && item.forbidPressSources.length > 0) ||
+					item.expectBookingLabel ||
+					item.expectScheduleLabel
+			);
+			if (wantsPressCheck) {
+				await page.locator('.press-guides-line .pg-link').first().waitFor({ state: 'visible', timeout: 9000 }).catch(() => {});
 				const pressLabels = await page
 					.locator('.press-guides-line .pg-link')
 					.allInnerTexts()
@@ -702,33 +710,41 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 				const hasContextKey = Boolean(process.env.CONTEXT_DEV_API_KEY);
 				if (pressLabels.length === 0) {
 					if (hasContextKey) {
-						failures.push('Expected .press-guides-line deep links to render for this restaurant, but none appeared');
+						failures.push('Expected .press-guides-line deep links to render for this storefront, but none appeared');
 					} else {
-						warnings.push('Skipped dining press assertion (CONTEXT_DEV_API_KEY not set in environment)');
+						warnings.push('Skipped press assertion (CONTEXT_DEV_API_KEY not set in environment)');
 					}
 				} else {
 					if (item.expectPressFirst && pressLabels[0] !== item.expectPressFirst) {
 						failures.push(
-							`Expected first dining press link to be "${item.expectPressFirst}", got "${pressLabels[0]}" (all: ${pressLabels.join(', ')})`
+							`Expected first press link to be "${item.expectPressFirst}", got "${pressLabels[0]}" (all: ${pressLabels.join(', ')})`
 						);
 					}
 					for (const want of item.expectPressSources || []) {
 						if (!pressLabels.includes(want)) {
 							failures.push(
-								`Expected dining press link "${want}" in .press-guides-line, got [${pressLabels.join(', ')}]`
+								`Expected press link "${want}" in .press-guides-line, got [${pressLabels.join(', ')}]`
+							);
+						}
+					}
+					for (const bad of item.forbidPressSources || []) {
+						if (pressLabels.includes(bad)) {
+							failures.push(
+								`Forbidden press source "${bad}" leaked into .press-guides-line (got [${pressLabels.join(', ')}])`
 							);
 						}
 					}
 				}
-				if (item.expectBookingLabel && hasContextKey) {
-					const bookVisible = await page
+				const wantUtil = item.expectBookingLabel || item.expectScheduleLabel;
+				if (wantUtil && hasContextKey) {
+					const utilVisible = await page
 						.locator('.rf-link.rf-book, .sfr-actions .sfr-btn')
-						.filter({ hasText: item.expectBookingLabel })
+						.filter({ hasText: wantUtil })
 						.first()
 						.isVisible()
 						.catch(() => false);
-					if (!bookVisible) {
-						failures.push(`Expected booking deep link "${item.expectBookingLabel}" to be visible`);
+					if (!utilVisible) {
+						failures.push(`Expected booking/schedule deep link "${wantUtil}" to be visible`);
 					}
 				}
 			}

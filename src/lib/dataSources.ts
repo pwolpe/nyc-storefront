@@ -47,6 +47,7 @@ export type SourceId =
 	| 'dining_radar'
 	| 'dining_honors'
 	| 'dining_press'
+	| 'cultural_press'
 	| 'sidewalk_cafes'
 	| 'open_restaurants'
 	| 'nys_retail_food'
@@ -420,6 +421,16 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		trustTier: 'live_signal',
 		aboutGroup: 'tenants',
 		aboutLabel: 'NYC Dining Reviews & Reservations (NYT, Infatuation, Eater, Grub Street, New Yorker, Punch, Resy/SevenRooms/OpenTable)'
+	},
+	cultural_press: {
+		id: 'cultural_press',
+		name: 'Cultural Storefront Press & Calendars',
+		shortName: 'Cultural Press',
+		agency: 'NYC Arts, Film, Music & Literary Guides',
+		cadence: 'Cached live lookup',
+		trustTier: 'live_signal',
+		aboutGroup: 'tenants',
+		aboutLabel: 'NYC Cultural Venues & Live Schedules (Screen Slate, Artforum, Artsy, BrooklynVegan, Playbill, New Yorker, NYT, Vulture, Hyperallergic, LitHub)'
 	},
 	sidewalk_cafes: {
 		id: 'sidewalk_cafes',

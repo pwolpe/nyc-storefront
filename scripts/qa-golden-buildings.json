@@ -154,10 +154,32 @@
     "expectBookingLabel": "Resy"
   },
   {
+    "id": "village-vanguard-178-7th-ave-s",
+    "label": "178 7th Ave S (Village Vanguard) — Cultural storefront routing overrides DOHMH American, surfaces dynamic press & zero dining-guide leaks",
+    "path": "/building/1006130068/178-7-avenue-south?tenant=Village+Vanguard",
+    "mustIncludeText": ["Village Vanguard"],
+    "expectAnyPress": true,
+    "forbidPressSources": ["The Infatuation", "Eater NY", "Grub Street", "Punch"]
+  },
+  {
+    "id": "ifc-center-323-6th-ave",
+    "label": "323 6th Ave (IFC Center) — Sole-tenant indie cinema surfaces Screen Slate live showtimes + cultural press with zero dining-guide leaks",
+    "path": "/building/1005890031/323-6-avenue",
+    "mustIncludeText": ["Ifc Center"],
+    "expectAnyPress": true,
+    "expectScheduleLabel": "Screen Slate",
+    "forbidPressSources": ["The Infatuation", "Eater NY", "Grub Street", "Punch"]
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",
     "isStaticPage": true,
-    "mustIncludeText": ["Recorded Parties", "Pre-Permit Job Filings", "NYC Dining Reviews & Reservations"]
+    "mustIncludeText": [
+      "Recorded Parties",
+      "Pre-Permit Job Filings",
+      "NYC Dining Reviews & Reservations",
+      "NYC Cultural Venues & Live Schedules"
+    ]
   }
 ]

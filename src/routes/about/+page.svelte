@@ -100,7 +100,9 @@
 							DOB/SLA filings, live Google Places checks, 5-borough
 							<a href="/pulse?view=leases">retail lease listings, For Lease window signs spotted in Street View, pre-vacancy radar, price-cut &amp; past-listing history &amp; corridor rent comps</a>,
 							and a dedicated <a href="/pulse?view=dining">Dining Radar</a> (new restaurant permits, pending
-							liquor licenses, Michelin/James Beard honors, and outbound review &amp; reservation links) across the
+							liquor licenses, Michelin/James Beard honors, outbound review &amp; reservation links, plus
+							cultural storefront press &amp; live calendars for galleries, cinemas, music venues, and
+							bookstores) across the
 							<a href="/">Map</a>, <a href="/pulse">Pulse</a>, and <a href="/trends">Trends</a>.
 						</p>
 					</div>

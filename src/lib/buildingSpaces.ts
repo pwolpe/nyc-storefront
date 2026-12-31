@@ -185,6 +185,7 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 		.replace(/\([^)]*\)/g, ' ')
 		.replace(/\bST\s+REET\b/gi, 'STREET')
 		.replace(/\bAVE\s+NUE\b/gi, 'AVENUE')
+		.replace(/\bSOURTH\b/gi, 'SOUTH')
 		.replace(/\b([WENS])(\d+)/gi, '$1 $2')
 		.replace(
 			/\b(?:GROUND|GRD|STREET\s*LEVEL|1ST\s*FL|FIRST\s*FL|STORE|ST\d+[A-Z]?|STR\d+[A-Z]?|UNIT|SPACE|SUITE|STE|APT|PORTION|BASEMENT|BSMT|CELLAR|COMMERCIAL|RETAIL|FLOOR|FL|ROOM|RM)\b.*$/i,
@@ -209,9 +210,9 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 	}
 
 	// Collapse space-separated NYC house-number ranges ("54 56 GANSEVOORT ST" -> "54-56 GANSEVOORT ST",
-	// "54 56th Gansevoort St" -> "54-56 Gansevoort St", "79 81 MACDOUGAL ST" -> "79-81 MACDOUGAL ST")
+	// "174 180 7TH AVE S" -> "174-180 7TH AVE S", "79 81 MACDOUGAL ST" -> "79-81 MACDOUGAL ST")
 	// without mangling numbered streets like "10 12 AVE" or "54 56th St".
-	const spaceRangeM = s.match(/^(\d{1,4})\s+(\d{1,4})(?:st|nd|rd|th)?\s+([A-Za-z].+)$/i);
+	const spaceRangeM = s.match(/^(\d{1,4})\s+(\d{1,4})(?:st|nd|rd|th)?\s+(.+)$/i);
 	if (spaceRangeM) {
 		const a = parseInt(spaceRangeM[1], 10);
 		const b = parseInt(spaceRangeM[2], 10);
@@ -237,7 +238,7 @@ export function normalizeFrontageAddress(raw: string | null | undefined): Normal
 
 	// Canonicalize common NYC street aliases & compound spacing variants
 	streetRaw = streetRaw
-		.replace(/\bAVENUE\s+OF\s+THE\s+AMERICAS\b/g, '6 AVE')
+		.replace(/\bAVE(?:NUE)?\s+OF\s+THE\s+AMER(?:ICA(?:S)?)?\b/g, '6 AVE')
 		.replace(/\bFASHION\s+AVE(?:NUE)?\b/g, '7 AVE')
 		.replace(/\b(?:MAC|MC)\s+DOUGAL\b/g, 'MACDOUGAL')
 		.replace(/\bMCDOUGAL\b/g, 'MACDOUGAL')

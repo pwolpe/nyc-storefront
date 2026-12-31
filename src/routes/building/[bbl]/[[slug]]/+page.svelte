@@ -13,6 +13,7 @@
 		BuildingLivePlace,
 		BuildingStoryBeat,
 		BuildingTenantItem,
+		CulturalPressLookupResult,
 		DiningPressLookupResult,
 		LandlordXrayResponse,
 		LeaseXrayData,
@@ -21,6 +22,7 @@
 		StreetViewAuditResult,
 		VacancyDiagnosisResult
 	} from '$lib/types';
+	import { classifyCulturalVenueKind } from '$lib/culturalVenues';
 	import type { ParsedFormerTenant } from '$lib/historicalTenants';
 	import { VACANCY_ARCHETYPE_META } from '$lib/vacancyDiagnosis';
 	import {
@@ -3089,11 +3091,98 @@
 	const DINING_PRESS_CAT_RE =
 		/\b(restaurant|food|drink|bar|pub|tavern|cocktail|wine|lounge|cafe|café|coffee|tea|bakery|bake|pastry|bagel|donut|bistro|brasserie|trattoria|osteria|ristorante|pizzeria|pizza|steakhouse|seafood|oyster|sushi|ramen|noodle|dim\s*sum|izakaya|omakase|taco|taqueria|burger|bbq|barbecue|diner|ice\s*cream|gelato|italian|french|japanese|korean|chinese|thai|indian|mexican|latin|american|mediterranean|greek|spanish|vietnamese|caribbean|middle\s*eastern|ethiopian|peruvian|argentin|turkish|afghan|asian|soul\s*food)\b/i;
 
+	const culturalPressClientCache = new Map<string, CulturalPressLookupResult>();
+	let culturalPressState = $state<{ key: string; data: CulturalPressLookupResult } | null>(null);
+
+	const focusedCulturalPressTarget = $derived.by(() => {
+		if (!dossier || !heroFeaturedTenantName) return null;
+		const matchedTenant = isTenantScopedView
+			? focusedTenantScope?.matchedTenant ?? null
+			: soleSpaceTenant;
+		const isFormer = Boolean(
+			(isTenantScopedView && focusedTenantScope?.bucket === 'former') ||
+				matchedTenant?.status === 'former'
+		);
+		const name = heroFeaturedTenantName.trim();
+		if (name.length < 2) return null;
+		const kind = classifyCulturalVenueKind({
+			name,
+			category: matchedTenant?.category,
+			primaryType: focusedRestaurantPlace?.primaryType
+		});
+		if (!kind) return null;
+		const address = (focusedFrontage?.display || dossier.address || '').trim();
+		return {
+			key: `${dossier.bbl}:${kind}:${name.toLowerCase()}${isFormer ? ':former' : ''}`,
+			bbl: dossier.bbl,
+			name,
+			kind,
+			borough: dossier.borough || '',
+			address,
+			isFormer
+		};
+	});
+
+	const activeCulturalPress = $derived.by(() => {
+		const target = focusedCulturalPressTarget;
+		if (!target) return null;
+		if (culturalPressState?.key === target.key) return culturalPressState.data;
+		return culturalPressClientCache.get(target.key) ?? null;
+	});
+
+	const culturalPressInFlight = new Set<string>();
+
+	$effect(() => {
+		const target = focusedCulturalPressTarget;
+		if (!target) return;
+		const memHit = culturalPressClientCache.get(target.key);
+		if (memHit) {
+			if (culturalPressState?.key !== target.key) {
+				culturalPressState = { key: target.key, data: memHit };
+			}
+			return;
+		}
+		if (culturalPressInFlight.has(target.key)) return;
+		culturalPressInFlight.add(target.key);
+		const controller = new AbortController();
+		const params = new URLSearchParams({
+			name: target.name,
+			kind: target.kind,
+			bbl: target.bbl
+		});
+		if (target.borough) params.set('borough', target.borough);
+		if (target.address) params.set('address', target.address);
+		if (target.isFormer) params.set('former', '1');
+
+		fetch(`/api/cultural-press?${params.toString()}`, { signal: controller.signal })
+			.then((r) => (r.ok ? (r.json() as Promise<CulturalPressLookupResult>) : null))
+			.then((payload) => {
+				if (!payload || controller.signal.aborted) return;
+				if (payload.configured) {
+					culturalPressClientCache.set(target.key, payload);
+				}
+				culturalPressState = { key: target.key, data: payload };
+			})
+			.catch(() => {
+				// Silent progressive enhancement: never surface errors for optional outbound links
+			})
+			.finally(() => {
+				culturalPressInFlight.delete(target.key);
+			});
+
+		return () => {
+			controller.abort();
+			culturalPressInFlight.delete(target.key);
+		};
+	});
+
 	const diningPressClientCache = new Map<string, DiningPressLookupResult>();
 	let diningPressState = $state<{ key: string; data: DiningPressLookupResult } | null>(null);
 
 	const focusedDiningPressTarget = $derived.by(() => {
 		if (!dossier || !heroFeaturedTenantName) return null;
+		// Cultural storefronts (jazz clubs, indie cinemas, galleries, bookstores) route to /api/cultural-press instead
+		if (focusedCulturalPressTarget) return null;
 		const matchedTenant = isTenantScopedView
 			? focusedTenantScope?.matchedTenant ?? null
 			: soleSpaceTenant;
@@ -3178,6 +3267,64 @@
 			controller.abort();
 			diningPressInFlight.delete(target.key);
 		};
+	});
+
+	// Unified Row 2 utility deep link: dining booking (Resy/OpenTable/Tock/SevenRooms) OR cultural live schedule (Screen Slate/Artforum/BrooklynVegan Shows/Playbill/Artsy)
+	const activeUtilityAction = $derived.by(() => {
+		if (!focusedDiningPressTarget?.isFormer && activeDiningPress?.booking) {
+			const b = activeDiningPress.booking;
+			return {
+				url: b.url,
+				label: b.label,
+				tooltip: (name: string) => `Book ${name} on ${b.label}`
+			};
+		}
+		if (!focusedCulturalPressTarget?.isFormer && activeCulturalPress?.schedule) {
+			const s = activeCulturalPress.schedule;
+			return {
+				url: s.url,
+				label: s.label,
+				tooltip: () => s.title
+			};
+		}
+		return null;
+	});
+
+	// Unified Row 3 press strip: NYT-first for dining, dynamically usefulness-ranked for cultural storefronts
+	const activePressStrip = $derived.by(() => {
+		if (activeDiningPress && activeDiningPress.press.length > 0) {
+			const isFormer = Boolean(focusedDiningPressTarget?.isFormer);
+			return {
+				isFormer,
+				kicker: isFormer ? 'Archive press' : 'Press & guides',
+				ariaLabel: isFormer ? 'Archive press coverage' : 'Dining press and guides',
+				items: activeDiningPress.press.map((item) => ({
+					key: `dining:${item.source}`,
+					label: item.label,
+					url: item.url,
+					title: item.title,
+					publishedAt: item.publishedAt,
+					emphasize: item.source === 'nytimes'
+				}))
+			};
+		}
+		if (activeCulturalPress && activeCulturalPress.press.length > 0) {
+			const isFormer = Boolean(focusedCulturalPressTarget?.isFormer);
+			return {
+				isFormer,
+				kicker: isFormer ? 'Archive press' : 'Press & guides',
+				ariaLabel: isFormer ? 'Archive press coverage' : 'Cultural press and guides',
+				items: activeCulturalPress.press.map((item, idx) => ({
+					key: `cultural:${item.source}:${item.url}`,
+					label: item.label,
+					url: item.url,
+					title: item.title,
+					publishedAt: item.publishedAt,
+					emphasize: idx === 0
+				}))
+			};
+		}
+		return null;
 	});
 
 	// Latest recorded NYC DOF commercial lease expiration across the building's filings (e.g. "Lease thru Aug 2031" or "Lot lease thru Aug 2031")
@@ -5201,16 +5348,16 @@
 								Instagram ↗
 							</a>
 						{/if}
-						{#if !focusedDiningPressTarget?.isFormer && activeDiningPress?.booking}
+						{#if activeUtilityAction}
 							<span class="rf-sep" aria-hidden="true">·</span>
 							<a
-								href={activeDiningPress.booking.url}
+								href={activeUtilityAction.url}
 								target="_blank"
 								rel="noopener noreferrer"
 								class="rf-link rf-book"
-								title="Book {featuredName} on {activeDiningPress.booking.label}"
+								title={activeUtilityAction.tooltip(featuredName)}
 							>
-								{activeDiningPress.booking.label} ↗
+								{activeUtilityAction.label} ↗
 							</a>
 						{/if}
 						{#if focusedRestaurantPlace?.mapsUrl}
@@ -5235,17 +5382,17 @@
 							</span>
 						{/if}
 					</div>
-					{#if activeDiningPress && activeDiningPress.press.length > 0}
-						<div class="press-guides-line" aria-label={focusedDiningPressTarget?.isFormer ? 'Archive press coverage' : 'Dining press and guides'}>
-							<span class="pg-kicker">{focusedDiningPressTarget?.isFormer ? 'Archive press' : 'Press & guides'}</span>
-							{#each activeDiningPress.press as item, idx (item.source)}
+					{#if activePressStrip}
+						<div class="press-guides-line" aria-label={activePressStrip.ariaLabel}>
+							<span class="pg-kicker">{activePressStrip.kicker}</span>
+							{#each activePressStrip.items as item, idx (item.key)}
 								{#if idx > 0}<span class="rf-sep" aria-hidden="true">·</span>{/if}
 								<a
 									href={item.url}
 									target="_blank"
 									rel="noopener noreferrer"
 									class="pg-link"
-									class:is-nyt={item.source === 'nytimes'}
+									class:is-nyt={item.emphasize}
 									title="{item.title}{item.publishedAt ? ` (${formatMonthYear(item.publishedAt)})` : ''}"
 								>
 									<span>{item.label}</span>
@@ -5943,17 +6090,17 @@
 												</span>
 											{/if}
 										</div>
-										{#if activeDiningPress && activeDiningPress.press.length > 0}
-											<div class="press-guides-line in-card" aria-label={focusedDiningPressTarget?.isFormer ? 'Archive press coverage' : 'Dining press and guides'}>
-												<span class="pg-kicker">{focusedDiningPressTarget?.isFormer ? 'Archive press' : 'Press & guides'}</span>
-												{#each activeDiningPress.press as item, idx (item.source)}
+										{#if activePressStrip}
+											<div class="press-guides-line in-card" aria-label={activePressStrip.ariaLabel}>
+												<span class="pg-kicker">{activePressStrip.kicker}</span>
+												{#each activePressStrip.items as item, idx (item.key)}
 													{#if idx > 0}<span class="rf-sep" aria-hidden="true">·</span>{/if}
 													<a
 														href={item.url}
 														target="_blank"
 														rel="noopener noreferrer"
 														class="pg-link"
-														class:is-nyt={item.source === 'nytimes'}
+														class:is-nyt={item.emphasize}
 														title="{item.title}{item.publishedAt ? ` (${formatMonthYear(item.publishedAt)})` : ''}"
 													>
 														<span>{item.label}</span>
@@ -5985,15 +6132,15 @@
 												Instagram ↗
 											</a>
 										{/if}
-										{#if !focusedDiningPressTarget?.isFormer && activeDiningPress?.booking}
+										{#if activeUtilityAction}
 											<a
-												href={activeDiningPress.booking.url}
+												href={activeUtilityAction.url}
 												target="_blank"
 												rel="noopener noreferrer"
 												class="sfr-btn"
-												title="Book {featuredName} on {activeDiningPress.booking.label}"
+												title={activeUtilityAction.tooltip(featuredName)}
 											>
-												{activeDiningPress.booking.label} ↗
+												{activeUtilityAction.label} ↗
 											</a>
 										{/if}
 										{#if focusedRestaurantPlace?.mapsUrl}

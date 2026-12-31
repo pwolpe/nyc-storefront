@@ -621,3 +621,22 @@ test('Pastis / 52-58 Gansevoort St: collapses "54 56th", links Pastis Google Pla
 	assert.equal(scope.displayName, 'Pastis');
 	assert.equal(scope.unitCount, 3);
 });
+
+test('normalizeFrontageAddress fixes NYC DOF SOURTH typo and collapses 174 180 7TH AVE S range', () => {
+	const typo = normalizeFrontageAddress('178 7TH AVENUE SOURTH');
+	const clean = normalizeFrontageAddress('178 7th Ave S');
+	assert.ok(typo && clean);
+	assert.equal(typo.compactKey, clean.compactKey);
+	assert.equal(typo.display, '178 7th Ave S');
+
+	const rangeTypo = normalizeFrontageAddress('174 180 7TH AVENUE SOURTH');
+	assert.ok(rangeTypo);
+	assert.equal(rangeTypo.display, '174-180 7th Ave S');
+	assert.equal(rangeTypo.compactStreetKey, clean.compactStreetKey);
+
+	// NYC DOF 20-char truncation on 6th Ave ("323 AVENUE OF THE AMER" == "323 6th Ave")
+	const trunc6 = normalizeFrontageAddress('323 AVENUE OF THE AMER');
+	const clean6 = normalizeFrontageAddress('323 6th Ave');
+	assert.ok(trunc6 && clean6);
+	assert.equal(trunc6.compactKey, clean6.compactKey);
+});

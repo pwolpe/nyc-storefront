@@ -1300,6 +1300,58 @@ export interface DiningPressLookupResult {
 	cached?: boolean;
 }
 
+export type CulturalVenueKind =
+	| 'gallery'
+	| 'cinema'
+	| 'music'
+	| 'theater'
+	| 'comedy'
+	| 'bookstore'
+	| 'records'
+	| 'museum';
+
+export type CulturalPressSourceId =
+	| 'nytimes'
+	| 'newyorker'
+	| 'vulture'
+	| 'artforum'
+	| 'hyperallergic'
+	| 'artsy'
+	| 'screenslate'
+	| 'brooklynvegan'
+	| 'ohmyrockness'
+	| 'playbill'
+	| 'lithub'
+	| 'gothamist'
+	| 'wikipedia';
+
+export interface CulturalPressLink {
+	source: CulturalPressSourceId;
+	label: string;
+	kindLabel: string;
+	url: string;
+	title: string;
+	publishedAt: string | null;
+	usefulnessScore: number;
+}
+
+export interface CulturalScheduleLink {
+	source: CulturalPressSourceId;
+	label: string;
+	url: string;
+	title: string;
+}
+
+export interface CulturalPressLookupResult {
+	configured: boolean;
+	skippedChain?: boolean;
+	venueName: string;
+	venueKind: CulturalVenueKind;
+	schedule: CulturalScheduleLink | null;
+	press: CulturalPressLink[];
+	cached?: boolean;
+}
+
 export type DiningRadarStage = 'just_opened' | 'liquor_pending' | 'buildout';
 
 export interface DiningRadarItem {
