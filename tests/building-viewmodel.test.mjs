@@ -24,7 +24,7 @@ import {
 	shouldShowHeroManagingAgent
 } from '../src/lib/buildingViewModel.ts';
 import { explainBldgClass, formatMonthYear } from '../src/lib/nycGlossary.ts';
-import { detectFloweryCliches, sanitizeFactualProse } from '../src/lib/proseSanitizer.ts';
+import { detectFloweryCliches, sanitizeFactualProse, stripInlineWebCitations } from '../src/lib/proseSanitizer.ts';
 import { partitionBuildingTenants } from '../src/lib/tenantStatus.js';
 
 function loadFixture(name) {
@@ -234,6 +234,44 @@ test('sanitizeFactualProse deterministically removes AGENTS.md Rule #2 clichés 
 	assert.equal(
 		sanitizeFactualProse(dangling),
 		'This 21-story residential co-op complex built in 1963 and operates under Mutual Redevelopment Houses Inc.'
+	);
+});
+
+test('stripInlineWebCitations + sanitizeFactualProse repair stripped-subject citations (e.g. Pastis Field Note)', () => {
+	// 1. Cached broken Pastis Field Note starting with headless "reports that..."
+	const cachedBroken =
+		'reports that the multi-story commercial building at 52-58 Gansevoort Street accommodates multiple active storefronts within the Gansevoort Market Historic District. The French brasserie Pastis operates with an active A health grade at 54 Gansevoort Street.';
+	assert.equal(
+		sanitizeFactualProse(stripInlineWebCitations(cachedBroken)),
+		'The multi-story commercial building at 52-58 Gansevoort Street accommodates multiple active storefronts within the Gansevoort Market Historic District. The French brasserie Pastis operates with an active A health grade at 54 Gansevoort Street.'
+	);
+
+	// 2. Fresh web-grounded response using bare-domain markdown link as grammatical subject
+	const domainSubject =
+		'[propertyshark.com](https://www.propertyshark.com/mason/Property/123) reports that the multi-story commercial building at 52-58 Gansevoort Street accommodates multiple active storefronts. [eater.com] notes that Pastis reopened in 2019.';
+	assert.equal(
+		sanitizeFactualProse(stripInlineWebCitations(domainSubject)),
+		'The multi-story commercial building at 52-58 Gansevoort Street accommodates multiple active storefronts. Pastis reopened in 2019.'
+	);
+
+	// 3. Non-domain prose markdown links keep their readable label (never deleted)
+	assert.equal(
+		sanitizeFactualProse(
+			stripInlineWebCitations(
+				'[Pastis](https://pastisnyc.com) operates at 54 Gansevoort Street ([eater.com](https://ny.eater.com/1)).'
+			)
+		),
+		'Pastis operates at 54 Gansevoort Street.'
+	);
+
+	// 4. Sentence-initial "According to [domain]" and bare headless verb without "that"
+	assert.equal(
+		sanitizeFactualProse(
+			stripInlineWebCitations(
+				'According to [loopnet.com](https://loopnet.com/1), the corner retail unit is available. [loopnet.com](https://loopnet.com/1) lists 4,200 sq ft at $180/SF on State Street.'
+			)
+		),
+		'The corner retail unit is available. Available records list 4,200 sq ft at $180/SF on State Street.'
 	);
 });
 

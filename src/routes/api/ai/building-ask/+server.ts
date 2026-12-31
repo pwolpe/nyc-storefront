@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { questionNeedsLiveWeb } from '$lib/buildingQuestions';
+import { sanitizeFactualProse, stripInlineWebCitations } from '$lib/proseSanitizer';
 import {
 	checkAiRateLimit,
 	getClientIpSafe,
@@ -37,17 +38,7 @@ Rules:
 - If the user asks something off-topic (math homework, coding, unrelated trivia), politely decline in one short sentence and redirect back to this NYC building.`;
 
 function cleanAnswer(raw: string): string {
-	return raw
-		.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-		.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
-		.replace(/\s*\[[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\]]*)?\]/gi, '')
-		.replace(/\s*\[\d+\]/g, '')
-		.replace(/\*\*([^*]+)\*\*/g, '$1')
-		.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
-		.replace(/\s+([.,;:])/g, '$1')
-		.replace(/,\s*\./g, '.')
-		.replace(/\s+/g, ' ')
-		.trim();
+	return sanitizeFactualProse(stripInlineWebCitations(raw));
 }
 
 export const POST: RequestHandler = async ({ request, platform, getClientAddress }) => {

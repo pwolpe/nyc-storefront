@@ -18,7 +18,7 @@ import {
 } from '$lib/buildingSpaces';
 import { cleanStrayClosingParens, sortStoryBeatsNewestFirst } from '$lib/buildingTimeline';
 import { isPlaceAddressOnLot } from '$lib/buildingViewModel';
-import { sanitizeFactualProse } from '$lib/proseSanitizer';
+import { sanitizeFactualProse, stripInlineWebCitations } from '$lib/proseSanitizer';
 import {
 	buildingBriefCache as briefCache,
 	FAST_BRIEF_TTL_MS as FAST_TTL_MS,
@@ -159,13 +159,7 @@ function parseTimelineLines(rawBody: string): { body: string; storyBeats: Buildi
 		if (m) {
 			const year = m[1].replace(/[*#"`]/g, '').trim().slice(0, 18);
 			const headline = sanitizeFactualProse(
-				m[2]
-					.replace(/[*#"`]/g, '')
-					.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-					.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
-					.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-					.replace(/\s*\[\d+\]/g, '')
-					.trim()
+				stripInlineWebCitations(m[2].replace(/[*#"`]/g, ''))
 			).slice(0, 110);
 			if (year && headline && beats.length < 5) {
 				beats.push({ year, headline, tone: inferBeatTone(headline) });
@@ -205,22 +199,7 @@ function parseStreamingDraft(raw: string): { verdictTag?: string; summary: strin
 		rest = rest.slice(0, metaIdx);
 	}
 
-	const summary = sanitizeFactualProse(
-		rest
-			.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
-			.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-			.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
-			.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
-			.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-			.replace(/\s*\[\d+\]/g, '')
-			.replace(/\*\*([^*]+)\*\*/g, '$1')
-			.replace(
-				/,?\s*\b(?:as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|matching\s+records\s+(?:on|at|in|via)|according\s+to|tracked\s+via|listed\s+(?:via|on)|reported\s+(?:by|on)|detailed\s+(?:on|in)|found\s+on|shown\s+on|available\s+on|per|via)(?:\s+(?:and|or|&))*\s*(?=[.,;:]|$)/gi,
-				''
-			)
-			.replace(/\b(?:tracked\s+via|reported\s+by|listed\s+on|detailed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states)\b)/gi, '')
-			.trimStart()
-	);
+	const summary = sanitizeFactualProse(stripInlineWebCitations(rest));
 	return { verdictTag, summary };
 }
 
@@ -255,31 +234,7 @@ function cleanWebText(
 	body = bodyWithoutFormer;
 
 	const summary = sanitizeFactualProse(
-		body
-			.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
-			.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-			.replace(/\s*\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, (_, label: string) => {
-				const cleanLabel = label.trim();
-				// Strip bare domain/URL citation labels ("[yelp.com](...)") but preserve prose subjects ("[Somssi](...)")
-				if (!cleanLabel || /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i.test(cleanLabel) || /^\d+$/.test(cleanLabel)) {
-					return '';
-				}
-				return ` ${cleanLabel}`;
-			})
-			.replace(/\s*\[[^\]]+\]\(https?:\/\/[^\s)]*$/g, '')
-			.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-			.replace(/\s*\[\d+\]/g, '')
-			.replace(/\*\*([^*]+)\*\*/g, '$1')
-			.replace(
-				/,?\s*\b(?:as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|matching\s+records\s+(?:on|at|in|via)|according\s+to|tracked\s+via|listed\s+(?:via|on)|reported\s+(?:by|on)|detailed\s+(?:on|in)|found\s+on|shown\s+on|available\s+on|per|via)(?:\s+(?:and|or|&))*\s*(?=[.,;:]|$)/gi,
-				''
-			)
-			.replace(/\b(?:tracked\s+via|reported\s+by|listed\s+on|detailed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states)\b)/gi, '')
-			.replace(/\s+([.,;:])/g, '$1')
-			.replace(/,\s*\./g, '.')
-			.replace(/[,;:\s]+$/g, '')
-			.replace(/\s+/g, ' ')
-			.trim()
+		stripInlineWebCitations(body).replace(/[,;:\s]+$/g, '')
 	);
 
 	// Fallback: if model mentioned an asking rent + LoopNet/Crexi citation without LISTING line
@@ -1353,7 +1308,7 @@ GUIDELINES:
 - Never fabricate facts or invent storefronts that don't exist here.
 - City records honesty: base any statement about complaints, tickets, or violations ONLY on c311Totals and cityTicketTotals (plus any HPD figure found on the web, which covers housing-code violations only). Never write "clean record", "no complaints", or "no violations" when either count is above zero. Keep them distinct: 311 reports are often about the street at the address (blocked hydrants, parking, trees) rather than the building, so say so when that is what mostCommon shows; tickets that are paidOrDismissed are resolved, not open. Mention them only when notable (e.g. many reports, open tickets, or a pattern).
 
-Output format (strict, no markdown links, no inline [domain.com] tags, no bullets, no bolding):
+Output format (strict, no markdown links, no inline [domain.com] tags, never start a sentence with a website/domain like "site.com reports that...", no bullets, no bolding):
 VERDICT: <2-3 word architectural/building tag like "Historic townhouse", "Landmark rowhouse", "Pre-war walk-up", "Pre-war co-op", "Residential condo", "Modern apartments", or "Residential brownstone">
 <2-3 tight factual sentences, max 72 words total.>
 TIMELINE: <year or span> | <crisp milestone, max 10 words>
@@ -1384,7 +1339,7 @@ ${focusAddress ? `- FOCUSED STOREFRONT DOORWAY: The reader specifically navigate
 - Base your VERDICT tag on the LATEST verified reality as of ${temporal.todayLabel}, not an outdated preview article.
 - City records honesty: base any statement about complaints, tickets, or violations ONLY on c311Totals and cityTicketTotals (plus any HPD figure found on the web, which covers housing-code violations only). Never write "clean record", "no complaints", or "no violations" when either count is above zero. Keep them distinct: 311 reports are often about the street at the address (blocked hydrants, parking, trees) rather than the building, so say so when that is what mostCommon shows; tickets that are paidOrDismissed are resolved, not open. Mention them only when notable (e.g. many reports, open tickets, or a pattern).
 
-Output format (strict, no markdown links, no inline [domain.com] tags, no bullets, no bolding):
+Output format (strict, no markdown links, no inline [domain.com] tags, never start a sentence with a website/domain like "site.com reports that...", no bullets, no bolding):
 VERDICT: <2-3 word status tag like "Now open", "Demolished", "Redevelopment", "Active buildout", "Delayed opening", "Active listing", "Recent turnover", "Long-term dark", "Open & busy", or "Mixed ground floor">
 LISTING: <ONLY include this line if a ground-floor unit is currently vacant: either "for_lease | <asking rent like $14,500/mo or $135/sf or none> | <brokerage name or none>" or "off_market" if no active commercial listing exists>
 <2-3 tight journalistic sentences, max 75 words total. If the building was demolished for new construction or is a shuttered site slated for redevelopment/new tower, state that clearly and use VERDICT "Demolished" or "Redevelopment". Name specific past/current businesses, asking rents, dates, permits, reviews, or brokerage listings only when verified. Never fabricate openings, rents, or closings; if live web has nothing new, synthesize the NYC records crisply.>
@@ -1767,13 +1722,7 @@ ${currentTenantLabel ? `Do NOT report the current/incoming tenant "${currentTena
 							const noteMatch = predBody.match(/(?:^|\n)\s*NOTE\s*:\s*([^\n]+)/i);
 							if (noteMatch) {
 								const cleanNote = sanitizeFactualProse(
-									noteMatch[1]
-										.replace(/[*#"`]/g, '')
-										.replace(/\s*\(\[[^\]]+\]\(https?:\/\/[^)]+\)\)/g, '')
-										.replace(/\s*\[[^\]]+\]\(https?:\/\/[^)]+\)/g, '')
-										.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-										.replace(/\s*\[\d+\]/g, '')
-										.trim()
+									stripInlineWebCitations(noteMatch[1].replace(/[*#"`]/g, ''))
 								);
 								const primaryPred = validPredFormer[0];
 								const alreadyMentioned = (parsed.summary || '')

@@ -389,6 +389,24 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 				if (/\b(?:18|19|20)\d{2}(?:\s*[-–—]\s*(?:18|19|20)\d{2})?\s*\|[^|\n]+\|/.test(noteText)) {
 					failures.push('Field Note leaked raw pipe-delimited FORMER/TIMELINE metadata into prose');
 				}
+				const fnSummaryText = (
+					await page.locator('.story-box .fn-summary').first().innerText().catch(() => '')
+				).trim();
+				if (fnSummaryText) {
+					if (/^[a-z]/.test(fnSummaryText)) {
+						failures.push(
+							`Field Note summary starts with a lowercase word (likely stripped subject/citation): "${fnSummaryText.slice(0, 60)}"`
+						);
+					}
+					const headlessMatch = fnSummaryText.match(
+						/(?:^|[.!?]\s+)(?:reports?|notes?|shows?|states?|confirms?|indicates?|says?|writes?|adds?|lists?)\s+that\b/
+					);
+					if (headlessMatch) {
+						failures.push(
+							`Field Note contains a subjectless reporting clause: "${headlessMatch[0].trim()}"`
+						);
+					}
+				}
 			}
 
 			// 4b. Timeline Highlights chronological order, minimum count & clean punctuation invariant

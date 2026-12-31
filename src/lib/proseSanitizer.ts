@@ -53,6 +53,79 @@ function preserveInitialCap(original: string, replacement: string): string {
 	return replacement;
 }
 
+const HEADLESS_VERB_BASE: Record<string, string> = {
+	reports: 'report',
+	notes: 'note',
+	shows: 'show',
+	states: 'state',
+	confirms: 'confirm',
+	indicates: 'indicate',
+	lists: 'list',
+	cites: 'cite',
+	records: 'record',
+	details: 'detail',
+	mentions: 'mention',
+	highlights: 'highlight',
+	describes: 'describe',
+	estimates: 'estimate'
+};
+
+const BARE_DOMAIN_OR_NUM_RE = /^(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?|\d+)$/i;
+
+/**
+ * Strips inline web-search citation markup (`[domain.com](https://...)`, `[domain.com]`, `[1]`,
+ * parenthesized citation links) while preserving non-domain prose link labels (`[Pastis](https://...)`)
+ * so stripping citations never deletes grammatical subjects or business names.
+ */
+export function stripInlineWebCitations(raw: string | null | undefined): string {
+	let s = (raw || '')
+		.replace(/\s*A\s+web\s+search\s+was\s+conducted\s+on\s+[\s\S]*$/i, '')
+		.replace(/\(\s*\[[^\]]+\]\(https?:\/\/[^)]+\)\s*\)/g, '')
+		.replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, (_, label: string) => {
+			const cleanLabel = label.trim();
+			if (!cleanLabel || BARE_DOMAIN_OR_NUM_RE.test(cleanLabel)) return '';
+			return cleanLabel;
+		})
+		.replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]*$/g, (_, label: string) => {
+			const cleanLabel = label.trim();
+			if (!cleanLabel || BARE_DOMAIN_OR_NUM_RE.test(cleanLabel)) return '';
+			return cleanLabel;
+		})
+		.replace(/\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
+		.replace(/\[\d+\]/g, '')
+		.replace(/\*\*([^*]+)\*\*/g, '$1')
+		.replace(/\(\s*(?:per|via|from|on|by)?\s*\)/gi, '');
+
+	// Repair sentence-initial attribution phrases whose domain target was stripped ("According to , the building...")
+	s = s.replace(
+		/(^|[.!?]\s+)(?:according\s+to|as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|per|via)\s*,\s*(\S)/gi,
+		(_, prefix: string, ch: string) => `${prefix}${ch.toUpperCase()}`
+	);
+
+	// Remove trailing/dangling attribution phrases left before punctuation or end of string
+	s = s
+		.replace(
+			/,?\s*\b(?:as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|matching\s+records\s+(?:on|at|in|via)|according\s+to|tracked\s+via|listed\s+(?:via|on)|reported\s+(?:by|on)|detailed\s+(?:on|in)|found\s+on|shown\s+on|available\s+on|per|via)(?:\s+(?:and|or|&))*\s*(?=[.,;:]|$)/gi,
+			''
+		)
+		.replace(
+			/\b(?:tracked\s+via|reported\s+by|listed\s+on|detailed\s+on|per|via)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states|list|lists)\b)/gi,
+			''
+		)
+		.replace(
+			/\b(data|records|filings|listings|documents|articles|coverage)\s+(?:from|on)\s+(?=(?:show|shows|indicate|indicates|note|notes|confirm|confirms|report|reports|state|states|list|lists)\b)/g,
+			'$1 '
+		)
+		.replace(/\s+([.,;:])/g, '$1')
+		.replace(/(^|[.!?]\s+)[,;:]\s*(\S)/g, (_, prefix: string, ch: string) => `${prefix}${ch.toUpperCase()}`)
+		.replace(/,\s*\./g, '.')
+		.replace(/,\s*,+/g, ',')
+		.replace(/\s+/g, ' ')
+		.trim();
+
+	return s;
+}
+
 /**
  * Deterministically removes AGENTS.md Rule #2 brochure clichés and stray citation artifacts
  * while preserving grammatical case and spacing.
@@ -70,6 +143,24 @@ export function sanitizeFactualProse(text: string | null | undefined): string {
 			return preserveInitialCap(matched, out);
 		});
 	}
+
+	// Fix sentence-initial / post-period dangling attribution phrases with comma ("According to , the building...")
+	s = s.replace(
+		/(^|[.!?]\s+)(?:according\s+to|as\s+(?:reported|detailed|listed|noted|shown|seen|confirmed|published|cited)\s+(?:by|on|in|via)|per|via)\s*,\s*(\S)/gi,
+		(_, prefix: string, ch: string) => `${prefix}${ch.toUpperCase()}`
+	);
+
+	// Fix headless reporting clauses left when a sentence-subject domain citation was stripped
+	// (e.g. "[domain.com] reports that the multi-story..." -> "reports that the multi-story..." -> "The multi-story...")
+	s = s
+		.replace(
+			/(^|[.!?]\s+)(?:reports?|notes?|shows?|states?|confirms?|indicates?|says?|writes?|adds?|details?|found|finds?|mentions?|explains?|lists?|reveals?|highlights?|describes?|estimates?|suggests?)\s+that\s+(\S)/g,
+			(_, prefix: string, ch: string) => `${prefix}${ch.toUpperCase()}`
+		)
+		.replace(
+			/(^|[.!?]\s+)(reports|notes|shows|states|confirms|indicates|lists|cites|records|details|mentions|highlights|describes|estimates)\b(?!\s+that\b)/g,
+			(_, prefix: string, verb: string) => `${prefix}Available records ${HEADLESS_VERB_BASE[verb] || verb}`
+		);
 
 	// Fix dangling prepositions left behind when an inline citation/architect link is stripped mid-sentence
 	// (e.g. "built in 1963 by operates under..." -> "built in 1963 and operates under...")
@@ -91,5 +182,13 @@ export function sanitizeFactualProse(text: string | null | undefined): string {
 			return `${art === 'An' ? 'A' : 'a'} ${word}`;
 		});
 
+	s = s
+		.replace(/\s+([.,;:])/g, '$1')
+		.replace(/(^|[.!?]\s+)[,;:]\s*(\S)/g, (_, prefix: string, ch: string) => `${prefix}${ch.toUpperCase()}`)
+		.replace(/,\s*\./g, '.')
+		.replace(/\s+/g, ' ')
+		.trim();
+
 	return cleanStrayClosingParens(s);
 }
+

@@ -45,7 +45,7 @@
 		selectHeroFormerStorefronts,
 		shouldShowHeroManagingAgent
 	} from '$lib/buildingViewModel';
-	import { sanitizeFactualProse } from '$lib/proseSanitizer';
+	import { sanitizeFactualProse, stripInlineWebCitations } from '$lib/proseSanitizer';
 	import { numFmt, pct, streetViewUrl } from '$lib/format';
 	import { cite } from '$lib/cite';
 	import {
@@ -3348,13 +3348,7 @@
 
 	const cleanedFieldSummary = $derived(
 		aiFieldNote?.summary
-			? sanitizeFactualProse(
-					aiFieldNote.summary
-						.replace(/\s*\[(?:[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\],]*)?(?:\s*,\s*)?)+\]/gi, '')
-						.replace(/,?\s*\b(?:as\s+reported\s+by|according\s+to|per|via)\s*(?=[.,;:]|$)/gi, '')
-						.replace(/\s+([.,;:])/g, '$1')
-						.replace(/,\s*\./g, '.')
-				)
+			? sanitizeFactualProse(stripInlineWebCitations(aiFieldNote.summary))
 			: ''
 	);
 
