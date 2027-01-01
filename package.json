@@ -25,6 +25,7 @@
     "@types/node": "^26.6.11",
     "playwright-core": "^1.66.1",
     "polygon-clipping": "^0.15.7",
+    "railway": "^3.26.0",
     "svelte": "^5.25.0",
     "svelte-check": "^4.1.5",
     "typescript": "^5.8.2",
