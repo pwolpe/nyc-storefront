@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {
+	fetchJsonWithRetry,
+	validateDiningRadarPayload
+} from '../scripts/build-dining-radar-index.mjs';
+
 const DATA_DIR = path.resolve(import.meta.dirname, '..', 'static', 'data');
 
 test('nyc-dining-honors.json has verified Michelin & James Beard coverage with exact BBLs and cuisines', () => {
@@ -62,4 +67,49 @@ test('nyc-dining-radar.json has Just Opened + Liquor Pending + room lineage with
 			);
 		}
 	}
+});
+
+test('fetchJsonWithRetry retries transient network/5xx errors and throws instead of returning empty on exhaustion', async () => {
+	let calls = 0;
+	const rows = await fetchJsonWithRetry('https://data.ny.gov/resource/6dg3-2z7i.json', 'Test SLA', {
+		attempts: 3,
+		baseDelayMs: 0,
+		fetchImpl: async () => {
+			calls++;
+			if (calls === 1) throw new TypeError('fetch failed');
+			if (calls === 2) return { ok: false, status: 503 };
+			return { ok: true, status: 200, json: async () => [{ dba: 'Rahi' }] };
+		}
+	});
+	assert.equal(calls, 3);
+	assert.deepEqual(rows, [{ dba: 'Rahi' }]);
+
+	await assert.rejects(
+		() =>
+			fetchJsonWithRetry('https://data.ny.gov/resource/6dg3-2z7i.json', 'Test SLA', {
+				attempts: 2,
+				baseDelayMs: 0,
+				fetchImpl: async () => {
+					throw new TypeError('fetch failed');
+				}
+			}),
+		/Test SLA failed after 2 attempts/
+	);
+});
+
+test('validateDiningRadarPayload refuses degraded payloads before overwriting nyc-dining-radar.json', () => {
+	assert.throws(
+		() =>
+			validateDiningRadarPayload({
+				totals: { total: 3025, justOpened: 2636, liquorPending: 239, withHistory: 126 },
+				topCorridors: Array.from({ length: 24 }, (_, i) => ({ cid: `c-${i}` }))
+			}),
+		/withHistory=126/
+	);
+	assert.doesNotThrow(() =>
+		validateDiningRadarPayload({
+			totals: { total: 3025, justOpened: 2636, liquorPending: 239, withHistory: 350 },
+			topCorridors: Array.from({ length: 24 }, (_, i) => ({ cid: `c-${i}` }))
+		})
+	);
 });

@@ -171,15 +171,44 @@ async function fetchNypdPedCycCrashes(sinceDate) {
 				$offset: String(offset)
 			}).toString();
 
-		const res = await fetch(url, { headers: socrataHeaders(), signal: AbortSignal.timeout(30000) });
-		if (!res.ok) {
-			console.warn(`  [warn] NYPD collisions offset=${offset} returned HTTP ${res.status}`);
-			break;
+		let rows = null;
+		let lastErr = null;
+		for (let attempt = 1; attempt <= 5; attempt++) {
+			try {
+				const res = await fetch(url, { headers: socrataHeaders(), signal: AbortSignal.timeout(45000) });
+				if (res.ok) {
+					const data = await res.json();
+					if (!Array.isArray(data)) throw new Error('NYPD collisions returned non-array JSON');
+					rows = data;
+					break;
+				}
+				lastErr = new Error(`HTTP ${res.status}`);
+				if (res.status !== 429 && res.status < 500) throw lastErr;
+				console.warn(
+					`  [warn] NYPD collisions offset=${offset} attempt ${attempt}/5 returned HTTP ${res.status}`
+				);
+			} catch (err) {
+				lastErr = err;
+				if (/HTTP 4(?!29)\d\d/.test(String(err?.message || ''))) throw err;
+				console.warn(
+					`  [warn] NYPD collisions offset=${offset} attempt ${attempt}/5 failed: ${err?.message || err}`
+				);
+			}
+			if (attempt < 5) {
+				await new Promise((r) => setTimeout(r, 1500 * attempt));
+			}
 		}
-		const rows = await res.json();
-		if (!Array.isArray(rows) || rows.length === 0) break;
+		if (!rows) {
+			throw new Error(
+				`NYPD collisions fetch failed at offset=${offset} after 5 attempts: ${lastErr?.message || lastErr}`
+			);
+		}
+		if (rows.length === 0) break;
 		all.push(...rows);
 		if (rows.length < pageSize) break;
+	}
+	if (all.length < 1000) {
+		throw new Error(`Refusing to overwrite safety index: only ${all.length} NYPD crash rows fetched`);
 	}
 	return all;
 }
@@ -393,7 +422,9 @@ async function main() {
 		hotspots
 	};
 
-	fs.writeFileSync(OUT_PATH, JSON.stringify(payload));
+	const tmpPath = `${OUT_PATH}.tmp`;
+	fs.writeFileSync(tmpPath, JSON.stringify(payload));
+	fs.renameSync(tmpPath, OUT_PATH);
 	const sizeKb = Math.round(fs.statSync(OUT_PATH).size / 1024);
 	console.log(
 		`Wrote ${OUT_PATH}: ${matchedCrashes.toLocaleString()} corridor crashes (${payload.totals.corridorPedInjured.toLocaleString()} ped injured, ${payload.totals.corridorCycInjured.toLocaleString()} cyc injured, ${payload.totals.corridorKilled} killed; ${hotspots.length} hotspot corners, ${Object.keys(bySegment).length.toLocaleString()} blocks, ${sizeKb} KB).`

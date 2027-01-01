@@ -21,6 +21,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { foldTenantName, tenantNamesMatch } from '../src/lib/tenantStatus.js';
 import { loadCondoUnitMap } from './lib/condo-map.mjs';
 
@@ -62,24 +63,82 @@ const NON_PUBLIC_FOOD_RE =
 const HOSPITALITY_TEXT_RE =
 	/\b(restaurant|bar|tavern|bistro|cafe|café|coffee|bakery|patisserie|pizzeria|pizza|ramen|sushi|omakase|izakaya|trattoria|osteria|brasserie|taqueria|diner|steakhouse|deli|bagel|gelato|ice\s+cream|wine\s+bar|cocktail|lounge|pub|brewery|taproom|kitchen|grill|noodle|dumpling|dim\s+sum|burger|taco|thai|korean|japanese|italian|french|mexican|indian|chinese|mediterranean|seafood|oyster|tea\s+house|matcha|liquor\s+license|on-premises)\b/i;
 
-function socrataHeaders() {
+function socrataHeaders(url = '') {
 	const h = { Accept: 'application/json' };
-	if (SOCRATA_TOKEN) h['X-App-Token'] = SOCRATA_TOKEN;
+	if (SOCRATA_TOKEN && url.includes('data.cityofnewyork.us')) {
+		h['X-App-Token'] = SOCRATA_TOKEN;
+	}
 	return h;
 }
 
-async function fetchJson(url, label) {
-	try {
-		const res = await fetch(url, { headers: socrataHeaders(), signal: AbortSignal.timeout(25000) });
-		if (!res.ok) {
-			console.warn(`  [warn] ${label} HTTP ${res.status}`);
-			return [];
+export async function fetchJsonWithRetry(
+	url,
+	label,
+	{ attempts = 5, timeoutMs = 45000, baseDelayMs = 1500, fetchImpl = fetch } = {}
+) {
+	let lastErr = null;
+	for (let attempt = 1; attempt <= attempts; attempt++) {
+		try {
+			const res = await fetchImpl(url, {
+				headers: socrataHeaders(url),
+				signal: AbortSignal.timeout(timeoutMs)
+			});
+			if (res.ok) {
+				const data = await res.json();
+				if (!Array.isArray(data)) {
+					throw new Error(`${label} returned non-array JSON payload`);
+				}
+				return data;
+			}
+			const err = new Error(`${label} HTTP ${res.status}`);
+			// Fail fast on non-retryable 4xx (other than 429 rate-limit)
+			if (res.status !== 429 && res.status < 500) {
+				throw err;
+			}
+			lastErr = err;
+			console.warn(`  [warn] ${label} attempt ${attempt}/${attempts} returned HTTP ${res.status}`);
+		} catch (err) {
+			lastErr = err;
+			if (/HTTP 4(?!29)\d\d/.test(String(err?.message || ''))) throw err;
+			console.warn(
+				`  [warn] ${label} attempt ${attempt}/${attempts} failed: ${err?.message || err}`
+			);
 		}
-		const data = await res.json();
-		return Array.isArray(data) ? data : [];
-	} catch (err) {
-		console.warn(`  [warn] ${label} failed: ${err?.message || err}`);
-		return [];
+		if (attempt < attempts && baseDelayMs > 0) {
+			const delay = baseDelayMs * attempt + Math.floor(Math.random() * 400);
+			await new Promise((r) => setTimeout(r, delay));
+		}
+	}
+	throw new Error(
+		`${label} failed after ${attempts} attempts: ${lastErr?.message || lastErr || 'unknown error'}`
+	);
+}
+
+export function validateDiningRadarPayload(payload) {
+	const totals = payload?.totals || {};
+	const topCorridors = Array.isArray(payload?.topCorridors) ? payload.topCorridors : [];
+	if ((totals.total || 0) < 500) {
+		throw new Error(`Refusing to overwrite dining radar: total=${totals.total || 0} (< 500)`);
+	}
+	if ((totals.justOpened || 0) < 300) {
+		throw new Error(
+			`Refusing to overwrite dining radar: justOpened=${totals.justOpened || 0} (< 300)`
+		);
+	}
+	if ((totals.liquorPending || 0) < 100) {
+		throw new Error(
+			`Refusing to overwrite dining radar: liquorPending=${totals.liquorPending || 0} (< 100)`
+		);
+	}
+	if ((totals.withHistory || 0) < 200) {
+		throw new Error(
+			`Refusing to overwrite dining radar: withHistory=${totals.withHistory || 0} (< 200)`
+		);
+	}
+	if (topCorridors.length < 10) {
+		throw new Error(
+			`Refusing to overwrite dining radar: topCorridors=${topCorridors.length} (< 10)`
+		);
 	}
 }
 
@@ -353,15 +412,18 @@ async function main() {
 		}).toString();
 
 	const [dohmhNewRows, slaActiveRows, slaPendingRows, slaInactiveRows] = await Promise.all([
-		fetchJson(dohmhNewUrl, 'DOHMH New Permits'),
-		fetchJson(slaActiveUrl, 'NYS SLA Active 180d'),
-		fetchJson(slaPendingUrl, 'NYS SLA Pending'),
-		fetchJson(slaInactiveUrl, 'NYS SLA Inactive History')
+		fetchJsonWithRetry(dohmhNewUrl, 'DOHMH New Permits'),
+		fetchJsonWithRetry(slaActiveUrl, 'NYS SLA Active 180d'),
+		fetchJsonWithRetry(slaPendingUrl, 'NYS SLA Pending'),
+		fetchJsonWithRetry(slaInactiveUrl, 'NYS SLA Inactive History')
 	]);
 
 	console.log(
 		`  fetched ${dohmhNewRows.length} DOHMH new permits, ${slaActiveRows.length} SLA Active 180d, ${slaPendingRows.length} SLA Pending, ${slaInactiveRows.length} SLA Inactive history rows.`
 	);
+	if (slaInactiveRows.length === 0) {
+		throw new Error('NYS SLA Inactive History returned 0 rows; refusing to degrade prior-tenant lineage');
+	}
 
 	// Index SLA Inactive by normalized address key (`${boro}|${num}|${street}`) so every opening/pending
 	// card can show the exact prior restaurant/bar that occupied that doorway!
@@ -739,16 +801,18 @@ async function main() {
 		corridors: byClusterMap.size
 	};
 
-	fs.writeFileSync(
-		OUT_PATH,
-		JSON.stringify({
-			generatedAt: new Date().toISOString(),
-			sinceDate: since180d,
-			totals,
-			topCorridors,
-			items
-		})
-	);
+	const payload = {
+		generatedAt: new Date().toISOString(),
+		sinceDate: since180d,
+		totals,
+		topCorridors,
+		items
+	};
+	validateDiningRadarPayload(payload);
+
+	const tmpPath = `${OUT_PATH}.tmp`;
+	fs.writeFileSync(tmpPath, JSON.stringify(payload));
+	fs.renameSync(tmpPath, OUT_PATH);
 
 	const sizeKb = Math.round(fs.statSync(OUT_PATH).size / 1024);
 	console.log(
@@ -766,7 +830,9 @@ async function main() {
 	);
 }
 
-main().catch((err) => {
-	console.error(err);
-	process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+	main().catch((err) => {
+		console.error(err);
+		process.exit(1);
+	});
+}
