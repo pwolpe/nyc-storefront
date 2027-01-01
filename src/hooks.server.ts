@@ -1,18 +1,26 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit';
 import { dev } from '$app/environment';
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 
 const COMPRESSIBLE_CT_RE = /^(?:text\/(?:html|plain|css|javascript|xml|csv)|application\/(?:json|javascript|xml|ld\+json|manifest\+json)|image\/svg\+xml)/i;
 
 export const handle: Handle = async ({ event, resolve }) => {
 	const start = performance.now();
+	const activeSpan = trace.getActiveSpan();
+	if (activeSpan && event.route.id) {
+		activeSpan.setAttribute('http.route', event.route.id);
+		activeSpan.updateName(`${event.request.method} ${event.route.id}`);
+	}
+
 	const response = await resolve(event);
 	const path = event.url.pathname;
 
-	// Add browser + CDN cache headers for prebuilt static datasets so repeat visits are 0ms
-	if (!dev && path.startsWith('/data/') && path.endsWith('.json')) {
+	// Fallback Cache-Control for static datasets when not served via server.mjs (e.g. vite preview);
+	// in production, server.mjs sets Cache-Control at the HTTP layer before sirv sends static files.
+	if (!dev && response.status === 200 && path.startsWith('/data/') && path.endsWith('.json')) {
 		if (!response.headers.has('Cache-Control')) {
-			response.headers.set('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+			response.headers.set('Cache-Control', 'public, max-age=900, s-maxage=3600, stale-while-revalidate=86400');
 		}
 	}
 
@@ -80,6 +88,19 @@ export const handleError: HandleServerError = ({ error, event, status, message }
 	// so they don't emit stderr lines that Railway classifies as runtime errors.
 	if (status === 404) {
 		return { message: 'Not Found' };
+	}
+
+	if (status >= 500) {
+		const activeSpan = trace.getActiveSpan();
+		if (activeSpan) {
+			if (error instanceof Error) {
+				activeSpan.recordException(error);
+			}
+			activeSpan.setStatus({
+				code: SpanStatusCode.ERROR,
+				message: error instanceof Error ? error.message : message
+			});
+		}
 	}
 
 	console.error(`[${status}] ${event.request.method} ${event.url.pathname}`, error);

@@ -179,13 +179,13 @@ async function waitForHealth(baseUrl, timeoutMs = 20000) {
 }
 
 export async function startLocalProdServer(port = 4179) {
-	const buildEntry = path.join(ROOT, 'build/index.js');
-	if (!fs.existsSync(buildEntry)) {
-		throw new Error('Missing build/index.js — run `npm run build` first (or pass `--url http://localhost:5173`).');
+	const handlerEntry = path.join(ROOT, 'build/handler.js');
+	if (!fs.existsSync(handlerEntry)) {
+		throw new Error('Missing build/handler.js — run `npm run build` first (or pass `--url http://localhost:5173`).');
 	}
 	const nodeArgs = fs.existsSync(path.join(ROOT, '.env'))
-		? ['--env-file=.env', 'build/index.js']
-		: ['build/index.js'];
+		? ['--env-file=.env', '--import', './otel.mjs', 'server.mjs']
+		: ['--import', './otel.mjs', 'server.mjs'];
 	const child = spawn(process.execPath, nodeArgs, {
 		cwd: ROOT,
 		env: {

@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { trace } from '@opentelemetry/api';
 
 interface CacheEntry<T> {
 	at: number;
@@ -47,16 +48,24 @@ export class PersistentCache<T> {
 	 */
 	getWithStatus(key: string): { data: T; stale: boolean } | null {
 		const hit = this.map.get(key);
-		if (!hit) return null;
+		if (!hit) {
+			trace.getActiveSpan()?.addEvent('cache.miss', { 'cache.name': this.name });
+			return null;
+		}
 		const age = Date.now() - hit.at;
 		if (age >= this.maxStaleMs) {
 			this.map.delete(key);
+			trace.getActiveSpan()?.addEvent('cache.expired', { 'cache.name': this.name });
 			return null;
 		}
 		// Refresh LRU recency
 		this.map.delete(key);
 		this.map.set(key, hit);
-		return { data: hit.data, stale: age >= this.freshMs };
+		const stale = age >= this.freshMs;
+		trace.getActiveSpan()?.addEvent(stale ? 'cache.stale' : 'cache.hit', {
+			'cache.name': this.name
+		});
+		return { data: hit.data, stale };
 	}
 
 	get(key: string): T | null {

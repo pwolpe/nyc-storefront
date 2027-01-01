@@ -11,36 +11,42 @@ export const GET: RequestHandler = async ({ fetch }) => {
 	const summaryRes = await fetch('/data/comptroller-summary.json');
 	const bundled = summaryRes.ok ? await summaryRes.json() : null;
 
-	return json({
-		status: 'synced',
-		latestQuarter: bundled?.latestQuarter || '2026 Q3',
-		sourceUpdated: bundled?.sourceUpdated || '2026-11-24',
-		syncedAt: bundled?.syncedAt,
-		sources: [
-			{
-				name: 'NYC Comptroller Live XYZ Neighborhood Map (ArcGIS)',
-				url: 'https://comptroller.nyc.gov/services/for-the-public/storefront-vacancy/dashboard/'
-			},
-			{
-				name: 'NYC Comptroller Quarterly Data Sheet',
-				url: 'https://docs.google.com/spreadsheets/d/1hul6428-S1Azg5hmCc-xFyZSIqsyQZ-CT1tobN8qDbI/export?format=xlsx'
-			},
-			{
-				name: 'NYC DOF Storefronts Reported Vacant or Not (92iy-9c3n)',
-				url: 'https://data.cityofnewyork.us/City-Government/Storefronts-Reported-Vacant-or-Not/92iy-9c3n'
-			}
-		]
-	});
+	return json(
+		{
+			status: 'synced',
+			latestQuarter: bundled?.latestQuarter || '2026 Q3',
+			sourceUpdated: bundled?.sourceUpdated || '2026-11-24',
+			syncedAt: bundled?.syncedAt,
+			sources: [
+				{
+					name: 'NYC Comptroller Live XYZ Neighborhood Map (ArcGIS)',
+					url: 'https://comptroller.nyc.gov/services/for-the-public/storefront-vacancy/dashboard/'
+				},
+				{
+					name: 'NYC Comptroller Quarterly Data Sheet',
+					url: 'https://docs.google.com/spreadsheets/d/1hul6428-S1Azg5hmCc-xFyZSIqsyQZ-CT1tobN8qDbI/export?format=xlsx'
+				},
+				{
+					name: 'NYC DOF Storefronts Reported Vacant or Not (92iy-9c3n)',
+					url: 'https://data.cityofnewyork.us/City-Government/Storefronts-Reported-Vacant-or-Not/92iy-9c3n'
+				}
+			]
+		},
+		{ headers: { 'Cache-Control': 'no-store' } }
+	);
 };
 
 export const POST: RequestHandler = async ({ request }) => {
 	const token = (env.SYNC_TOKEN || '').trim();
 	if (!dev && !token) {
-		return json({ error: 'Sync endpoint not configured' }, { status: 403 });
+		return json(
+			{ error: 'Sync endpoint not configured' },
+			{ status: 403, headers: { 'Cache-Control': 'no-store' } }
+		);
 	}
 	const authHeader = (request.headers.get('authorization') || '').trim();
 	if (token && !safeEqual(authHeader, `Bearer ${token}`)) {
-		return json({ error: 'Unauthorized' }, { status: 401 });
+		return json({ error: 'Unauthorized' }, { status: 401, headers: { 'Cache-Control': 'no-store' } });
 	}
 
 	try {
@@ -54,8 +60,11 @@ export const POST: RequestHandler = async ({ request }) => {
 			checkedAt: new Date().toISOString()
 		};
 
-		return json({ ok: true, meta });
+		return json({ ok: true, meta }, { headers: { 'Cache-Control': 'no-store' } });
 	} catch {
-		return json({ ok: false, error: 'Upstream data check failed' }, { status: 502 });
+		return json(
+			{ ok: false, error: 'Upstream data check failed' },
+			{ status: 502, headers: { 'Cache-Control': 'no-store' } }
+		);
 	}
 };
