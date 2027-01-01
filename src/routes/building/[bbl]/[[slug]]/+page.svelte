@@ -15,6 +15,7 @@
 		BuildingTenantItem,
 		CulturalPressLookupResult,
 		DiningPressLookupResult,
+		LandlordAcrisResponse,
 		LandlordXrayResponse,
 		LeaseXrayData,
 		LiveReconciliation,
@@ -80,6 +81,7 @@
 		clearClientReconciliation,
 		fieldNoteClientCache,
 		getMergedLiveReconciliations,
+		landlordAcrisClientCache,
 		leaseXrayClientCache,
 		lotTruthClientCache,
 		recordClientReconciliation,
@@ -91,6 +93,7 @@
 		warmBuilding,
 		xrayClientCache
 	} from '$lib/clientCache';
+	import { formatPortfolioFinancingPosture } from '$lib/landlordPortfolio';
 	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import {
@@ -759,6 +762,8 @@
 	// 🔍 Landlord X-Ray (unmasks shell LLCs via NYC HPD + NYS DOS + finds other empty storefronts in portfolio)
 	let xray = $state<LandlordXrayResponse | null>(null);
 	let xrayOpen = $state(false);
+	let xrayAcris = $state<LandlordAcrisResponse | null>(null);
+	let xrayAcrisKey = $state<string | null>(null);
 
 	// 🏛️ NYC ACRIS Real Property Deeds, Mortgages & Commercial Leases (non-blocking, 7d server cached)
 	let acrisData = $state<{
@@ -969,6 +974,8 @@
 		const controller = new AbortController();
 		xray = null;
 		xrayOpen = false;
+		xrayAcris = null;
+		xrayAcrisKey = null;
 		const params = new URLSearchParams({ bbl: targetBbl, owner: d.ownerName || '' });
 		fetch(`/api/landlord-xray?${params.toString()}`, { signal: controller.signal })
 			.then((r) => (r.ok ? r.json() : null))
@@ -983,7 +990,41 @@
 		return () => controller.abort();
 	});
 
+	$effect(() => {
+		const isOpen = xrayOpen;
+		const xr = xray;
+		if (!isOpen || !xr || xr.totalBuildings < 2) return;
+		const bblSet = new Set<string>([xr.bbl]);
+		for (const b of xr.buildings ?? []) bblSet.add(b.bbl);
+		for (const b of xr.otherBuildings ?? []) bblSet.add(b.bbl);
+		const key = [...bblSet].filter((x) => /^[1-5]\d{9}$/.test(x)).sort().slice(0, 35).join(',');
+		if (!key) return;
+		if (untrack(() => xrayAcrisKey === key && xrayAcris !== null)) return;
+
+		const cached = landlordAcrisClientCache.get(key);
+		if (cached) {
+			xrayAcris = cached;
+			xrayAcrisKey = key;
+			return;
+		}
+
+		const controller = new AbortController();
+		fetch(`/api/landlord-acris?bbls=${encodeURIComponent(key)}`, { signal: controller.signal })
+			.then((r) => (r.ok ? r.json() : null))
+			.then((res: LandlordAcrisResponse | null) => {
+				if (!controller.signal.aborted && res) {
+					landlordAcrisClientCache.set(key, res);
+					xrayAcris = res;
+					xrayAcrisKey = key;
+				}
+			})
+			.catch(() => {});
+
+		return () => controller.abort();
+	});
+
 	const hasInterestingXray = $derived(Boolean(xray && xray.totalBuildings >= 2));
+	const xrayFinancingPosture = $derived(formatPortfolioFinancingPosture(xrayAcris));
 
 	function summarizeRecords(rows: Array<{ label: string; open: boolean; amount?: number }>, cap: number) {
 		const byLabel = new Map<string, number>();
@@ -3701,7 +3742,8 @@
 							entityName: xr.entityName,
 							totalBuildings: xr.totalBuildings,
 							totalStorefronts: xr.totalStorefronts,
-							vacantStorefronts: xr.vacantStorefronts
+							vacantStorefronts: xr.vacantStorefronts,
+							financingPosture: formatPortfolioFinancingPosture(untrack(() => xrayAcris))
 						}
 					: null,
 			formerTenants: (d.tenants || [])
@@ -5674,6 +5716,16 @@
 										Registered office: {xray.businessAddress}
 									</span>
 								{/if}
+								{#if xray.portfolioScale && xray.portfolioScale.totalSqft > 0}
+									<span class="xr-addr" data-cite="mappluto">
+										Portfolio scale: {numFmt(xray.portfolioScale.totalSqft)} sq ft{#if xray.portfolioScale.totalResidentialUnits > 0} · {numFmt(xray.portfolioScale.totalResidentialUnits)} res. units{/if}{#if xray.portfolioScale.categoryShares.length > 0} · {xray.portfolioScale.categoryShares.slice(0, 2).map((s) => `${s.label} ${s.pct}%`).join(', ')}{/if}
+									</span>
+								{/if}
+								{#if xrayFinancingPosture}
+									<span class="xr-addr" data-cite="acris">
+										{xrayFinancingPosture}
+									</span>
+								{/if}
 								<a
 									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
 									class="xr-full-link"
@@ -5693,7 +5745,7 @@
 
 						{#if xray.buildings.length > 0}
 							<div class="xr-list">
-								{#each xray?.buildings ?? [] as b}
+								{#each (xray?.buildings ?? []).slice(0, 12) as b}
 									{#if b.href}
 										<a href={b.href} class="xr-row">
 											<div class="xr-b-info">

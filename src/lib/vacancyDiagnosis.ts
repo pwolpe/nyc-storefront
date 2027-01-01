@@ -44,6 +44,7 @@ export interface VacancyDiagnosisInput {
 		totalBuildings: number;
 		totalStorefronts: number;
 		vacantStorefronts: number;
+		financingPosture?: string | null;
 	} | null;
 	formerTenants: string[];
 	blockRate: number;

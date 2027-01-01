@@ -189,6 +189,35 @@
     "mustIncludeText": ["★ Michelin Stars", "Bib Gourmand", "James Beard", "Le Bernardin"]
   },
   {
+    "id": "240-w-15-st",
+    "label": "240 W 15th St (A Sanieoff) — Landlord X-Ray drawer surfaces MapPLUTO scale & lazy 24-mo ACRIS financing posture",
+    "path": "/building/1007640061/240-west-15-street",
+    "mustIncludeText": ["240 West 15", "A Sanieoff"],
+    "clickXrayDrawer": true,
+    "expectXrayDrawerTexts": ["A Sanieoff", "Portfolio scale:", "sq ft", "Past 24 mo ACRIS", "Citibank"]
+  },
+  {
+    "id": "landlord-sanieoff-240-w-15",
+    "label": "/landlord/1007640061 (A Sanieoff) — Portfolio map, MapPLUTO scale/mix, CEMA-deduplicated ACRIS deals & interactive lender filter",
+    "path": "/landlord/1007640061?owner=240%20WEST%2015TH%20STREET%20LLC",
+    "isStaticPage": true,
+    "waitForSelector": ".acris-card .deal-row",
+    "mustIncludeText": [
+      "A Sanieoff",
+      "sq ft",
+      "residential units",
+      "Portfolio Map",
+      "Portfolio Sales & Financing Activity (NYC ACRIS)",
+      "Primary Lenders",
+      "Citibank",
+      "Citizens Bank",
+      "Refinance / CEMA",
+      "JustFix Who Owns What"
+    ],
+    "mustNotIncludeText": ["$42.2M", "standing proudly", "vibrant"],
+    "clickLenderChip": "Citibank"
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",
@@ -198,7 +227,8 @@
       "Pre-Permit Job Filings",
       "NYC Dining Reviews & Reservations",
       "NYC Cultural Venues & Live Schedules",
-      "NYC Openings, Closings & Retail Lease Press"
+      "NYC Openings, Closings & Retail Lease Press",
+      "CEMA-deduplicated refinancings"
     ]
   }
 ]

@@ -271,6 +271,17 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 		// Wait for client hydration + non-blocking ACRIS / residential / bay map settling
 		await page.waitForTimeout(2600);
 
+		if (item.waitForSelector) {
+			await page
+				.locator(item.waitForSelector)
+				.first()
+				.waitFor({ state: 'visible', timeout: 18000 })
+				.catch(() => {
+					failures.push(`Timed out waiting for selector "${item.waitForSelector}"`);
+				});
+			await page.waitForTimeout(400);
+		}
+
 		// For building pages, wait for the async Field Note (.story-box.ai-upgraded) to finish
 		// streaming so Highlights, web-discovered former tenants, and Spotlight lineage are
 		// actually tested after rendering (instead of silently passing on a loading skeleton).
@@ -325,10 +336,63 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 				failures.push(`Missing expected text "${needle}"`);
 			}
 		}
+		for (const forbidden of item.mustNotIncludeText || []) {
+			if (bodyText.toLowerCase().includes(forbidden.toLowerCase())) {
+				failures.push(`Forbidden text "${forbidden}" appeared in page text`);
+			}
+		}
 		if (Array.isArray(item.mustIncludeAny) && item.mustIncludeAny.length > 0) {
 			const lowerBody = bodyText.toLowerCase();
 			if (!item.mustIncludeAny.some((n) => lowerBody.includes(n.toLowerCase()))) {
 				failures.push(`Missing any of expected texts: ${item.mustIncludeAny.map((n) => `"${n}"`).join(', ')}`);
+			}
+		}
+		if (item.clickLenderChip) {
+			const beforeCount = await page.locator('.acris-card .deal-row').count().catch(() => 0);
+			const chip = page.locator('.lender-chip', { hasText: item.clickLenderChip }).first();
+			if ((await chip.count()) === 0) {
+				failures.push(`Expected lender filter chip "${item.clickLenderChip}", but none rendered`);
+			} else {
+				await chip.click();
+				await page.waitForTimeout(300);
+				const filteredCount = await page.locator('.acris-card .deal-row').count().catch(() => 0);
+				if (filteredCount === 0) {
+					failures.push(`Clicking lender chip "${item.clickLenderChip}" left 0 deals`);
+				}
+				const filteredText = (await page.locator('.acris-card .deal-rows').first().innerText().catch(() => '')).toLowerCase();
+				if (!filteredText.includes(item.clickLenderChip.toLowerCase())) {
+					failures.push(`Filtered deals after clicking "${item.clickLenderChip}" did not contain "${item.clickLenderChip}"`);
+				}
+				// Clear filter again
+				await chip.click();
+				await page.waitForTimeout(250);
+				const restoredCount = await page.locator('.acris-card .deal-row').count().catch(() => 0);
+				if (restoredCount < beforeCount) {
+					failures.push(`Clearing lender chip "${item.clickLenderChip}" did not restore deals (${restoredCount} < ${beforeCount})`);
+				}
+			}
+		}
+		if (item.clickXrayDrawer) {
+			const pill = page.locator('.xray-pill').first();
+			if ((await pill.count()) === 0) {
+				failures.push('Expected Landlord X-Ray pill (.xray-pill) to render, but it was not found');
+			} else {
+				await pill.click();
+				await page.locator('.xray-drawer').first().waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+				// Wait up to 9s for lazy portfolio ACRIS financing posture to hydrate
+				await page
+					.waitForFunction(
+						() => (document.querySelector('.xray-drawer')?.textContent || '').includes('Past 24 mo ACRIS'),
+						null,
+						{ timeout: 9000 }
+					)
+					.catch(() => {});
+				const drawerText = (await page.locator('.xray-drawer').first().innerText().catch(() => '')).toLowerCase();
+				for (const needle of item.expectXrayDrawerTexts || []) {
+					if (!drawerText.includes(needle.toLowerCase())) {
+						failures.push(`Landlord X-Ray drawer missing expected text "${needle}"`);
+					}
+				}
 			}
 		}
 		if (Array.isArray(item.mustNotIncludeInSpotlight) && item.mustNotIncludeInSpotlight.length > 0) {

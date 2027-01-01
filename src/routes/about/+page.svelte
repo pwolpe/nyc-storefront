@@ -121,10 +121,11 @@
 						<strong>Landlord X-Ray &amp; Building Health</strong>
 						<p>
 							Trace linked ownership and <a href="/manager">managing-agent portfolios</a> via HPD
-							&amp; NYS DOS, inspect ACRIS deeds, buyers/sellers, mortgage lenders &amp; recorded
-							commercial leases, track active storefront work permits &amp; pre-permit DOB filings,
-							open condo/co-op floor-by-line stacking plans, and monitor rent-stabilization history,
-							energy grades, façade safety, sidewalk sheds, and Council District scorecards.
+							&amp; NYS DOS with interactive portfolio maps, MapPLUTO scale/mix, and portfolio-wide
+							ACRIS sales, CEMA-deduplicated refinancings &amp; primary lenders; inspect recorded
+							commercial leases, active storefront work permits &amp; pre-permit DOB filings,
+							condo/co-op floor-by-line stacking plans, rent-stabilization history, energy grades,
+							façade safety, sidewalk sheds, and Council District scorecards.
 						</p>
 					</div>
 				</div>

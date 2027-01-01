@@ -184,7 +184,7 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 			}
 			if (normalized.landlordPortfolio) {
 				factLines.push(
-					`Landlord portfolio (${normalized.landlordPortfolio.entityName}): ${normalized.landlordPortfolio.totalBuildings} NYC buildings, ${normalized.landlordPortfolio.vacantStorefronts}/${normalized.landlordPortfolio.totalStorefronts} storefronts empty.`
+					`Landlord portfolio (${normalized.landlordPortfolio.entityName}): ${normalized.landlordPortfolio.totalBuildings} NYC buildings, ${normalized.landlordPortfolio.vacantStorefronts}/${normalized.landlordPortfolio.totalStorefronts} storefronts empty${normalized.landlordPortfolio.financingPosture ? `; ${normalized.landlordPortfolio.financingPosture}` : ''}.`
 				);
 			}
 			if (normalized.formerTenants.length > 0) {

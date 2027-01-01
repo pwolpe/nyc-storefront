@@ -722,6 +722,8 @@ export interface BlockTenantsResponse {
 	years?: number[];
 }
 
+export type LandlordBuildingCategory = 'walkup' | 'elevator' | 'commercial' | 'mixed' | 'other';
+
 export interface LandlordPortfolioBuilding {
 	bbl: string;
 	address: string;
@@ -731,12 +733,96 @@ export interface LandlordPortfolioBuilding {
 	vacantYears: number;
 	href: string | null;
 	isCurrent: boolean;
+	lat?: number | null;
+	lng?: number | null;
+	bldgArea?: number | null;
+	residentialUnits?: number | null;
+	bldgClass?: string | null;
+	buildingCategory?: LandlordBuildingCategory | null;
+	yearBuilt?: number | null;
+	floors?: number | null;
+}
+
+export interface LandlordOtherBuilding {
+	bbl: string;
+	address: string;
+	borough: string;
+	href: string | null;
+	isCurrent: boolean;
+	lat?: number | null;
+	lng?: number | null;
+	bldgArea?: number | null;
+	residentialUnits?: number | null;
+	bldgClass?: string | null;
+	buildingCategory?: LandlordBuildingCategory | null;
+	yearBuilt?: number | null;
+	floors?: number | null;
 }
 
 export interface LandlordOfficer {
 	name: string;
 	role: 'Individual Owner' | 'Head Officer' | 'Officer' | 'Shareholder';
 	title?: string | null;
+	buildingCount?: number;
+}
+
+export interface LandlordPortfolioScale {
+	totalSqft: number;
+	totalResidentialUnits: number;
+	matchedPlutoBuildings: number;
+	boroughCounts: Record<string, number>;
+	categoryCounts: Record<LandlordBuildingCategory, number>;
+	categoryShares: Array<{
+		category: LandlordBuildingCategory;
+		label: string;
+		count: number;
+		pct: number;
+	}>;
+}
+
+export type LandlordAcrisDealKind = 'sale' | 'financing' | 'lease' | 'foreclosure';
+
+export interface LandlordAcrisDeal {
+	documentId: string;
+	date: string;
+	kind: LandlordAcrisDealKind;
+	docType: string;
+	label: string;
+	amount: number | null;
+	bbls: string[];
+	addresses: string[];
+	party1: string | null;
+	party2: string | null;
+	normalizedLender: string | null;
+	counterpartySummary: string | null;
+	collapsedDocCount: number;
+	isRefinance: boolean;
+}
+
+export interface LandlordLenderSummary {
+	name: string;
+	dealCount: number;
+	totalAmount: number;
+	latestDate: string;
+	rawNames: string[];
+}
+
+export interface LandlordAcrisActivityWindow {
+	months: number;
+	acquisitionsCount: number;
+	acquisitionsVolume: number;
+	financingsCount: number;
+	financingsVolume: number;
+	foreclosuresCount: number;
+	leasesCount: number;
+}
+
+export interface LandlordAcrisResponse {
+	bblCount: number;
+	deals: LandlordAcrisDeal[];
+	lenders: LandlordLenderSummary[];
+	recent24m: LandlordAcrisActivityWindow;
+	latestFilingDate: string | null;
 }
 
 export interface LandlordXrayResponse {
@@ -756,13 +842,7 @@ export interface LandlordXrayResponse {
 	totalStorefronts: number;
 	vacantStorefronts: number;
 	buildings: LandlordPortfolioBuilding[];
-	otherBuildings?: Array<{
-		bbl: string;
-		address: string;
-		borough: string;
-		href: string | null;
-		isCurrent: boolean;
-	}>;
+	otherBuildings?: LandlordOtherBuilding[];
 	hpdLitigation?: {
 		total: number;
 		open: number;
@@ -770,6 +850,8 @@ export interface LandlordXrayResponse {
 	} | null;
 	managingAgent?: string | null;
 	officers?: LandlordOfficer[];
+	portfolioOfficers?: LandlordOfficer[];
+	portfolioScale?: LandlordPortfolioScale | null;
 }
 
 export interface ManagingAgentOffice {

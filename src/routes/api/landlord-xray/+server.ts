@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { dedupeDofRows, parseDofVacant, parseDofYear } from '$lib/dofDedupe';
 import { formatMailingAddress } from '$lib/format';
+import { classifyPlutoBuildingClass, computePortfolioScale } from '$lib/landlordPortfolio';
 import { PersistentCache } from '$lib/server/cache';
 import { getBblLocationMap } from '$lib/server/pulseIndex';
 import { socrataHeaders } from '$lib/server/socrata';
@@ -11,6 +12,7 @@ import type {
 	ClustersFile,
 	ClusterShard,
 	LandlordOfficer,
+	LandlordOtherBuilding,
 	LandlordPortfolioBuilding,
 	LandlordXrayResponse
 } from '$lib/types';
@@ -36,7 +38,7 @@ const GENERIC_OWNERS = new Set([
 	'PARKS AND RECREATION'
 ]);
 
-const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v7', 1000 * 60 * 60 * 48, 1200);
+const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v8', 1000 * 60 * 60 * 48, 1200);
 
 const GENERIC_DOS_AGENT_RE =
 	/\b(C\s*T\s+CORPORATION|CORPORATION\s+SERVICE|CSC\b|REGISTERED\s+AGENTS?|LEGALZOOM|INCFILE|NORTHWEST\s+REGISTERED|COGENCY|UNITED\s+CORPORATE|NATIONAL\s+REGISTERED|CAPITOL\s+SERVICES|HARVARD\s+BUSINESS|PARACORP|INCORP\s+SERVICES|ZENBUSINESS|SECRETARY\s+OF\s+STATE)\b/i;
@@ -265,6 +267,11 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		ownername?: string;
 		latitude?: string;
 		longitude?: string;
+		bldgarea?: string;
+		unitsres?: string;
+		bldgclass?: string;
+		yearbuilt?: string;
+		numfloors?: string;
 	};
 	type DofRow = {
 		borough_block_lot?: string;
@@ -298,6 +305,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 	let businessAddressSource: LandlordXrayResponse['businessAddressSource'] = null;
 	let managingAgent: string | null = null;
 	let officers: LandlordOfficer[] = [];
+	let matchedRegIds: string[] = [];
 	const portfolioMap = new Map<
 		string,
 		{ bbl: string; address: string; borough: string; lat: number | null; lng: number | null }
@@ -453,6 +461,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		}
 
 		if (chosenRegIds.length > 0) {
+			matchedRegIds = chosenRegIds;
 			const regIn = chosenRegIds.map((id) => `'${escSoql(id)}'`).join(',');
 			const sibRegsUrl =
 				'https://data.cityofnewyork.us/resource/tesw-yqqr.json?' +
@@ -637,7 +646,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 
 	const allBbls = [...portfolioMap.keys()].slice(0, 60);
 
-	// 3. Query deduplicated NYC DOF Storefront Registry across ALL portfolio BBLs
+	// 3. Query DOF Storefront Registry, MapPLUTO scale/coords, HPD Litigation, and portfolio-wide HPD officers in parallel
 	const bblIn = allBbls.map((b) => `'${b}'`).join(',');
 	const dofUrl =
 		'https://data.cityofnewyork.us/resource/92iy-9c3n.json?' +
@@ -648,7 +657,167 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 			$limit: '3000'
 		}).toString();
 
-	const rawDofRows = await fetchJsonSafe<DofRow>(dofUrl, 7000);
+	const plutoScaleUrl =
+		'https://data.cityofnewyork.us/resource/64uk-42ks.json?' +
+		new URLSearchParams({
+			$select: 'bbl,address,borough,bldgarea,unitsres,bldgclass,yearbuilt,numfloors,latitude,longitude',
+			$where: `bbl in (${bblIn})`,
+			$limit: '80'
+		}).toString();
+
+	const litBbls = [...portfolioMap.keys()].slice(0, 25);
+	const litPromise =
+		litBbls.length > 0
+			? fetchJsonSafe<{ casestatus?: string; casejudgement?: string }>(
+					'https://data.cityofnewyork.us/resource/59kj-x8nc.json?' +
+						new URLSearchParams({
+							$select: 'casestatus,casejudgement',
+							$where: litBbls
+								.map((b) => `(boroid='${b[0]}' AND block='${parseInt(b.slice(1, 6), 10)}' AND lot='${parseInt(b.slice(6, 10), 10)}')`)
+								.join(' OR '),
+							$limit: '250'
+						}).toString(),
+					4500
+				)
+			: Promise.resolve([]);
+
+	const portfolioOfficersPromise =
+		matchedRegIds.length >= 2
+			? fetchJsonSafe<HpdContact>(
+					'https://data.cityofnewyork.us/resource/feu5-w2e2.json?' +
+						new URLSearchParams({
+							$select: 'registrationid,type,title,firstname,lastname',
+							$where: `registrationid in (${matchedRegIds
+								.slice(0, 45)
+								.map((id) => `'${escSoql(id)}'`)
+								.join(',')}) AND type in ('IndividualOwner','HeadOfficer','Officer','Shareholder')`,
+							$limit: '400'
+						}).toString(),
+					4500
+				)
+			: Promise.resolve([]);
+
+	const [rawDofRows, plutoScaleRows, litRows, portfolioContactRows] = await Promise.all([
+		fetchJsonSafe<DofRow>(dofUrl, 7000),
+		fetchJsonSafe<PlutoRow>(plutoScaleUrl, 6000),
+		litPromise,
+		portfolioOfficersPromise
+	]);
+
+	// Index MapPLUTO metadata by BBL
+	const plutoByBbl = new Map<
+		string,
+		{
+			address: string;
+			lat: number | null;
+			lng: number | null;
+			bldgArea: number | null;
+			residentialUnits: number | null;
+			bldgClass: string | null;
+			yearBuilt: number | null;
+			floors: number | null;
+		}
+	>();
+	for (const r of plutoScaleRows) {
+		const bbl = (r.bbl || '').split('.')[0].trim();
+		if (!/^[1-5]\d{9}$/.test(bbl)) continue;
+		const lat = r.latitude != null ? Number(r.latitude) : null;
+		const lng = r.longitude != null ? Number(r.longitude) : null;
+		const area = r.bldgarea != null ? Number(r.bldgarea) : null;
+		const res = r.unitsres != null ? Number(r.unitsres) : null;
+		const yr = r.yearbuilt != null ? Number(r.yearbuilt) : null;
+		const fl = r.numfloors != null ? Number(r.numfloors) : null;
+		plutoByBbl.set(bbl, {
+			address: r.address ? titleCase(r.address) : '',
+			lat: lat !== null && Number.isFinite(lat) ? lat : null,
+			lng: lng !== null && Number.isFinite(lng) ? lng : null,
+			bldgArea: area !== null && Number.isFinite(area) && area > 0 ? Math.round(area) : null,
+			residentialUnits: res !== null && Number.isFinite(res) && res >= 0 ? Math.round(res) : null,
+			bldgClass: (r.bldgclass || '').trim().toUpperCase() || null,
+			yearBuilt: yr !== null && Number.isFinite(yr) && yr > 1700 ? Math.round(yr) : null,
+			floors: fl !== null && Number.isFinite(fl) && fl > 0 ? Math.round(fl) : null
+		});
+		const meta = portfolioMap.get(bbl);
+		if (meta) {
+			if (meta.lat === null && lat !== null && Number.isFinite(lat) && lng !== null && Number.isFinite(lng)) {
+				meta.lat = lat;
+				meta.lng = lng;
+			}
+			if (meta.address.startsWith('BBL ') && r.address) {
+				meta.address = titleCase(r.address);
+			}
+		}
+	}
+
+	const portfolioScale = computePortfolioScale(
+		allBbls.map((bbl) => {
+			const meta = portfolioMap.get(bbl);
+			const pm = plutoByBbl.get(bbl);
+			return {
+				bbl,
+				borough: meta?.borough || BORO_NAMES[bbl[0]] || 'NYC',
+				bldgArea: pm?.bldgArea ?? null,
+				residentialUnits: pm?.residentialUnits ?? null,
+				bldgClass: pm?.bldgClass ?? null
+			};
+		})
+	);
+
+	// Aggregate distinct HPD officers/shareholders across all matched portfolio registrations
+	let portfolioOfficers: LandlordOfficer[] = [];
+	if (portfolioContactRows.length > 0) {
+		const roleMap: Record<string, { role: LandlordOfficer['role']; rank: number }> = {
+			individualowner: { role: 'Individual Owner', rank: 0 },
+			headofficer: { role: 'Head Officer', rank: 1 },
+			officer: { role: 'Officer', rank: 2 },
+			shareholder: { role: 'Shareholder', rank: 3 }
+		};
+		const byKey = new Map<
+			string,
+			{ officer: LandlordOfficer; rank: number; regIds: Set<string> }
+		>();
+		for (const c of portfolioContactRows) {
+			const meta = roleMap[(c.type || '').trim().toLowerCase()];
+			if (!meta) continue;
+			const rawName = [c.firstname, c.lastname].filter(Boolean).join(' ').trim();
+			if (rawName.length < 3) continue;
+			const cleanName = titleCase(rawName);
+			const key = cleanName.toLowerCase().replace(/[^a-z0-9]/g, '');
+			if (!key) continue;
+			const rawTitle = (c.title || '').trim();
+			const cleanTitle =
+				rawTitle && !/^(n\/a|none|officer|head\s*officer|owner|member|mgr|manager)$/i.test(rawTitle)
+					? titleCase(rawTitle)
+					: null;
+			const regId = (c.registrationid || '').trim();
+			let entry = byKey.get(key);
+			if (!entry) {
+				entry = {
+					officer: { name: cleanName, role: meta.role, ...(cleanTitle ? { title: cleanTitle } : {}) },
+					rank: meta.rank,
+					regIds: new Set()
+				};
+				byKey.set(key, entry);
+			} else if (meta.rank < entry.rank) {
+				entry.rank = meta.rank;
+				entry.officer.role = meta.role;
+				if (cleanTitle) entry.officer.title = cleanTitle;
+			}
+			if (regId) entry.regIds.add(regId);
+		}
+		portfolioOfficers = [...byKey.values()]
+			.map((x) => ({
+				...x.officer,
+				buildingCount: x.regIds.size || 1
+			}))
+			.sort(
+				(a, b) =>
+					(b.buildingCount ?? 0) - (a.buildingCount ?? 0) ||
+					a.name.localeCompare(b.name)
+			)
+			.slice(0, 10);
+	}
+
 	const cleanDof = dedupeDofRows(rawDofRows);
 
 	const byBblYear = new Map<
@@ -737,13 +906,28 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		return b.total - a.total;
 	});
 
-	const topBuildings = scored.slice(0, 15);
+	const topBuildings = scored.slice(0, 50);
 	const scoredBbls = new Set(scored.map((b) => b.bbl));
 	const locMap = getBblLocationMap();
+	let fallbackLookups = 0;
 	const buildings: LandlordPortfolioBuilding[] = await Promise.all(
 		topBuildings.map(async (b) => {
 			const loc = locMap.get(b.bbl);
+			const pm = plutoByBbl.get(b.bbl);
+			const lat = b.lat ?? pm?.lat ?? loc?.lat ?? null;
+			const lng = b.lng ?? pm?.lng ?? loc?.lng ?? null;
 			const fastHref = loc ? buildingHref(b.bbl, { address: b.address }) : null;
+			let href: string | null = null;
+			if (!b.isCurrent) {
+				if (fastHref) {
+					href = fastHref;
+				} else if (fallbackLookups < 12) {
+					fallbackLookups++;
+					href = (await resolveBuildingHref(b.bbl, lat, lng, fetch)) ?? buildingHref(b.bbl, { address: b.address });
+				} else {
+					href = buildingHref(b.bbl, { address: b.address });
+				}
+			}
 			return {
 				bbl: b.bbl,
 				address: b.address,
@@ -751,56 +935,57 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 				vacant: b.vacant,
 				total: b.total,
 				vacantYears: b.vacantYears,
-				href: b.isCurrent ? null : fastHref ?? (await resolveBuildingHref(b.bbl, b.lat, b.lng, fetch)),
-				isCurrent: b.isCurrent
+				href,
+				isCurrent: b.isCurrent,
+				lat,
+				lng,
+				bldgArea: pm?.bldgArea ?? null,
+				residentialUnits: pm?.residentialUnits ?? null,
+				bldgClass: pm?.bldgClass ?? null,
+				buildingCategory: pm?.bldgClass ? classifyPlutoBuildingClass(pm.bldgClass) : null,
+				yearBuilt: pm?.yearBuilt ?? null,
+				floors: pm?.floors ?? null
 			};
 		})
 	);
 
 	// Also surface linked residential / non-DOF-storefront NYC buildings so portfolios aren't hidden!
-	const otherBuildings = [...portfolioMap.values()]
+	const otherBuildings: LandlordOtherBuilding[] = [...portfolioMap.values()]
 		.filter((m) => !scoredBbls.has(m.bbl))
 		.sort((a, b) => (a.bbl === rawBbl ? -1 : b.bbl === rawBbl ? 1 : a.address.localeCompare(b.address)))
-		.slice(0, 40)
+		.slice(0, 45)
 		.map((m) => {
 			const loc = locMap.get(m.bbl);
+			const pm = plutoByBbl.get(m.bbl);
+			const lat = m.lat ?? pm?.lat ?? loc?.lat ?? null;
+			const lng = m.lng ?? pm?.lng ?? loc?.lng ?? null;
 			return {
 				bbl: m.bbl,
 				address: m.address,
 				borough: m.borough,
-				href: loc ? buildingHref(m.bbl, { address: m.address }) : null,
-				isCurrent: m.bbl === rawBbl
+				href: buildingHref(m.bbl, { address: m.address }),
+				isCurrent: m.bbl === rawBbl,
+				lat,
+				lng,
+				bldgArea: pm?.bldgArea ?? null,
+				residentialUnits: pm?.residentialUnits ?? null,
+				bldgClass: pm?.bldgClass ?? null,
+				buildingCategory: pm?.bldgClass ? classifyPlutoBuildingClass(pm.bldgClass) : null,
+				yearBuilt: pm?.yearBuilt ?? null,
+				floors: pm?.floors ?? null
 			};
 		});
 
-	// Query portfolio-wide NYC HPD Housing Litigation (59kj-x8nc) in 1 compact batched query
 	let hpdLitigation: LandlordXrayResponse['hpdLitigation'] = null;
-	const litBbls = [...portfolioMap.keys()].slice(0, 25);
-	if (litBbls.length > 0) {
-		const litClauses = litBbls.map((b) => {
-			const bc = b[0];
-			const blk = parseInt(b.slice(1, 6), 10);
-			const lt = parseInt(b.slice(6, 10), 10);
-			return `(boroid='${bc}' AND block='${blk}' AND lot='${lt}')`;
-		});
-		const litUrl =
-			'https://data.cityofnewyork.us/resource/59kj-x8nc.json?' +
-			new URLSearchParams({
-				$select: 'casestatus,casejudgement',
-				$where: litClauses.join(' OR '),
-				$limit: '250'
-			}).toString();
-		const litRows = await fetchJsonSafe<{ casestatus?: string; casejudgement?: string }>(litUrl, 4500);
-		if (litRows.length > 0) {
-			let open = 0;
-			let judgements = 0;
-			for (const r of litRows) {
-				const st = (r.casestatus || '').trim();
-				if (st && !/closed|dismiss|discontinued|settled/i.test(st)) open++;
-				if (/^(yes|y|true|1)$/i.test((r.casejudgement || '').trim())) judgements++;
-			}
-			hpdLitigation = { total: litRows.length, open, judgements };
+	if (litRows.length > 0) {
+		let open = 0;
+		let judgements = 0;
+		for (const r of litRows) {
+			const st = (r.casestatus || '').trim();
+			if (st && !/closed|dismiss|discontinued|settled/i.test(st)) open++;
+			if (/^(yes|y|true|1)$/i.test((r.casejudgement || '').trim())) judgements++;
 		}
+		hpdLitigation = { total: litRows.length, open, judgements };
 	}
 
 	const responseData: LandlordXrayResponse = {
@@ -818,7 +1003,9 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		otherBuildings,
 		hpdLitigation,
 		managingAgent,
-		...(officers.length > 0 ? { officers } : {})
+		...(officers.length > 0 ? { officers } : {}),
+		...(portfolioOfficers.length > 0 ? { portfolioOfficers } : {}),
+		portfolioScale
 	};
 
 	const shouldCache =
