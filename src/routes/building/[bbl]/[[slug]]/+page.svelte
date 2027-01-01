@@ -8243,7 +8243,7 @@
 		flex-direction: column;
 		gap: 5px;
 		min-width: 0;
-		flex: 1;
+		flex: 1 1 260px;
 	}
 
 	.sfr-title-row {
@@ -8270,6 +8270,7 @@
 	.sfr-actions {
 		display: inline-flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 6px;
 		flex: none;
 	}
@@ -8487,7 +8488,7 @@
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
-		gap: 4px 12px;
+		gap: 4px 7px;
 		font-size: 12.5px;
 		color: var(--ink-soft);
 		margin-top: -2px;
@@ -8504,6 +8505,7 @@
 		font-size: 11px;
 		font-weight: 600;
 		color: #047857;
+		white-space: nowrap;
 	}
 
 	.rf-closed {
@@ -8511,6 +8513,7 @@
 		font-size: 11px;
 		font-weight: 600;
 		color: var(--ink-muted);
+		white-space: nowrap;
 	}
 
 	.rf-link {
@@ -8598,7 +8601,7 @@
 		width: 8px;
 		height: 8px;
 		border-radius: 999px;
-		border: 1.75px solid var(--ink-muted);
+		border: 1.75px solid var(--muted-light);
 		background: var(--panel);
 		display: block;
 	}
@@ -9611,6 +9614,7 @@
 		display: inline-flex;
 		align-items: baseline;
 		gap: 2px;
+		white-space: nowrap;
 		color: var(--ink-2, var(--ink));
 		font-weight: 500;
 		text-decoration: none;
@@ -11892,6 +11896,85 @@
 	}
 
 	@media (max-width: 640px) {
+		.spot-featured-row {
+			flex-direction: column;
+			gap: 10px;
+		}
+		.sfr-left {
+			flex: 0 0 auto;
+			width: 100%;
+		}
+		.sfr-actions {
+			width: 100%;
+		}
+		.htb-rail-head-right {
+			width: 100%;
+			justify-content: space-between;
+		}
+		.htb-rail {
+			flex-direction: column;
+			overflow-x: visible;
+			padding: 2px 0 0;
+		}
+		.htb-stop,
+		.htb-stop.is-historic {
+			flex: none;
+			width: 100%;
+			min-width: 0;
+			max-width: none;
+			flex-direction: row;
+			flex-wrap: wrap;
+			align-items: flex-start;
+			gap: 2px 10px;
+			padding: 0 0 10px 0;
+		}
+		.htb-stop:last-child {
+			padding-bottom: 0;
+		}
+		.htb-track {
+			width: 14px;
+			height: auto;
+			align-self: stretch;
+			margin-bottom: 0;
+			padding-top: 3px;
+			flex: none;
+			justify-content: center;
+			align-items: flex-start;
+		}
+		.htb-track::before {
+			left: 50%;
+			right: auto;
+			top: 0;
+			bottom: -10px;
+			width: 1.5px;
+			height: auto;
+			transform: translateX(-50%);
+		}
+		.htb-stop:first-child .htb-track::before {
+			left: 50%;
+			top: 7px;
+		}
+		.htb-stop:last-child .htb-track::before {
+			right: auto;
+			bottom: auto;
+			height: 7px;
+		}
+		.htb-stop:only-child .htb-track::before {
+			display: none;
+		}
+		.htb-stop-btn {
+			flex: 1 1 0;
+			min-width: 0;
+			flex-direction: row;
+			flex-wrap: wrap;
+			align-items: baseline;
+			gap: 2px 8px;
+		}
+		.htb-reloc {
+			flex-basis: 100%;
+			margin-top: 1px;
+			padding-left: 24px;
+		}
 		.mini-specs {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 			gap: 10px 14px;

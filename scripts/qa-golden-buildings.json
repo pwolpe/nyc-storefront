@@ -171,6 +171,17 @@
     "forbidPressSources": ["The Infatuation", "Eater NY", "Grub Street", "Punch"]
   },
   {
+    "id": "60-greenwich-ave-semma",
+    "label": "60 Greenwich Ave (Semma) — Mobile spotlight stacks full-width without squeezing left column and renders full room lineage unclipped",
+    "path": "/building/1006060025/60-greenwich-ave?tenant=Semma",
+    "mustIncludeText": ["Semma", "60 Greenwich Avenue", "Rahi"],
+    "mustHaveLineageStop": ["Gusto", "Rahi", "Semma"],
+    "expectRoomLineage": true,
+    "expectMobileSpotlightStacked": true,
+    "expectBookingLabel": "Resy",
+    "expectPressSources": ["NY Times"]
+  },
+  {
     "id": "pulse-dining-honors-stars",
     "label": "/pulse?view=dining&lane=honors&tier=stars — Michelin Stars tier filter & shareable URL sync",
     "path": "/pulse?view=dining&lane=honors&tier=stars",

@@ -822,7 +822,7 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 			await page.screenshot({ path: path.join(shotsDir, `${item.id}-desktop.png`), fullPage: false });
 		}
 
-		// 11. Mobile viewport (390x844) overflow check
+		// 11. Mobile viewport (390x844) overflow & spotlight layout checks
 		await page.setViewportSize({ width: 390, height: 844 });
 		await page.waitForTimeout(250);
 		const mobileOverflow = await page.evaluate(
@@ -830,6 +830,61 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 		);
 		if (mobileOverflow > 2) {
 			failures.push(`Mobile horizontal overflow: +${mobileOverflow}px at 390x844`);
+		}
+		if (!item.isStaticPage) {
+			const mobileLayoutIssues = await page.evaluate((requireSpotlight) => {
+				const issues = [];
+				const row = document.querySelector('.spot-featured-row');
+				if (requireSpotlight && !row) {
+					issues.push('Expected .spot-featured-row on mobile, but none rendered');
+				}
+				if (row) {
+					const rowRect = row.getBoundingClientRect();
+					const left = row.querySelector('.sfr-left');
+					const actions = row.querySelector('.sfr-actions');
+					if (left && rowRect.width > 0) {
+						const leftRect = left.getBoundingClientRect();
+						if (leftRect.width < rowRect.width * 0.85) {
+							issues.push(
+								`Mobile .sfr-left squeezed to ${Math.round(leftRect.width)}px inside ${Math.round(rowRect.width)}px .spot-featured-row`
+							);
+						}
+						if (actions) {
+							const actRect = actions.getBoundingClientRect();
+							if (actRect.width > 0 && actRect.height > 0) {
+								if (actRect.top < leftRect.bottom - 2) {
+									issues.push(
+										`Mobile .sfr-actions did not stack below .sfr-left (actions top ${Math.round(actRect.top)}px < left bottom ${Math.round(leftRect.bottom)}px)`
+									);
+								}
+								if (actRect.right > rowRect.right + 2) {
+									issues.push(
+										`Mobile .sfr-actions overflows .spot-featured-row right edge (+${Math.round(actRect.right - rowRect.right)}px)`
+									);
+								}
+							}
+						}
+					}
+				}
+				const rail = document.querySelector('.htb-rail');
+				if (rail) {
+					const railRect = rail.getBoundingClientRect();
+					if (rail.scrollWidth > rail.clientWidth + 2) {
+						issues.push(
+							`Mobile .htb-rail clips lineage stops horizontally (scrollWidth ${rail.scrollWidth}px > clientWidth ${rail.clientWidth}px)`
+						);
+					}
+					for (const stop of rail.querySelectorAll('.htb-stop')) {
+						const sr = stop.getBoundingClientRect();
+						if (sr.width > 0 && sr.right > railRect.right + 2) {
+							const label = (stop.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+							issues.push(`Mobile lineage stop "${label}" extends past .htb-rail right edge`);
+						}
+					}
+				}
+				return issues;
+			}, Boolean(item.expectMobileSpotlightStacked));
+			failures.push(...mobileLayoutIssues);
 		}
 	} finally {
 		await context.close();
