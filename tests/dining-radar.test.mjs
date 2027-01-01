@@ -51,13 +51,20 @@ test('nyc-dining-radar.json has Just Opened + Liquor Pending + room lineage with
 	assert.ok(data.totals.withHistory >= 200, 'expected >= 200 entries with prior-tenant room lineage');
 	assert.ok(data.topCorridors.length >= 10, 'expected >= 10 buzzing dining corridors');
 
+	const currentYear = new Date().getUTCFullYear();
 	for (const it of data.items) {
 		assert.match(it.bbl, /^[1-5]\d{9}$/, `invalid BBL on radar item ${it.name}`);
 		assert.ok(it.cid && it.sid, `missing cluster/segment on ${it.name}`);
 		assert.ok(['just_opened', 'liquor_pending', 'buildout'].includes(it.stage));
 		// Guard against future expiration years leaking into previousPeriod
 		if (it.previousPeriod) {
-			assert.ok(!/202[7-9]|203\d/.test(it.previousPeriod), `future year in previousPeriod for ${it.name}: ${it.previousPeriod}`);
+			for (const m of String(it.previousPeriod).matchAll(/\b(20\d{2})\b/g)) {
+				const yr = parseInt(m[1], 10);
+				assert.ok(
+					yr <= currentYear,
+					`future year in previousPeriod for ${it.name}: ${it.previousPeriod} (>${currentYear})`
+				);
+			}
 		}
 		// Guard against active-neighbor mega-tower false positives
 		if (it.formerHonor) {
