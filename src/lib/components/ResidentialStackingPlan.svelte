@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import type { ResidentialProfile, ResidentialUnit, StackingPlanFloor } from '$lib/types';
+	import { isSelfManagedByOwner } from '$lib/buildingViewModel';
 	import { managingAgentHref } from '$lib/managingAgent';
 	import { architectHref } from '$lib/architect';
 	import { cite } from '$lib/cite';
@@ -9,12 +10,18 @@
 		profile,
 		loading = false,
 		buildingAddress: _buildingAddress = '',
-		storefrontSummary = null
+		storefrontSummary = null,
+		isSelfManaged = false,
+		ownerName = null,
+		ownerPortfolioHref = null
 	}: {
 		profile: ResidentialProfile | null;
 		loading?: boolean;
 		buildingAddress?: string;
 		storefrontSummary?: { total: number; vacant: number } | null;
+		isSelfManaged?: boolean;
+		ownerName?: string | null;
+		ownerPortfolioHref?: string | null;
 	} = $props();
 
 	type ViewMode = 'stack' | 'table' | 'sales';
@@ -455,27 +462,55 @@
 			{#if profile.managingAgent?.name || profile.coopIntel?.managingAgent}
 				{@const agentName = (profile.managingAgent?.name || profile.coopIntel?.managingAgent)!}
 				{@const agentOfficer = profile.managingAgent?.boardOfficer || profile.coopIntel?.boardOfficer || null}
+				{@const selfManaged =
+					isSelfManaged ||
+					isSelfManagedByOwner({
+						managingAgentName: agentName,
+						boardOfficer: agentOfficer,
+						ownerName
+					})}
 				{@const agentUrl = managingAgentHref(agentName, { office: profile.managingAgent?.office, bbl: profile.bbl })}
-				<div
-					class="kpi-cell"
-					use:cite={{
-						source: 'hpd_registrations',
-						field: 'Registered managing agent',
-						detail: `${agentName}${profile.managingAgent?.office?.display ? ` · ${profile.managingAgent.office.display}` : ''}${agentOfficer ? ` · Officer: ${agentOfficer}` : ''}`
-					}}
-				>
-					<span class="kpi-label">Managing Agent</span>
-					<a href={agentUrl} class="kpi-val kpi-text kpi-link">
-						{agentName} <span class="kpi-arrow" aria-hidden="true">↗</span>
-					</a>
-					{#if agentOfficer}
-						<span class="kpi-sub">Officer: {agentOfficer}</span>
-					{:else if profile.managingAgent?.contactName}
-						<span class="kpi-sub">Contact: {profile.managingAgent.contactName}</span>
-					{:else}
-						<span class="kpi-sub">View all NYC buildings</span>
-					{/if}
-				</div>
+				{#if selfManaged}
+					<div
+						class="kpi-cell"
+						use:cite={{
+							source: 'hpd_registrations',
+							field: 'Self-managed (HPD registered agent)',
+							detail: `${agentName} is listed on NYC HPD as both building principal and managing agent${profile.managingAgent?.office?.display ? ` · ${profile.managingAgent.office.display}` : ''}`
+						}}
+					>
+						<span class="kpi-label">Management</span>
+						{#if ownerPortfolioHref}
+							<a href={ownerPortfolioHref} class="kpi-val kpi-text kpi-link">
+								Self-managed <span class="kpi-arrow" aria-hidden="true">↗</span>
+							</a>
+						{:else}
+							<strong class="kpi-val kpi-text">Self-managed</strong>
+						{/if}
+						<span class="kpi-sub">{agentName}{ownerPortfolioHref ? ' · Owner portfolio' : ''}</span>
+					</div>
+				{:else}
+					<div
+						class="kpi-cell"
+						use:cite={{
+							source: 'hpd_registrations',
+							field: 'Registered managing agent',
+							detail: `${agentName}${profile.managingAgent?.office?.display ? ` · ${profile.managingAgent.office.display}` : ''}${agentOfficer ? ` · Officer: ${agentOfficer}` : ''}`
+						}}
+					>
+						<span class="kpi-label">Managing Agent</span>
+						<a href={agentUrl} class="kpi-val kpi-text kpi-link">
+							{agentName} <span class="kpi-arrow" aria-hidden="true">↗</span>
+						</a>
+						{#if agentOfficer && agentOfficer.toLowerCase() !== agentName.toLowerCase()}
+							<span class="kpi-sub">Officer: {agentOfficer}</span>
+						{:else if profile.managingAgent?.contactName && profile.managingAgent.contactName.toLowerCase() !== agentName.toLowerCase()}
+							<span class="kpi-sub">Contact: {profile.managingAgent.contactName}</span>
+						{:else}
+							<span class="kpi-sub">View all NYC buildings</span>
+						{/if}
+					</div>
+				{/if}
 			{/if}
 			{#if profile.ownershipKind === 'coop' && storefrontSummary && storefrontSummary.total > 0}
 				<div

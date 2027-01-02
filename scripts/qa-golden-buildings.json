@@ -190,20 +190,23 @@
   },
   {
     "id": "240-w-15-st",
-    "label": "240 W 15th St (A Sanieoff) — Landlord X-Ray drawer surfaces MapPLUTO scale & lazy 24-mo ACRIS financing posture",
+    "label": "240 W 15th St (A Sanieoff) — Self-managed owner collapses into canonical /landlord/[bbl] (no redundant /manager/a-sanieoff link) + X-Ray drawer scale & lazy ACRIS posture",
     "path": "/building/1007640061/240-west-15-street",
     "mustIncludeText": ["240 West 15", "A Sanieoff"],
+    "checkOwnershipTabTexts": ["Self-managed", "Owner portfolio", "Portfolio scale:"],
+    "forbidHrefSubstrings": ["/manager/a-sanieoff"],
     "clickXrayDrawer": true,
     "expectXrayDrawerTexts": ["A Sanieoff", "Portfolio scale:", "sq ft", "Past 24 mo ACRIS", "Citibank"]
   },
   {
     "id": "landlord-sanieoff-240-w-15",
-    "label": "/landlord/1007640061 (A Sanieoff) — Portfolio map, MapPLUTO scale/mix, CEMA-deduplicated ACRIS deals & interactive lender filter",
+    "label": "/landlord/1007640061 (A Sanieoff) — Clean headline, self-managed note (no circular /manager/ link), portfolio map, MapPLUTO scale/mix, CEMA-deduplicated ACRIS deals & interactive lender filter",
     "path": "/landlord/1007640061?owner=240%20WEST%2015TH%20STREET%20LLC",
     "isStaticPage": true,
     "waitForSelector": ".acris-card .deal-row",
     "mustIncludeText": [
       "A Sanieoff",
+      "Self-managed (registered HPD agent)",
       "sq ft",
       "residential units",
       "Portfolio Map",
@@ -215,6 +218,7 @@
       "JustFix Who Owns What"
     ],
     "mustNotIncludeText": ["$42.2M", "standing proudly", "vibrant"],
+    "forbidHrefSubstrings": ["/manager/a-sanieoff"],
     "clickLenderChip": "Citibank"
   },
   {

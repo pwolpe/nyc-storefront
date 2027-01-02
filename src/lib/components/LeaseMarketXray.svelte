@@ -49,6 +49,7 @@
 		recordedLeaseHint?: string | null;
 		managingAgentName?: string | null;
 		managingAgentHref?: string | null;
+		managingAgentLabel?: string;
 		ownerName?: string | null;
 		offMarketHints?: string[];
 		hidePhotoStrip?: boolean;
@@ -85,6 +86,7 @@
 		recordedLeaseHint = null,
 		managingAgentName = null,
 		managingAgentHref = null,
+		managingAgentLabel = 'Manager',
 		ownerName = null,
 		offMarketHints = [],
 		hidePhotoStrip = false,
@@ -920,7 +922,7 @@
 					<div class="lx-outreach">
 						{#if managingAgentName && managingAgentHref}
 							<a href={managingAgentHref} class="lx-out-link primary">
-								Manager: {managingAgentName} →
+								{managingAgentLabel}: {managingAgentName} →
 							</a>
 						{:else if ownerName}
 							<span class="lx-out-owner">Recorded owner: {ownerName}</span>

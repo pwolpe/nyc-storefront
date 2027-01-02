@@ -661,19 +661,71 @@ export function resolveHeroOwnerPrincipal(opts: {
 }
 
 /**
+ * Returns true when the HPD managing agent is the same person or owning LLC as the
+ * building's recorded owner / HPD principal (self-managed), rather than a separate
+ * third-party or standalone management company (e.g. FirstService Residential, Orsid,
+ * GSL Enterprises). Used across hero, Residential card, Lease card, and /landlord/[bbl]
+ * so self-managed owners route to one canonical /landlord/[bbl] portfolio page.
+ */
+export function isSelfManagedByOwner(opts: {
+	managingAgentName: string | null | undefined;
+	entityName?: string | null;
+	ownerName?: string | null;
+	officers?: Array<{ name: string; role?: string }> | null;
+	boardOfficer?: string | null;
+}): boolean {
+	const maFold = foldKey(opts.managingAgentName || '');
+	if (!maFold || maFold.length < 3) return false;
+
+	const candidates: string[] = [];
+	if (opts.boardOfficer) candidates.push(opts.boardOfficer);
+	if (opts.ownerName) candidates.push(opts.ownerName);
+	if (opts.entityName) {
+		const base = opts.entityName.replace(/\s*\([^)]*\)\s*$/, '').trim();
+		if (base) candidates.push(base);
+		candidates.push(opts.entityName);
+	}
+	for (const o of opts.officers ?? []) {
+		if (o?.name) candidates.push(o.name);
+	}
+
+	for (const raw of candidates) {
+		const candFold = foldKey(raw);
+		if (!candFold || candFold.length < 3) continue;
+		if (candFold === maFold) return true;
+	}
+	return false;
+}
+
+/**
  * Decides whether to show "Managed by …" inline in the hero byline.
- * Keeps third-party managing agents visible, but avoids crowding the hero when we already
- * unmasked the LLC's Head Officer AND the managing agent is an in-house contact at the exact
- * same office (still shown in the Ownership & Money tab).
+ * Keeps third-party managing agents visible, but hides self-managed owners and avoids
+ * crowding the hero when we already unmasked the LLC's Head Officer AND the managing
+ * agent is an in-house contact at the exact same office (still shown in Ownership & Money).
  */
 export function shouldShowHeroManagingAgent(opts: {
 	managingAgentName: string | null | undefined;
 	managingAgentOffice?: string | null;
 	ownerOffice?: string | null;
 	hasHeroOwnerPrincipal: boolean;
+	entityName?: string | null;
+	ownerName?: string | null;
+	officers?: Array<{ name: string; role?: string }> | null;
+	boardOfficer?: string | null;
 }): boolean {
 	const ma = (opts.managingAgentName || '').trim();
 	if (!ma) return false;
+	if (
+		isSelfManagedByOwner({
+			managingAgentName: ma,
+			entityName: opts.entityName,
+			ownerName: opts.ownerName,
+			officers: opts.officers,
+			boardOfficer: opts.boardOfficer
+		})
+	) {
+		return false;
+	}
 	if (!opts.hasHeroOwnerPrincipal) return true;
 
 	const maCore = normalizeStreetCoreForCompare(opts.managingAgentOffice);

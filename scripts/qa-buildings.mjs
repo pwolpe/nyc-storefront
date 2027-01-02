@@ -341,6 +341,17 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 				failures.push(`Forbidden text "${forbidden}" appeared in page text`);
 			}
 		}
+		if (Array.isArray(item.forbidHrefSubstrings) && item.forbidHrefSubstrings.length > 0) {
+			const allHrefs = await page.evaluate(() =>
+				Array.from(document.querySelectorAll('a[href]')).map((a) => a.getAttribute('href') || '')
+			);
+			for (const badSub of item.forbidHrefSubstrings) {
+				const hit = allHrefs.find((h) => h.toLowerCase().includes(badSub.toLowerCase()));
+				if (hit) {
+					failures.push(`Forbidden href substring "${badSub}" found in rendered link "${hit}"`);
+				}
+			}
+		}
 		if (Array.isArray(item.mustIncludeAny) && item.mustIncludeAny.length > 0) {
 			const lowerBody = bodyText.toLowerCase();
 			if (!item.mustIncludeAny.some((n) => lowerBody.includes(n.toLowerCase()))) {
@@ -852,6 +863,17 @@ export async function auditCase(browser, baseUrl, item, opts = {}) {
 					for (const bad of ownershipForbids) {
 						if (tabText.toLowerCase().includes(bad.toLowerCase())) {
 							failures.push(`Ownership tab leaked forbidden text "${bad}"`);
+						}
+					}
+					if (Array.isArray(item.forbidHrefSubstrings) && item.forbidHrefSubstrings.length > 0) {
+						const tabHrefs = await page.evaluate(() =>
+							Array.from(document.querySelectorAll('a[href]')).map((a) => a.getAttribute('href') || '')
+						);
+						for (const badSub of item.forbidHrefSubstrings) {
+							const hit = tabHrefs.find((h) => h.toLowerCase().includes(badSub.toLowerCase()));
+							if (hit) {
+								failures.push(`Ownership tab leaked forbidden href "${badSub}" in "${hit}"`);
+							}
 						}
 					}
 				} else {

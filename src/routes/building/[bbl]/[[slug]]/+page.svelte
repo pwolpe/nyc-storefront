@@ -44,6 +44,7 @@
 		formatHpdOfficersSummary,
 		formatLineageStepTenure,
 		isPlaceAddressOnLot,
+		isSelfManagedByOwner,
 		mergeWebFormerTenants,
 		resolveHeroOwnerPrincipal,
 		selectBriefPayloadTenants,
@@ -3424,14 +3425,28 @@
 			: null
 	);
 
-	// Keep hero byline calm: show third-party managing agents inline, but move same-office in-house agents
-	// into Ownership & Money once we've already unmasked the LLC's Head Officer in the hero.
+	const isBuildingSelfManaged = $derived.by(() =>
+		isSelfManagedByOwner({
+			managingAgentName: residentialProfile?.managingAgent?.name ?? residentialProfile?.coopIntel?.managingAgent ?? null,
+			entityName: xray?.entityName ?? null,
+			ownerName: dossier?.ownerName ?? null,
+			officers: xray?.officers ?? null,
+			boardOfficer: residentialProfile?.managingAgent?.boardOfficer ?? residentialProfile?.coopIntel?.boardOfficer ?? null
+		})
+	);
+
+	// Keep hero byline calm: show third-party managing agents inline, but hide self-managed owners and move
+	// same-office in-house agents into Ownership & Money once we've already unmasked the LLC's Head Officer.
 	const showHeroManagingAgent = $derived.by(() =>
 		shouldShowHeroManagingAgent({
 			managingAgentName: residentialProfile?.managingAgent?.name ?? null,
 			managingAgentOffice: residentialProfile?.managingAgent?.office?.display ?? null,
 			ownerOffice: xray?.businessAddress ?? null,
-			hasHeroOwnerPrincipal: Boolean(heroOwnerPrincipal)
+			hasHeroOwnerPrincipal: Boolean(heroOwnerPrincipal),
+			entityName: xray?.entityName ?? null,
+			ownerName: dossier?.ownerName ?? null,
+			officers: xray?.officers ?? null,
+			boardOfficer: residentialProfile?.managingAgent?.boardOfficer ?? residentialProfile?.coopIntel?.boardOfficer ?? null
 		})
 	);
 
@@ -4644,6 +4659,27 @@
 				!/^(unknown|unlisted|n\/a|none|-|city of new york)$/i.test(dossier.ownerName.trim())
 		)
 	);
+
+	const ownerPortfolioHref = $derived(
+		hasLinkableOwner && dossier
+			? `/landlord/${dossier.bbl}?owner=${encodeURIComponent(dossier.ownerName || '')}`
+			: null
+	);
+
+	const leaseOutreach = $derived.by(() => {
+		const ma = residentialProfile?.managingAgent;
+		if (!ma?.name || !dossier) {
+			return { name: null as string | null, href: null as string | null, label: 'Manager' };
+		}
+		if (isBuildingSelfManaged && ownerPortfolioHref) {
+			return { name: ma.name, href: ownerPortfolioHref, label: 'Owner' };
+		}
+		return {
+			name: ma.name,
+			href: managingAgentHref(ma.name, { office: ma.office, bbl: dossier.bbl }),
+			label: 'Manager'
+		};
+	});
 
 	const leaseCardContext = $derived.by(() => {
 		const d = dossier;
@@ -6141,13 +6177,9 @@
 							streetViewSignText={leaseCardContext.windowSignText}
 							streetViewSignDate={leaseCardContext.windowSignDate}
 							recordedLeaseHint={leaseCardContext.recordedLeaseHint}
-							managingAgentName={residentialProfile?.managingAgent?.name ?? null}
-							managingAgentHref={residentialProfile?.managingAgent?.name
-								? managingAgentHref(residentialProfile.managingAgent.name, {
-										office: residentialProfile.managingAgent.office,
-										bbl: dossier.bbl
-									})
-								: null}
+							managingAgentName={leaseOutreach.name}
+							managingAgentHref={leaseOutreach.href}
+							managingAgentLabel={leaseOutreach.label}
 							ownerName={dossier.ownerName ?? null}
 							{offMarketHints}
 							hidePhotoStrip={true}
@@ -6707,13 +6739,9 @@
 							streetViewSignText={leaseCardContext.windowSignText}
 							streetViewSignDate={leaseCardContext.windowSignDate}
 							recordedLeaseHint={leaseCardContext.recordedLeaseHint}
-							managingAgentName={residentialProfile?.managingAgent?.name ?? null}
-							managingAgentHref={residentialProfile?.managingAgent?.name
-								? managingAgentHref(residentialProfile.managingAgent.name, {
-										office: residentialProfile.managingAgent.office,
-										bbl: dossier.bbl
-									})
-								: null}
+							managingAgentName={leaseOutreach.name}
+							managingAgentHref={leaseOutreach.href}
+							managingAgentLabel={leaseOutreach.label}
 							ownerName={dossier.ownerName ?? null}
 							{offMarketHints}
 							hidePhotoStrip={true}
@@ -6732,6 +6760,9 @@
 								loading={residentialLoading}
 								buildingAddress={dossier.address}
 								storefrontSummary={dossier.dofHistory[0] ? { total: dossier.dofHistory[0].total, vacant: dossier.dofHistory[0].vacant } : null}
+								isSelfManaged={isBuildingSelfManaged}
+								ownerName={dossier.ownerName}
+								{ownerPortfolioHref}
 							/>
 						</div>
 					{/if}
@@ -7010,6 +7041,16 @@
 													Office: {xray.businessAddress}
 												</span>
 											{/if}
+											{#if xray.portfolioScale && xray.portfolioScale.totalSqft > 0}
+												<span class="moc-sub" data-cite="mappluto">
+													Portfolio scale: {numFmt(xray.portfolioScale.totalSqft)} sq ft{#if xray.portfolioScale.totalResidentialUnits > 0} · {numFmt(xray.portfolioScale.totalResidentialUnits)} res. units{/if}
+												</span>
+											{/if}
+											{#if isBuildingSelfManaged}
+												<span class="moc-sub" data-cite="hpd_registrations">
+													Management: Self-managed (registered HPD agent)
+												</span>
+											{/if}
 										</div>
 									</div>
 									{#if xray.buildings.filter((b) => !b.isCurrent).length > 0}
@@ -7114,6 +7155,9 @@
 										loading={residentialLoading}
 										buildingAddress={dossier.address}
 										storefrontSummary={dossier.dofHistory[0] ? { total: dossier.dofHistory[0].total, vacant: dossier.dofHistory[0].vacant } : null}
+										isSelfManaged={isBuildingSelfManaged}
+										ownerName={dossier.ownerName}
+										{ownerPortfolioHref}
 									/>
 								</div>
 							{/if}

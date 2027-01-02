@@ -676,6 +676,30 @@ export function rollupLandlordAcris(params: {
 }
 
 /**
+ * Cleans up multi-building HPD Head Officer entity names like
+ * "A Sanieoff (240 West 15th Street LLC)" into { title: "A Sanieoff", seedEntity: "240 West 15th Street LLC" }
+ * when the parenthetical just repeats the seed lot's single-purpose LLC.
+ */
+export function formatPortfolioEntityHeadline(
+	xray: Pick<LandlordXrayResponse, 'entityName' | 'matchedVia' | 'totalBuildings' | 'plutoOwner'>
+): { title: string; seedEntity: string | null } {
+	const raw = (xray.entityName || '').trim();
+	if (!raw) return { title: 'Owner', seedEntity: null };
+	const m = raw.match(/^(.+?)\s*\(([^()]+)\)\s*$/);
+	if (m && xray.matchedVia === 'HPD Head Officer' && xray.totalBuildings >= 2) {
+		const base = m[1].trim();
+		const paren = m[2].trim();
+		const fold = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+		const plutoFold = fold(xray.plutoOwner || '');
+		const parenFold = fold(paren);
+		if (base.length >= 3 && plutoFold && parenFold && (plutoFold === parenFold || plutoFold.includes(parenFold) || parenFold.includes(plutoFold))) {
+			return { title: base, seedEntity: paren };
+		}
+	}
+	return { title: raw, seedEntity: null };
+}
+
+/**
  * Deterministic, strictly factual 1–2 sentence summary for the owner portfolio header.
  * Never uses promotional or flowery language.
  */
@@ -683,12 +707,18 @@ export function buildLandlordPortfolioSummary(
 	xray: Pick<
 		LandlordXrayResponse,
 		'entityName' | 'matchedVia' | 'totalBuildings' | 'totalStorefronts' | 'vacantStorefronts' | 'portfolioScale'
-	>,
+	> & { plutoOwner?: string },
 	acris?: LandlordAcrisResponse | null
 ): string {
 	const scale = xray.portfolioScale ?? null;
 	const bldgCount = xray.totalBuildings;
 	const bldgWord = bldgCount === 1 ? 'building' : 'buildings';
+	const headline = formatPortfolioEntityHeadline({
+		entityName: xray.entityName,
+		matchedVia: xray.matchedVia,
+		totalBuildings: xray.totalBuildings,
+		plutoOwner: xray.plutoOwner ?? ''
+	});
 
 	let locationPhrase = `NYC ${bldgWord}`;
 	if (scale && Object.keys(scale.boroughCounts).length > 0) {
@@ -719,7 +749,7 @@ export function buildLandlordPortfolioSummary(
 		.slice(0, 2)
 		.map((s) => `${s.pct}% ${s.label.toLowerCase()}`);
 
-	let s1 = `${xray.entityName} is linked via ${xray.matchedVia} records to ${bldgCount.toLocaleString('en-US')} ${locationPhrase}`;
+	let s1 = `${headline.title} is linked via ${xray.matchedVia} records to ${bldgCount.toLocaleString('en-US')} ${locationPhrase}`;
 	if (scaleBits.length > 0) {
 		s1 += ` totaling ${scaleBits.join(' and ')}`;
 	}

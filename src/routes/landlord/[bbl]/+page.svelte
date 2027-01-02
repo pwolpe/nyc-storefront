@@ -9,10 +9,11 @@
 	import { numFmt, pct } from '$lib/format';
 	import { managingAgentHref } from '$lib/managingAgent';
 	import { buildingHref } from '$lib/urls';
-	import { formatHpdOfficersSummary } from '$lib/buildingViewModel';
+	import { formatHpdOfficersSummary, isSelfManagedByOwner } from '$lib/buildingViewModel';
 	import {
 		buildLandlordPortfolioSummary,
-		formatCompactMoney
+		formatCompactMoney,
+		formatPortfolioEntityHeadline
 	} from '$lib/landlordPortfolio';
 	import { cite } from '$lib/cite';
 	import type { SourceId } from '$lib/dataSources';
@@ -376,15 +377,29 @@
 		parts.push(`BBL ${b.bbl}`);
 		return parts.join(' · ');
 	}
+	const portfolioHeadline = $derived(
+		xray ? formatPortfolioEntityHeadline(xray) : null
+	);
+
+	const isSelfManaged = $derived(
+		xray
+			? isSelfManagedByOwner({
+					managingAgentName: xray.managingAgent,
+					entityName: xray.entityName,
+					ownerName: xray.plutoOwner,
+					officers: xray.officers
+				})
+			: false
+	);
 </script>
 
 <svelte:head>
-	<title>{xray ? `${xray.entityName} — Owner Portfolio` : ownerParam ? `${ownerParam} — Owner Portfolio` : 'Owner Portfolio'} | NYC Storefront Vacancy</title>
+	<title>{portfolioHeadline ? `${portfolioHeadline.title} — Owner Portfolio` : ownerParam ? `${ownerParam} — Owner Portfolio` : 'Owner Portfolio'} | NYC Storefront Vacancy</title>
 	<meta property="og:url" content="https://nycstorefront.com/landlord/{bbl}" />
-	<meta property="og:title" content="{xray ? xray.entityName : ownerParam || 'Landlord Portfolio'} — NYC Storefront Vacancy" />
+	<meta property="og:title" content="{portfolioHeadline ? portfolioHeadline.title : ownerParam || 'Landlord Portfolio'} — NYC Storefront Vacancy" />
 	<meta property="og:description" content="Linked NYC buildings, storefront vacancy, MapPLUTO portfolio scale, and ACRIS financing &amp; sales activity across public records." />
 	<meta property="og:image" content="https://nycstorefront.com/og-card.png" />
-	<meta name="twitter:title" content="{xray ? xray.entityName : ownerParam || 'Landlord Portfolio'} — NYC Storefront Vacancy" />
+	<meta name="twitter:title" content="{portfolioHeadline ? portfolioHeadline.title : ownerParam || 'Landlord Portfolio'} — NYC Storefront Vacancy" />
 	<meta name="twitter:image" content="https://nycstorefront.com/og-card.png" />
 </svelte:head>
 
@@ -406,7 +421,9 @@
 			<header class="card surface">
 				<div class="head-row">
 					<div class="head-main">
-						<span class="kicker">Owner Portfolio Summary · Matched via {xray.matchedVia}</span>
+						<span class="kicker">
+							Owner Portfolio · Matched via {xray.matchedVia}{#if portfolioHeadline?.seedEntity} · via {portfolioHeadline.seedEntity}{/if}
+						</span>
 						<h1
 							use:cite={{
 								source: xraySrc,
@@ -414,7 +431,7 @@
 								detail: `Resolved from ${xray.matchedVia} for BBL ${bbl} (${xray.plutoOwner})`
 							}}
 						>
-							{xray.entityName}
+							{portfolioHeadline?.title ?? xray.entityName}
 						</h1>
 						{#if officersDisplayLine}
 							<p
@@ -448,23 +465,36 @@
 								Registered office: {xray.businessAddress}
 							</p>
 						{/if}
-						{#if xray.managingAgent && xray.managingAgent.toLowerCase() !== xray.entityName.toLowerCase()}
-							<p class="sub">
-								HPD Managing Agent:
-								<a
-									href={managingAgentHref(xray.managingAgent, { bbl })}
-									class="inline-link"
-									title="View all NYC buildings managed by {xray.managingAgent}"
+						{#if xray.managingAgent}
+							{#if isSelfManaged}
+								<p
+									class="sub"
+									use:cite={{
+										source: 'hpd_registrations',
+										field: 'Self-managed HPD agent',
+										detail: `${xray.managingAgent} is also listed as the building’s HPD managing agent.`
+									}}
 								>
-									{xray.managingAgent} ↗
-								</a>
-							</p>
+									Management: Self-managed (registered HPD agent)
+								</p>
+							{:else}
+								<p class="sub">
+									HPD Managing Agent:
+									<a
+										href={managingAgentHref(xray.managingAgent, { bbl })}
+										class="inline-link"
+										title="View all NYC buildings managed by {xray.managingAgent}"
+									>
+										{xray.managingAgent} ↗
+									</a>
+								</p>
+							{/if}
 						{/if}
 					</div>
 					<div class="actions">
 						<ShareButton
 							compact
-							summary="{xray.entityName}: {xray.vacantStorefronts}/{xray.totalStorefronts} empty NYC storefronts across {xray.totalBuildings} buildings"
+							summary="{portfolioHeadline?.title ?? xray.entityName}: {xray.vacantStorefronts}/{xray.totalStorefronts} empty NYC storefronts across {xray.totalBuildings} buildings"
 						/>
 					</div>
 				</div>

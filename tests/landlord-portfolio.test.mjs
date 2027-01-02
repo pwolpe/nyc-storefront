@@ -5,6 +5,7 @@ import {
 	classifyPlutoBuildingClass,
 	computePortfolioScale,
 	formatCompactMoney,
+	formatPortfolioEntityHeadline,
 	formatPortfolioFinancingPosture,
 	isLikelyLenderName,
 	normalizeLenderName,
@@ -273,3 +274,38 @@ test('buildLandlordPortfolioSummary and formatPortfolioFinancingPosture produce 
 	assert.equal(formatCompactMoney(110000000), '$110M');
 	assert.equal(formatCompactMoney(750000), '$750K');
 });
+
+test('formatPortfolioEntityHeadline strips single-building seed LLC suffix on multi-building HPD Head Officer portfolios', () => {
+	assert.deepEqual(
+		formatPortfolioEntityHeadline({
+			entityName: 'A Sanieoff (240 West 15th Street LLC)',
+			matchedVia: 'HPD Head Officer',
+			totalBuildings: 12,
+			plutoOwner: '240 WEST 15TH STREET LLC'
+		}),
+		{ title: 'A Sanieoff', seedEntity: '240 West 15th Street LLC' }
+	);
+
+	// Keeps umbrella management company parenthetical when distinct from plutoOwner
+	assert.deepEqual(
+		formatPortfolioEntityHeadline({
+			entityName: 'Jane Goldman (GSL Enterprises)',
+			matchedVia: 'HPD Head Officer',
+			totalBuildings: 40,
+			plutoOwner: '61 W 8TH LLC'
+		}),
+		{ title: 'Jane Goldman (GSL Enterprises)', seedEntity: null }
+	);
+
+	// Keeps full name on 1-building portfolios
+	assert.deepEqual(
+		formatPortfolioEntityHeadline({
+			entityName: 'A Sanieoff (240 West 15th Street LLC)',
+			matchedVia: 'HPD Head Officer',
+			totalBuildings: 1,
+			plutoOwner: '240 WEST 15TH STREET LLC'
+		}),
+		{ title: 'A Sanieoff (240 West 15th Street LLC)', seedEntity: null }
+	);
+});
+

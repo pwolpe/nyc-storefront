@@ -16,6 +16,7 @@ import {
 	formatHpdOfficersSummary,
 	formatLineageStepTenure,
 	isPlaceAddressOnLot,
+	isSelfManagedByOwner,
 	mergeWebFormerTenants,
 	resolveHeroOwnerPrincipal,
 	selectBriefPayloadTenants,
@@ -645,5 +646,75 @@ test('formatHpdOfficersSummary formats corporate officers cleanly with titles an
 
 	assert.equal(formatHpdOfficersSummary([]), null);
 });
+
+test('isSelfManagedByOwner detects self-managed owners while preserving third-party and separate management firms', () => {
+	// 240 W 15th St: A Sanieoff is both HPD HeadOfficer and HPD Agent
+	assert.equal(
+		isSelfManagedByOwner({
+			managingAgentName: 'A Sanieoff',
+			entityName: 'A Sanieoff (240 West 15th Street LLC)',
+			ownerName: '240 WEST 15TH STREET LLC',
+			officers: [{ name: 'A Sanieoff', role: 'Head Officer' }],
+			boardOfficer: 'A Sanieoff'
+		}),
+		true
+	);
+
+	// Works from boardOfficer alone even before xray resolves
+	assert.equal(
+		isSelfManagedByOwner({
+			managingAgentName: 'A Sanieoff',
+			boardOfficer: 'A Sanieoff'
+		}),
+		true
+	);
+
+	// Works when owning LLC lists itself as managing agent
+	assert.equal(
+		isSelfManagedByOwner({
+			managingAgentName: '240 West 15th Street LLC',
+			ownerName: '240 WEST 15TH STREET LLC'
+		}),
+		true
+	);
+
+	// 61A W 8th St: separate management firm (GSL Enterprises) for Jane Goldman -> NOT self-managed
+	assert.equal(
+		isSelfManagedByOwner({
+			managingAgentName: 'GSL Enterprises',
+			entityName: 'Jane Goldman (GSL Enterprises)',
+			ownerName: '61 W 8TH LLC',
+			officers: [
+				{ name: 'Jane Goldman', role: 'Head Officer' },
+				{ name: 'Louisa Little', role: 'Officer' }
+			],
+			boardOfficer: 'Jane Goldman'
+		}),
+		false
+	);
+
+	// Third-party managing agent (FirstService Residential) -> NOT self-managed
+	assert.equal(
+		isSelfManagedByOwner({
+			managingAgentName: 'FirstService Residential',
+			ownerName: '214 WEST 15TH CONDOMINIUM',
+			boardOfficer: 'Alex Smith'
+		}),
+		false
+	);
+
+	// shouldShowHeroManagingAgent suppresses self-managed owner even if offices differ or hero principal is unset
+	assert.equal(
+		shouldShowHeroManagingAgent({
+			managingAgentName: 'A Sanieoff',
+			managingAgentOffice: 'PO Box 123, NY 10001',
+			ownerOffice: '38 West 31st Street, NY 10001',
+			hasHeroOwnerPrincipal: false,
+			boardOfficer: 'A Sanieoff'
+		}),
+		false
+	);
+});
+
 
 
