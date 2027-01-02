@@ -1,7 +1,14 @@
-import http from 'node:http';
+import { createRequire } from 'node:module';
 import process from 'node:process';
 import { handler } from './build/handler.js';
 import { hasCacheControlHeader, staticCacheControlForPath } from './server-headers.mjs';
+
+// Load node:http through CJS require so OpenTelemetry's http instrumentation
+// wraps http.createServer without registering import-in-the-middle's ESM hook
+// (which breaks Svelte 5 SSR live bindings like `ssr_context` on Node 26).
+const require = createRequire(import.meta.url);
+/** @type {typeof import('node:http')} */
+const http = require('node:http');
 
 const host = process.env.HOST || '0.0.0.0';
 const port = Number(process.env.PORT || 3000);

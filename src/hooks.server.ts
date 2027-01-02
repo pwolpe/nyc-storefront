@@ -8,7 +8,7 @@ const COMPRESSIBLE_CT_RE = /^(?:text\/(?:html|plain|css|javascript|xml|csv)|appl
 export const handle: Handle = async ({ event, resolve }) => {
 	const start = performance.now();
 	const activeSpan = trace.getActiveSpan();
-	if (activeSpan && event.route.id) {
+	if (!event.isSubRequest && activeSpan && event.route.id) {
 		activeSpan.setAttribute('http.route', event.route.id);
 		activeSpan.updateName(`${event.request.method} ${event.route.id}`);
 	}
