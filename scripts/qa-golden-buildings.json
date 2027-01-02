@@ -117,7 +117,7 @@
     "path": "/building/1005720010/61a-w-8th-st?tenant=Shmone",
     "mustIncludeText": [
       "Shmone",
-      "(Jane Goldman)",
+      "Jane Goldman",
       "Converted rental",
       "Rental · 14 of 16 rent-stabilized",
       "Bldg deed 2001 · $3.11M mtge",
@@ -190,23 +190,25 @@
   },
   {
     "id": "240-w-15-st",
-    "label": "240 W 15th St (A Sanieoff) — Self-managed owner collapses into canonical /landlord/[bbl] (no redundant /manager/a-sanieoff link) + X-Ray drawer scale & lazy ACRIS posture",
+    "label": "240 W 15th St (A Sanieoff) — Unmasked hero owner, 1-row Owner Strip with nearby count, self-managed collapse (no /manager/a-sanieoff), and X-Ray drawer nearby siblings + lazy ACRIS posture",
     "path": "/building/1007640061/240-west-15-street",
-    "mustIncludeText": ["240 West 15", "A Sanieoff"],
+    "mustIncludeText": ["240 West 15", "A Sanieoff", "within 0.5 mi", "Nearby & debt", "Full portfolio"],
     "checkOwnershipTabTexts": ["Self-managed", "Owner portfolio", "Portfolio scale:"],
     "forbidHrefSubstrings": ["/manager/a-sanieoff"],
     "clickXrayDrawer": true,
-    "expectXrayDrawerTexts": ["A Sanieoff", "Portfolio scale:", "sq ft", "Past 24 mo ACRIS", "Citibank"]
+    "expectXrayDrawerTexts": ["A Sanieoff", "Portfolio scale:", "sq ft", "Past 24 mo ACRIS", "Citibank", "mi · Manhattan"]
   },
   {
     "id": "landlord-sanieoff-240-w-15",
-    "label": "/landlord/1007640061 (A Sanieoff) — Clean headline, self-managed note (no circular /manager/ link), portfolio map, MapPLUTO scale/mix, CEMA-deduplicated ACRIS deals & interactive lender filter",
+    "label": "/landlord/1007640061 (A Sanieoff) — Clean headline, self-managed note (no circular /manager/ link), Open HPD Violations, portfolio map, MapPLUTO scale/mix, CEMA-deduplicated ACRIS deals & interactive lender filter",
     "path": "/landlord/1007640061?owner=240%20WEST%2015TH%20STREET%20LLC",
     "isStaticPage": true,
     "waitForSelector": ".acris-card .deal-row",
     "mustIncludeText": [
       "A Sanieoff",
       "Self-managed (registered HPD agent)",
+      "Open HPD Violations:",
+      "Class C",
       "sq ft",
       "residential units",
       "Portfolio Map",

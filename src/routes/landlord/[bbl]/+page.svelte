@@ -567,7 +567,7 @@
 					</div>
 				</div>
 
-				{#if (xray.portfolioScale && xray.portfolioScale.categoryShares.length > 0) || xray.hpdLitigation}
+				{#if (xray.portfolioScale && xray.portfolioScale.categoryShares.length > 0) || xray.hpdLitigation || xray.hpdViolations}
 					<div class="mix-strip">
 						{#if xray.portfolioScale}
 							{#each xray.portfolioScale.categoryShares as share (share.category)}
@@ -575,6 +575,16 @@
 									{share.label} <b>{share.pct}%</b> ({share.count})
 								</span>
 							{/each}
+						{/if}
+						{#if xray.hpdViolations}
+							<span
+								class="mix-chip"
+								class:warn={xray.hpdViolations.classC > 0}
+								data-cite="hpd_violations"
+								data-cite-field="Open NYC HPD Housing Maintenance Code violations across portfolio"
+							>
+								Open HPD Violations: <b>{numFmt(xray.hpdViolations.classC)} Class C</b> · {numFmt(xray.hpdViolations.total)} total
+							</span>
 						{/if}
 						{#if xray.hpdLitigation}
 							<span

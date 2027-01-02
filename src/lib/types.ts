@@ -848,10 +848,27 @@ export interface LandlordXrayResponse {
 		open: number;
 		judgements: number;
 	} | null;
+	hpdViolations?: {
+		total: number;
+		classA: number;
+		classB: number;
+		classC: number;
+	} | null;
 	managingAgent?: string | null;
 	officers?: LandlordOfficer[];
 	portfolioOfficers?: LandlordOfficer[];
 	portfolioScale?: LandlordPortfolioScale | null;
+}
+
+export interface LandlordOwnerSearchHit {
+	name: string;
+	roleLabel: string;
+	zip: string | null;
+	buildingCount: number;
+	sampleBbl: string;
+	sampleAddress: string | null;
+	href: string;
+	score: number;
 }
 
 export interface ManagingAgentOffice {

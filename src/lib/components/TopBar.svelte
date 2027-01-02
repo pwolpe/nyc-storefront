@@ -5,6 +5,7 @@
 		ClustersFile,
 		ClusterProps,
 		ClusterShard,
+		LandlordOwnerSearchHit,
 		ManagingAgentSearchHit,
 		SegmentSummary
 	} from '$lib/types';
@@ -26,6 +27,7 @@
 		normalizeNycAddressTypos
 	} from '$lib/searchRescue';
 	import { parseManagerSearchQuery } from '$lib/managingAgent';
+	import { parseOwnerSearchQuery } from '$lib/landlordPortfolio';
 	import { withLens, type MapLens } from '$lib/lens';
 	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 
@@ -97,6 +99,8 @@
 	let bizCorrectedQuery = $state<string | null>(null);
 	let managerHits = $state<ManagingAgentSearchHit[]>([]);
 	let mgrHitsQuery = $state('');
+	let ownerHits = $state<LandlordOwnerSearchHit[]>([]);
+	let ownerHitsQuery = $state('');
 	let aiLoading = $state(false);
 	let aiAnswer = $state('');
 	let aiResults = $state<AiResultItem[]>([]);
@@ -115,6 +119,8 @@
 	let bizAbort: AbortController | null = null;
 	let mgrTimer: ReturnType<typeof setTimeout> | null = null;
 	let mgrAbort: AbortController | null = null;
+	let ownerTimer: ReturnType<typeof setTimeout> | null = null;
+	let ownerAbort: AbortController | null = null;
 
 	const EXAMPLE_PROMPTS = [
 		'Where are 2026 commercial evictions & closings spiking?',
@@ -358,13 +364,71 @@
 		};
 	});
 
+	// Debounced live NYC HPD Owner / Landlord search (/api/owner-search)
+	$effect(() => {
+		const q = query.trim();
+		if (ownerTimer) clearTimeout(ownerTimer);
+		if (ownerAbort) ownerAbort.abort();
+
+		if (
+			q.length < 3 ||
+			looksLikePureStreetAddress(q) ||
+			looksLikeQuestion(q) ||
+			parseOwnerSearchQuery(q).kind === 'skip'
+		) {
+			ownerHits = [];
+			ownerHitsQuery = '';
+			return;
+		}
+
+		ownerTimer = setTimeout(async () => {
+			ownerAbort = new AbortController();
+			try {
+				const res = await fetch(`/api/owner-search?q=${encodeURIComponent(q)}`, {
+					signal: ownerAbort.signal
+				});
+				if (!res.ok) return;
+				const parsed = (await res.json()) as { hits?: LandlordOwnerSearchHit[] };
+				if (!ownerAbort.signal.aborted) {
+					ownerHits = Array.isArray(parsed.hits) ? parsed.hits : [];
+					ownerHitsQuery = q;
+				}
+			} catch {
+				// ignore aborted or network error
+			}
+		}, 200);
+
+		return () => {
+			if (ownerTimer) clearTimeout(ownerTimer);
+			if (ownerAbort) ownerAbort.abort();
+		};
+	});
+
+	// Hide duplicate self-managed individual hits from Managing Agents when the exact same person is already in Owners
+	const visibleManagerHits = $derived.by(() => {
+		if (ownerHits.length === 0) return managerHits;
+		const ownerKeys = new Set(
+			ownerHits.map((o) => o.name.toLowerCase().replace(/[^a-z0-9]/g, ''))
+		);
+		return managerHits.filter(
+			(m) => !ownerKeys.has(m.name.toLowerCase().replace(/[^a-z0-9]/g, ''))
+		);
+	});
+
 	const prioritizeManagers = $derived.by(() => {
-		if (managerHits.length === 0) return false;
+		if (visibleManagerHits.length === 0) return false;
 		const parsed = parseManagerSearchQuery(query.trim());
 		if (parsed.isUrl || parsed.hasPmIntent) return true;
-		const topMgr = managerHits[0]?.score ?? 0;
+		const topMgr = visibleManagerHits[0]?.score ?? 0;
 		const topBiz = bizHits[0]?.score ?? 0;
 		return topMgr >= 95 && topMgr >= topBiz;
+	});
+
+	const prioritizeOwners = $derived.by(() => {
+		if (ownerHits.length === 0) return false;
+		const topOwner = ownerHits[0]?.score ?? 0;
+		const topBiz = bizHits[0]?.score ?? 0;
+		return topOwner >= 92 && topOwner >= topBiz;
 	});
 
 	function findClusterForCoord(lng: number, lat: number) {
@@ -555,7 +619,8 @@
 		const isPureAddress = looksLikePureStreetAddress(q);
 		const freshGeo = geoHitsQuery === q ? geoHits : [];
 		const freshBiz = bizHitsQuery === q ? bizHits : [];
-		const freshMgr = mgrHitsQuery === q ? managerHits : [];
+		const freshMgr = mgrHitsQuery === q ? visibleManagerHits : [];
+		const freshOwner = ownerHitsQuery === q ? ownerHits : [];
 
 		// If we already have a fresh address match for a pure street address, jump straight to it
 		if (isPureAddress && freshGeo.length > 0) {
@@ -566,6 +631,20 @@
 			} finally {
 				searching = false;
 			}
+			return;
+		}
+
+		// Strong HPD owner / landlord match (e.g. "Abraham Sanieoff", "Sanieoff", "Jane Goldman")
+		if (
+			!isPureAddress &&
+			freshOwner.length > 0 &&
+			freshOwner[0].score >= 88 &&
+			freshBiz.length === 0 &&
+			localClusters.length === 0
+		) {
+			const targetHref = freshOwner[0].href;
+			closeSearch();
+			await goto(targetHref);
 			return;
 		}
 
@@ -699,6 +778,8 @@
 		bizHitsQuery = '';
 		managerHits = [];
 		mgrHitsQuery = '';
+		ownerHits = [];
+		ownerHitsQuery = '';
 		aiAnswer = '';
 		aiResults = [];
 		aiError = '';
@@ -781,9 +862,21 @@
 				});
 			}
 		}
+		const pushOwners = () => {
+			for (let i = 0; i < ownerHits.length; i++) {
+				const hit = ownerHits[i];
+				items.push({
+					id: `owner:${i}`,
+					run: async () => {
+						closeSearch();
+						await goto(hit.href);
+					}
+				});
+			}
+		};
 		const pushManagers = () => {
-			for (let i = 0; i < managerHits.length; i++) {
-				const hit = managerHits[i];
+			for (let i = 0; i < visibleManagerHits.length; i++) {
+				const hit = visibleManagerHits[i];
 				items.push({
 					id: `mgr:${i}`,
 					run: async () => {
@@ -800,13 +893,11 @@
 				items.push({ id: navId, run: () => selectBizHit(hit, navId) });
 			}
 		};
-		if (prioritizeManagers) {
-			pushManagers();
-			pushBusinesses();
-		} else {
-			pushBusinesses();
-			pushManagers();
-		}
+		if (prioritizeOwners) pushOwners();
+		if (prioritizeManagers) pushManagers();
+		pushBusinesses();
+		if (!prioritizeOwners) pushOwners();
+		if (!prioritizeManagers) pushManagers();
 		for (let i = 0; i < geoHits.length; i++) {
 			const hit = geoHits[i];
 			const navId = `geo:${i}`;
@@ -933,7 +1024,8 @@
 	const showDropdown = $derived(
 		open &&
 			(query.trim().length === 0 ||
-				managerHits.length > 0 ||
+				ownerHits.length > 0 ||
+				visibleManagerHits.length > 0 ||
 				bizHits.length > 0 ||
 				localClusters.length > 0 ||
 				geoHits.length > 0 ||
@@ -1229,11 +1321,41 @@
 							</div>
 						{/if}
 
+						<!-- Live NYC HPD Owners / Landlords (prioritized when query is an owner name or LLC) -->
+						{#if ownerHits.length > 0 && prioritizeOwners}
+							<div class="drop-sec">
+								<div class="drop-kicker">Owners &amp; Landlords · NYC HPD</div>
+								{#each ownerHits as hit, i}
+									{@const navId = `owner:${i}`}
+									<a
+										href={hit.href}
+										role="option"
+										aria-selected={activeNavId === navId}
+										data-nav-id={navId}
+										class="drop-row"
+										class:active={activeNavId === navId}
+										onmouseenter={() => setActiveById(navId)}
+										onclick={() => closeSearch()}
+									>
+										<div class="dr-copy">
+											<strong>{hit.name}</strong>
+											<span>
+												{hit.buildingCount} HPD {hit.buildingCount === 1 ? 'building' : 'buildings'}{#if hit.sampleAddress}{' · e.g. '}{hit.sampleAddress}{/if}{#if hit.zip}{' · '}{hit.zip}{/if}
+											</span>
+										</div>
+										<span class="dr-badge mgr-badge">
+											{activeNavId === navId ? '↵' : 'Owner'}
+										</span>
+									</a>
+								{/each}
+							</div>
+						{/if}
+
 						<!-- Live NYC HPD Managing Agents (prioritized when query looks like a PM firm or URL) -->
-						{#if managerHits.length > 0 && prioritizeManagers}
+						{#if visibleManagerHits.length > 0 && prioritizeManagers}
 							<div class="drop-sec">
 								<div class="drop-kicker">Managing Agents · NYC HPD</div>
-								{#each managerHits as hit, i}
+								{#each visibleManagerHits as hit, i}
 									{@const navId = `mgr:${i}`}
 									<a
 										href={hit.href}
@@ -1325,11 +1447,41 @@
 							</div>
 						{/if}
 
+						<!-- Live NYC HPD Owners / Landlords (when businesses rank first) -->
+						{#if ownerHits.length > 0 && !prioritizeOwners}
+							<div class="drop-sec">
+								<div class="drop-kicker">Owners &amp; Landlords · NYC HPD</div>
+								{#each ownerHits as hit, i}
+									{@const navId = `owner:${i}`}
+									<a
+										href={hit.href}
+										role="option"
+										aria-selected={activeNavId === navId}
+										data-nav-id={navId}
+										class="drop-row"
+										class:active={activeNavId === navId}
+										onmouseenter={() => setActiveById(navId)}
+										onclick={() => closeSearch()}
+									>
+										<div class="dr-copy">
+											<strong>{hit.name}</strong>
+											<span>
+												{hit.buildingCount} HPD {hit.buildingCount === 1 ? 'building' : 'buildings'}{#if hit.sampleAddress}{' · e.g. '}{hit.sampleAddress}{/if}{#if hit.zip}{' · '}{hit.zip}{/if}
+											</span>
+										</div>
+										<span class="dr-badge mgr-badge">
+											{activeNavId === navId ? '↵' : 'Owner'}
+										</span>
+									</a>
+								{/each}
+							</div>
+						{/if}
+
 						<!-- Live NYC HPD Managing Agents (when businesses/neighborhoods rank first) -->
-						{#if managerHits.length > 0 && !prioritizeManagers}
+						{#if visibleManagerHits.length > 0 && !prioritizeManagers}
 							<div class="drop-sec">
 								<div class="drop-kicker">Managing Agents · NYC HPD</div>
-								{#each managerHits as hit, i}
+								{#each visibleManagerHits as hit, i}
 									{@const navId = `mgr:${i}`}
 									<a
 										href={hit.href}

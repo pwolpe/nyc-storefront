@@ -120,9 +120,10 @@
 					<div class="pillar">
 						<strong>Landlord X-Ray &amp; Building Health</strong>
 						<p>
-							Trace linked ownership and <a href="/manager">managing-agent portfolios</a> via HPD
-							&amp; NYS DOS with interactive portfolio maps, MapPLUTO scale/mix, and portfolio-wide
-							ACRIS sales, CEMA-deduplicated refinancings &amp; primary lenders; inspect recorded
+							Search any owner or <a href="/manager">managing agent</a> by name to trace linked
+							NYC holdings via HPD &amp; NYS DOS with nearby-block footprint counts, interactive
+							portfolio maps, MapPLUTO scale/mix, open HPD violations, and portfolio-wide ACRIS
+							sales, CEMA-deduplicated refinancings &amp; primary lenders; inspect recorded
 							commercial leases, active storefront work permits &amp; pre-permit DOB filings,
 							condo/co-op floor-by-line stacking plans, rent-stabilization history, energy grades,
 							façade safety, sidewalk sheds, and Council District scorecards.

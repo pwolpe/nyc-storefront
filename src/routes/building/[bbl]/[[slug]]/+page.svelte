@@ -94,7 +94,12 @@
 		warmBuilding,
 		xrayClientCache
 	} from '$lib/clientCache';
-	import { formatPortfolioFinancingPosture } from '$lib/landlordPortfolio';
+	import {
+		computeNearbyPortfolioBuildings,
+		formatPortfolioEntityHeadline,
+		formatPortfolioFinancingPosture,
+		formatShortMiles
+	} from '$lib/landlordPortfolio';
 	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import {
@@ -4681,6 +4686,27 @@
 		};
 	});
 
+	const ownerHeadline = $derived(xray ? formatPortfolioEntityHeadline(xray) : null);
+
+	const nearbyPortfolio = $derived.by(() => {
+		if (!xray || !dossier || xray.totalBuildings < 2) return null;
+		return computeNearbyPortfolioBuildings({
+			seedBbl: dossier.bbl,
+			seedLat: dossier.lat,
+			seedLng: dossier.lng,
+			seedBorough: dossier.borough,
+			buildings: xray.buildings,
+			otherBuildings: xray.otherBuildings,
+			buildHref: (id, address) => buildingHref(id, { address })
+		});
+	});
+
+	// Show the 1-row Owner & Footprint Strip automatically below the Field Note on building-wide views,
+	// while keeping tenant/space restaurant spotlights focused on the storefront.
+	const showOwnerStrip = $derived(
+		Boolean(hasInterestingXray && xray && !isTenantScopedView && !isSpaceScopedView)
+	);
+
 	const leaseCardContext = $derived.by(() => {
 		const d = dossier;
 		if (!d) {
@@ -5150,6 +5176,121 @@
 			</section>
 			<div class="skel strip surface"></div>
 		{:else if dossier}
+			{#snippet xrayDrawerBlock()}
+				{#if xray && dossier}
+					{@const drawerSiblings = nearbyPortfolio?.siblings ?? []}
+					<div class="xray-drawer" role="region" aria-label="Landlord portfolio X-Ray">
+						<div class="xr-head">
+							<div class="xr-entity">
+								<span class="xr-kicker">LANDLORD X-RAY · {xray.matchedVia.toUpperCase()}</span>
+								<strong
+									use:cite={{
+										source: xraySourceId,
+										field: xray.matchedVia,
+										detail: `Resolved via ${xray.matchedVia} for BBL ${dossier.bbl} (${xray.plutoOwner})`
+									}}
+								>
+									{ownerHeadline?.title ?? xray.entityName}
+								</strong>
+								{#if hpdOfficersSummary}
+									<span
+										class="xr-addr"
+										use:cite={{
+											source: 'hpd_registrations',
+											field: 'Registered LLC officers (HPD)',
+											detail: 'Named corporate officers/principals on the building’s annual NYC HPD registration (distinct from the managing agent; HPD does not publish equity ownership percentages).'
+										}}
+									>
+										HPD Officers: {hpdOfficersSummary}
+									</span>
+								{/if}
+								{#if xray.businessAddress}
+									<span
+										class="xr-addr"
+										use:cite={{
+											source:
+												xray.businessAddressSource === 'nys_dos'
+													? 'nys_dos'
+													: xray.businessAddressSource === 'hpd'
+														? 'hpd_registrations'
+														: xraySourceId,
+											field: 'Registered business address',
+											detail:
+												xray.businessAddressSource === 'nys_dos'
+													? 'Service-of-process address filed with NYS Dept. of State'
+													: `Business office address filed via ${xray.matchedVia}`
+										}}
+									>
+										Registered office: {xray.businessAddress}
+									</span>
+								{/if}
+								{#if xray.portfolioScale && xray.portfolioScale.totalSqft > 0}
+									<span class="xr-addr" data-cite="mappluto">
+										Portfolio scale: {numFmt(xray.portfolioScale.totalSqft)} sq ft{#if xray.portfolioScale.totalResidentialUnits > 0}{' · '}{numFmt(xray.portfolioScale.totalResidentialUnits)} res. units{/if}{#if xray.portfolioScale.categoryShares.length > 0}{' · '}{xray.portfolioScale.categoryShares.slice(0, 2).map((s) => `${s.label} ${s.pct}%`).join(', ')}{/if}
+									</span>
+								{/if}
+								{#if xrayFinancingPosture}
+									<span class="xr-addr" data-cite="acris">
+										{xrayFinancingPosture}
+									</span>
+								{/if}
+								<a
+									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
+									class="xr-full-link"
+								>
+									Open full owner portfolio →
+								</a>
+							</div>
+							{#if xray.totalStorefronts > 0}
+								<div class="xr-stat">
+									<b class:hot={xray.vacantStorefronts / xray.totalStorefronts >= 0.16}>
+										{pct(xray.vacantStorefronts / xray.totalStorefronts, 0)}
+									</b>
+									<span>{xray.vacantStorefronts}/{xray.totalStorefronts} storefronts empty</span>
+								</div>
+							{/if}
+						</div>
+
+						{#if drawerSiblings.length > 0}
+							<div class="xr-list">
+								{#each drawerSiblings.slice(0, 10) as b (b.bbl)}
+									{@const distLabel = formatShortMiles(b.distanceMiles)}
+									<a
+										href={b.href}
+										class="xr-row"
+										onmouseenter={() => warmBuilding(b.bbl)}
+									>
+										<div class="xr-b-info">
+											<strong>{b.address}</strong>
+											<span>
+												{#if distLabel}{distLabel}{' · '}{/if}{b.borough}{#if b.residentialUnits && b.residentialUnits > 0}{' · '}{b.residentialUnits} units{/if}
+											</span>
+										</div>
+										<div class="xr-b-stat">
+											{#if b.total > 0}
+												<span class="xr-badge" class:vac={b.vacant > 0}>
+													{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
+												</span>
+												{#if b.vacantYears >= 2}
+													<span class="xr-yr">{b.vacantYears}y</span>
+												{/if}
+											{:else}
+												<span class="xr-badge res">Linked</span>
+											{/if}
+											<span class="xr-go">→</span>
+										</div>
+									</a>
+								{/each}
+							</div>
+						{:else}
+							<p class="xr-empty">
+								Linked across {xray.totalBuildings} NYC HPD buildings.
+							</p>
+						{/if}
+					</div>
+				{/if}
+			{/snippet}
+
 			<!-- Top Nav Strip: Back to Block + Door-to-Door Sidewalk Stepper -->
 			<nav class="bldg-nav-bar" aria-label="Block and adjacent buildings">
 				<a href={currentBlockUrl} class="back-link" title="Back to block elevation (↑)">
@@ -5614,9 +5755,40 @@
 					<span class="sep">·</span>
 					<span>
 						Owner:
-						{#if hasLinkableOwner}
+						{#if heroOwnerPrincipal}
+							{#if ownerPortfolioHref}
+								<a
+									href={ownerPortfolioHref}
+									class="owner-link owner-principal"
+									use:cite={{
+										source: 'hpd_registrations',
+										field: heroOwnerPrincipal.role,
+										detail: heroOwnerPrincipal.citationDetail
+									}}
+								>
+									<strong>{heroOwnerPrincipal.name}</strong> ↗
+								</a>
+							{:else}
+								<strong
+									class="owner-principal"
+									use:cite={{
+										source: 'hpd_registrations',
+										field: heroOwnerPrincipal.role,
+										detail: heroOwnerPrincipal.citationDetail
+									}}
+								>
+									{heroOwnerPrincipal.name}
+								</strong>
+							{/if}
+							<span
+								class="owner-llc-sub"
+								use:cite={{ source: 'mappluto', field: 'ownername', detail: `Recorded lot owner for BBL ${dossier.bbl}` }}
+							>
+								({dossier.ownerName})
+							</span>
+						{:else if ownerPortfolioHref}
 							<a
-								href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
+								href={ownerPortfolioHref}
 								class="owner-link"
 								use:cite={{ source: 'mappluto', field: 'ownername', detail: `Recorded lot owner for BBL ${dossier.bbl}` }}
 							>
@@ -5624,18 +5796,6 @@
 							</a>
 						{:else}
 							<strong use:cite={{ source: 'mappluto', field: 'ownername' }}>{dossier.ownerName}</strong>
-						{/if}
-						{#if heroOwnerPrincipal}
-							<span
-								class="owner-principal"
-								use:cite={{
-									source: 'hpd_registrations',
-									field: heroOwnerPrincipal.role,
-									detail: heroOwnerPrincipal.citationDetail
-								}}
-							>
-								({heroOwnerPrincipal.name})
-							</span>
 						{/if}
 					</span>
 					{#if showHeroManagingAgent && residentialProfile?.managingAgent?.name}
@@ -5656,7 +5816,7 @@
 							</a>
 						</span>
 					{/if}
-					{#if hasInterestingXray && xray}
+					{#if hasInterestingXray && xray && !showOwnerStrip}
 						<button
 							type="button"
 							class="xray-pill"
@@ -5665,14 +5825,11 @@
 							onclick={() => (xrayOpen = !xrayOpen)}
 							use:cite={{
 								sources: ['hpd_registrations', 'nys_dos', 'dof_storefronts'],
-								detail: `Portfolio linked to ${xray.entityName} via ${xray.matchedVia}`
+								detail: `Portfolio linked to ${ownerHeadline?.title ?? xray.entityName} via ${xray.matchedVia}`
 							}}
 						>
 							<span>
-								Portfolio: {xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'bldg' : 'bldgs'}
-								{#if xray.totalStorefronts > 0}
-									· {xray.vacantStorefronts}/{xray.totalStorefronts} empty
-								{/if}
+								{xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'bldg' : 'bldgs'}{#if nearbyPortfolio && nearbyPortfolio.nearbyCount >= 2}{' · '}{nearbyPortfolio.nearbyCount} nearby{:else if xray.totalStorefronts > 0}{' · '}{xray.vacantStorefronts}/{xray.totalStorefronts} empty{/if}
 							</span>
 							<span class="xr-caret">{xrayOpen ? '▴' : '▾'}</span>
 						</button>
@@ -5706,119 +5863,8 @@
 					</div>
 				{/if}
 
-				{#if xrayOpen && xray}
-					<div class="xray-drawer" role="region" aria-label="Landlord portfolio X-Ray">
-						<div class="xr-head">
-							<div class="xr-entity">
-								<span class="xr-kicker">LANDLORD X-RAY · {xray.matchedVia.toUpperCase()}</span>
-								<strong
-									use:cite={{
-										source: xraySourceId,
-										field: xray.matchedVia,
-										detail: `Resolved via ${xray.matchedVia} for BBL ${dossier.bbl} (${xray.plutoOwner})`
-									}}
-								>
-									{xray.entityName}
-								</strong>
-								{#if hpdOfficersSummary}
-									<span
-										class="xr-addr"
-										use:cite={{
-											source: 'hpd_registrations',
-											field: 'Registered LLC officers (HPD)',
-											detail: 'Named corporate officers/principals on the building’s annual NYC HPD registration (distinct from the managing agent; HPD does not publish equity ownership percentages).'
-										}}
-									>
-										HPD Officers: {hpdOfficersSummary}
-									</span>
-								{/if}
-								{#if xray.businessAddress}
-									<span
-										class="xr-addr"
-										use:cite={{
-											source:
-												xray.businessAddressSource === 'nys_dos'
-													? 'nys_dos'
-													: xray.businessAddressSource === 'hpd'
-														? 'hpd_registrations'
-														: xraySourceId,
-											field: 'Registered business address',
-											detail:
-												xray.businessAddressSource === 'nys_dos'
-													? 'Service-of-process address filed with NYS Dept. of State'
-													: `Business office address filed via ${xray.matchedVia}`
-										}}
-									>
-										Registered office: {xray.businessAddress}
-									</span>
-								{/if}
-								{#if xray.portfolioScale && xray.portfolioScale.totalSqft > 0}
-									<span class="xr-addr" data-cite="mappluto">
-										Portfolio scale: {numFmt(xray.portfolioScale.totalSqft)} sq ft{#if xray.portfolioScale.totalResidentialUnits > 0} · {numFmt(xray.portfolioScale.totalResidentialUnits)} res. units{/if}{#if xray.portfolioScale.categoryShares.length > 0} · {xray.portfolioScale.categoryShares.slice(0, 2).map((s) => `${s.label} ${s.pct}%`).join(', ')}{/if}
-									</span>
-								{/if}
-								{#if xrayFinancingPosture}
-									<span class="xr-addr" data-cite="acris">
-										{xrayFinancingPosture}
-									</span>
-								{/if}
-								<a
-									href="/landlord/{dossier.bbl}?owner={encodeURIComponent(dossier.ownerName || '')}"
-									class="xr-full-link"
-								>
-									Open full owner portfolio →
-								</a>
-							</div>
-							{#if xray.totalStorefronts > 0}
-								<div class="xr-stat">
-									<b class:hot={xray.vacantStorefronts / xray.totalStorefronts >= 0.16}>
-										{pct(xray.vacantStorefronts / xray.totalStorefronts, 0)}
-									</b>
-									<span>{xray.vacantStorefronts}/{xray.totalStorefronts} storefronts empty</span>
-								</div>
-							{/if}
-						</div>
-
-						{#if xray.buildings.length > 0}
-							<div class="xr-list">
-								{#each (xray?.buildings ?? []).slice(0, 12) as b}
-									{#if b.href}
-										<a href={b.href} class="xr-row">
-											<div class="xr-b-info">
-												<strong>{b.address}</strong>
-												<span>{b.borough}</span>
-											</div>
-											<div class="xr-b-stat">
-												<span class="xr-badge" class:vac={b.vacant > 0}>
-													{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
-												</span>
-												{#if b.vacantYears >= 2}
-													<span class="xr-yr">{b.vacantYears}y</span>
-												{/if}
-												<span class="xr-go">→</span>
-											</div>
-										</a>
-									{:else}
-										<div class="xr-row current">
-											<div class="xr-b-info">
-												<strong>{b.address}{b.isCurrent ? ' (this building)' : ''}</strong>
-												<span>{b.borough}</span>
-											</div>
-											<div class="xr-b-stat">
-												<span class="xr-badge" class:vac={b.vacant > 0}>
-													{b.vacant > 0 ? `${b.vacant}/${b.total} empty` : `${b.total} open`}
-												</span>
-											</div>
-										</div>
-									{/if}
-								{/each}
-							</div>
-						{:else}
-							<p class="xr-empty">
-								Linked across {xray.totalBuildings} NYC HPD buildings; no other ground-floor commercial storefronts filed in DOF.
-							</p>
-						{/if}
-					</div>
+				{#if xrayOpen && xray && !showOwnerStrip}
+					{@render xrayDrawerBlock()}
 				{/if}
 
 				{#if frontageBayMapModel}
@@ -6146,6 +6192,49 @@
 							/>
 						{/if}
 					</div>
+
+					<!-- 3a-ii. Context-Adaptive 1-Row Owner & Footprint Strip (building-wide multi-property portfolios) -->
+					{#if showOwnerStrip && xray}
+						<div class="owner-strip-wrap">
+							<div class="owner-strip" role="region" aria-label="Owner portfolio summary">
+								<div class="os-main">
+									<span class="os-kicker">Owner</span>
+									{#if ownerPortfolioHref}
+										<a href={ownerPortfolioHref} class="os-name">
+											{ownerHeadline?.title ?? xray.entityName}
+										</a>
+									{:else}
+										<strong class="os-name">{ownerHeadline?.title ?? xray.entityName}</strong>
+									{/if}
+									<span class="os-facts">
+										{xray.totalBuildings} NYC {xray.totalBuildings === 1 ? 'bldg' : 'bldgs'}{#if nearbyPortfolio && nearbyPortfolio.nearbyCount >= 2}{' · '}<b>{nearbyPortfolio.nearbyCount} within {nearbyPortfolio.radiusMiles} mi</b>{/if}{#if xray.portfolioScale && xray.portfolioScale.totalSqft > 0}{' · '}{numFmt(xray.portfolioScale.totalSqft)} sq ft{/if}{#if xray.portfolioScale && xray.portfolioScale.totalResidentialUnits > 0}{' · '}{numFmt(xray.portfolioScale.totalResidentialUnits)} res. units{/if}{#if xray.totalStorefronts > 0 && xray.vacantStorefronts > 0}{' · '}<em class="os-vac">{xray.vacantStorefronts}/{xray.totalStorefronts} empty</em>{/if}
+									</span>
+								</div>
+								<div class="os-actions">
+									<button
+										type="button"
+										class="xray-pill"
+										class:open={xrayOpen}
+										class:has-vac={xray.vacantStorefronts >= 2}
+										onclick={() => (xrayOpen = !xrayOpen)}
+									>
+										<span>
+											{xrayOpen ? 'Hide' : nearbyPortfolio && nearbyPortfolio.nearbyCount >= 1 ? 'Nearby & debt' : 'Quick peek'}
+										</span>
+										<span class="xr-caret">{xrayOpen ? '▴' : '▾'}</span>
+									</button>
+									{#if ownerPortfolioHref}
+										<a href={ownerPortfolioHref} class="os-full">
+											Full portfolio →
+										</a>
+									{/if}
+								</div>
+							</div>
+							{#if xrayOpen}
+								{@render xrayDrawerBlock()}
+							{/if}
+						</div>
+					{/if}
 
 					<!-- 3b. Promote Commercial Leases first when actively For Lease / Vacant -->
 					{#if leaseCardContext.shouldShow && activeListing?.status === 'for_lease'}
@@ -7043,7 +7132,7 @@
 											{/if}
 											{#if xray.portfolioScale && xray.portfolioScale.totalSqft > 0}
 												<span class="moc-sub" data-cite="mappluto">
-													Portfolio scale: {numFmt(xray.portfolioScale.totalSqft)} sq ft{#if xray.portfolioScale.totalResidentialUnits > 0} · {numFmt(xray.portfolioScale.totalResidentialUnits)} res. units{/if}
+													Portfolio scale: {numFmt(xray.portfolioScale.totalSqft)} sq ft{#if xray.portfolioScale.totalResidentialUnits > 0}{' · '}{numFmt(xray.portfolioScale.totalResidentialUnits)} res. units{/if}
 												</span>
 											{/if}
 											{#if isBuildingSelfManaged}
@@ -9801,6 +9890,101 @@
 		display: flex;
 		flex-direction: column;
 		gap: 9px;
+	}
+
+	.owner-llc-sub {
+		color: var(--muted);
+		font-weight: 400;
+		margin-left: 2px;
+	}
+
+	.owner-strip-wrap {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.owner-strip {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px 14px;
+		flex-wrap: wrap;
+		padding: 9px 13px;
+		background: var(--panel);
+		border: 1px solid var(--rule);
+		border-radius: var(--radius-sm);
+	}
+
+	.os-main {
+		display: flex;
+		align-items: baseline;
+		gap: 7px;
+		flex-wrap: wrap;
+		min-width: 0;
+		flex: 1 1 280px;
+	}
+
+	.os-kicker {
+		font-size: 9.5px;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--muted);
+	}
+
+	.os-name {
+		font-size: 13px;
+		font-weight: 700;
+		color: var(--ink);
+		text-decoration: none;
+	}
+
+	a.os-name:hover {
+		color: var(--accent);
+		text-decoration: underline;
+	}
+
+	.os-facts {
+		font-size: 12px;
+		color: var(--muted);
+		line-height: 1.35;
+	}
+
+	.os-facts b {
+		color: var(--ink);
+		font-weight: 600;
+	}
+
+	.os-vac {
+		font-style: normal;
+		color: var(--red);
+		font-weight: 600;
+	}
+
+	.os-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		flex-shrink: 0;
+	}
+
+	.os-full {
+		font-size: 11.5px;
+		font-weight: 600;
+		color: var(--ink);
+		text-decoration: none;
+		white-space: nowrap;
+		border-bottom: 1px solid var(--rule);
+	}
+
+	.os-full:hover {
+		border-bottom-color: var(--ink);
+	}
+
+	.xr-badge.res {
+		background: var(--quiet);
+		color: var(--muted);
 	}
 
 	.xr-head {

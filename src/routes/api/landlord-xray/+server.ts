@@ -38,7 +38,7 @@ const GENERIC_OWNERS = new Set([
 	'PARKS AND RECREATION'
 ]);
 
-const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v8', 1000 * 60 * 60 * 48, 1200);
+const xrayCache = new PersistentCache<LandlordXrayResponse>('landlord-xray-v9', 1000 * 60 * 60 * 48, 1200);
 
 const GENERIC_DOS_AGENT_RE =
 	/\b(C\s*T\s+CORPORATION|CORPORATION\s+SERVICE|CSC\b|REGISTERED\s+AGENTS?|LEGALZOOM|INCFILE|NORTHWEST\s+REGISTERED|COGENCY|UNITED\s+CORPORATE|NATIONAL\s+REGISTERED|CAPITOL\s+SERVICES|HARVARD\s+BUSINESS|PARACORP|INCORP\s+SERVICES|ZENBUSINESS|SECRETARY\s+OF\s+STATE)\b/i;
@@ -666,16 +666,32 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		}).toString();
 
 	const litBbls = [...portfolioMap.keys()].slice(0, 25);
+	const bblOrClause = litBbls
+		.map((b) => `(boroid='${b[0]}' AND block='${parseInt(b.slice(1, 6), 10)}' AND lot='${parseInt(b.slice(6, 10), 10)}')`)
+		.join(' OR ');
+
 	const litPromise =
 		litBbls.length > 0
 			? fetchJsonSafe<{ casestatus?: string; casejudgement?: string }>(
 					'https://data.cityofnewyork.us/resource/59kj-x8nc.json?' +
 						new URLSearchParams({
 							$select: 'casestatus,casejudgement',
-							$where: litBbls
-								.map((b) => `(boroid='${b[0]}' AND block='${parseInt(b.slice(1, 6), 10)}' AND lot='${parseInt(b.slice(6, 10), 10)}')`)
-								.join(' OR '),
+							$where: bblOrClause,
 							$limit: '250'
+						}).toString(),
+					4500
+				)
+			: Promise.resolve([]);
+
+	const violPromise =
+		litBbls.length > 0
+			? fetchJsonSafe<{ class?: string; cnt?: string }>(
+					'https://data.cityofnewyork.us/resource/wvxf-dwi5.json?' +
+						new URLSearchParams({
+							$select: 'class, count(*) as cnt',
+							$where: `(${bblOrClause}) AND violationstatus='Open'`,
+							$group: 'class',
+							$limit: '10'
 						}).toString(),
 					4500
 				)
@@ -697,10 +713,11 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 				)
 			: Promise.resolve([]);
 
-	const [rawDofRows, plutoScaleRows, litRows, portfolioContactRows] = await Promise.all([
+	const [rawDofRows, plutoScaleRows, litRows, violRows, portfolioContactRows] = await Promise.all([
 		fetchJsonSafe<DofRow>(dofUrl, 7000),
 		fetchJsonSafe<PlutoRow>(plutoScaleUrl, 6000),
 		litPromise,
+		violPromise,
 		portfolioOfficersPromise
 	]);
 
@@ -988,6 +1005,25 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		hpdLitigation = { total: litRows.length, open, judgements };
 	}
 
+	let hpdViolations: LandlordXrayResponse['hpdViolations'] = null;
+	if (violRows.length > 0) {
+		let classA = 0;
+		let classB = 0;
+		let classC = 0;
+		for (const r of violRows) {
+			const cls = (r.class || '').trim().toUpperCase();
+			const n = parseInt(r.cnt || '0', 10);
+			if (!Number.isFinite(n) || n <= 0) continue;
+			if (cls === 'A') classA += n;
+			else if (cls === 'B') classB += n;
+			else if (cls === 'C') classC += n;
+		}
+		const total = classA + classB + classC;
+		if (total > 0) {
+			hpdViolations = { total, classA, classB, classC };
+		}
+	}
+
 	const responseData: LandlordXrayResponse = {
 		bbl: rawBbl,
 		plutoOwner: plutoOwnerParam,
@@ -1002,6 +1038,7 @@ export const GET: RequestHandler = async ({ url, fetch }) => {
 		buildings,
 		otherBuildings,
 		hpdLitigation,
+		hpdViolations,
 		managingAgent,
 		...(officers.length > 0 ? { officers } : {}),
 		...(portfolioOfficers.length > 0 ? { portfolioOfficers } : {}),

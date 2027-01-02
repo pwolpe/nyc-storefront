@@ -838,3 +838,191 @@ export function formatPortfolioFinancingPosture(acris: LandlordAcrisResponse | n
 	if (bits.length === 0) return null;
 	return `Past 24 mo ACRIS: ${bits.join(' · ')}`;
 }
+
+export interface PortfolioSiblingPreview {
+	bbl: string;
+	address: string;
+	borough: string;
+	href: string;
+	vacant: number;
+	total: number;
+	vacantYears: number;
+	residentialUnits: number | null;
+	bldgArea: number | null;
+	distanceMiles: number | null;
+}
+
+function haversineMiles(lat1: number, lng1: number, lat2: number, lng2: number): number {
+	const toRad = (deg: number) => (deg * Math.PI) / 180;
+	const R = 3958.7613;
+	const dLat = toRad(lat2 - lat1);
+	const dLng = toRad(lng2 - lng1);
+	const a =
+		Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+		Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+	return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function formatShortMiles(miles: number | null | undefined): string | null {
+	if (miles == null || !Number.isFinite(miles) || miles < 0) return null;
+	if (miles < 0.08) return 'Same block';
+	if (miles < 1) return `${miles.toFixed(1)} mi`;
+	return `${miles.toFixed(1)} mi`;
+}
+
+/**
+ * Computes distance from the seed building to all other linked buildings (both commercial
+ * storefront lots AND residential/other HPD lots) with zero extra network calls.
+ * Prioritizes vacant storefront lots first, then nearest geographic neighbors.
+ */
+export function computeNearbyPortfolioBuildings(params: {
+	seedBbl: string;
+	seedLat: number | null;
+	seedLng: number | null;
+	seedBorough?: string | null;
+	buildings?: LandlordXrayResponse['buildings'];
+	otherBuildings?: LandlordXrayResponse['otherBuildings'];
+	buildHref: (bbl: string, address: string) => string;
+}): {
+	nearbyCount: number;
+	radiusMiles: number;
+	siblings: PortfolioSiblingPreview[];
+} {
+	const {
+		seedBbl,
+		seedLat,
+		seedLng,
+		seedBorough,
+		buildings = [],
+		otherBuildings = [],
+		buildHref
+	} = params;
+	const cleanSeed = (seedBbl || '').split('.')[0].trim();
+	const hasSeedCoord =
+		seedLat != null && seedLng != null && Number.isFinite(seedLat) && Number.isFinite(seedLng);
+	const radiusMiles = (seedBorough || '').toLowerCase() === 'manhattan' ? 0.5 : 0.75;
+
+	const seen = new Set<string>([cleanSeed]);
+	const siblings: PortfolioSiblingPreview[] = [];
+
+	for (const b of buildings) {
+		const id = (b.bbl || '').split('.')[0].trim();
+		if (!id || seen.has(id) || b.isCurrent) continue;
+		seen.add(id);
+		const dist =
+			hasSeedCoord && b.lat != null && b.lng != null && Number.isFinite(b.lat) && Number.isFinite(b.lng)
+				? haversineMiles(seedLat!, seedLng!, b.lat, b.lng)
+				: null;
+		siblings.push({
+			bbl: id,
+			address: b.address,
+			borough: b.borough,
+			href: b.href || buildHref(id, b.address),
+			vacant: b.vacant,
+			total: b.total,
+			vacantYears: b.vacantYears,
+			residentialUnits: b.residentialUnits ?? null,
+			bldgArea: b.bldgArea ?? null,
+			distanceMiles: dist
+		});
+	}
+
+	for (const b of otherBuildings ?? []) {
+		const id = (b.bbl || '').split('.')[0].trim();
+		if (!id || seen.has(id) || b.isCurrent) continue;
+		seen.add(id);
+		const dist =
+			hasSeedCoord && b.lat != null && b.lng != null && Number.isFinite(b.lat) && Number.isFinite(b.lng)
+				? haversineMiles(seedLat!, seedLng!, b.lat, b.lng)
+				: null;
+		siblings.push({
+			bbl: id,
+			address: b.address,
+			borough: b.borough,
+			href: b.href || buildHref(id, b.address),
+			vacant: 0,
+			total: 0,
+			vacantYears: 0,
+			residentialUnits: b.residentialUnits ?? null,
+			bldgArea: b.bldgArea ?? null,
+			distanceMiles: dist
+		});
+	}
+
+	siblings.sort((a, b) => {
+		if (b.vacant !== a.vacant) return b.vacant - a.vacant;
+		const da = a.distanceMiles ?? 999;
+		const db = b.distanceMiles ?? 999;
+		if (Math.abs(da - db) > 0.03) return da - db;
+		return (b.total || b.residentialUnits || 0) - (a.total || a.residentialUnits || 0);
+	});
+
+	const nearbyCount = siblings.filter(
+		(s) => s.distanceMiles != null && s.distanceMiles <= radiusMiles
+	).length;
+
+	return { nearbyCount, radiusMiles, siblings };
+}
+
+export interface ParsedOwnerQuery {
+	kind: 'person_full' | 'person_single' | 'entity' | 'skip';
+	first?: string;
+	last?: string;
+	rawUpper: string;
+}
+
+const ENTITY_HINT_RE =
+	/\b(llc|l\.l\.c|inc|corp|lp|l\.p|llp|realty|properties|holdings|associates|partners|management|mgmt|group|trust|equities|ventures|enterprises|development|estates)\b/i;
+
+/**
+ * Classifies a TopBar search query for live HPD owner/landlord lookup.
+ * Supports full names ("Abraham Sanieoff" -> matches both ABRAHAM and initial A),
+ * single surnames ("Sanieoff"), and corporate entities ("240 West 15th Street LLC").
+ */
+export function parseOwnerSearchQuery(raw: string): ParsedOwnerQuery {
+	const cleaned = (raw || '')
+		.trim()
+		.replace(/\s+/g, ' ');
+	const rawUpper = cleaned.toUpperCase();
+	if (cleaned.length < 3 || cleaned.length > 72) {
+		return { kind: 'skip', rawUpper };
+	}
+	if (/^https?:\/\//i.test(cleaned) || cleaned.includes('?') || /^\d+$/.test(cleaned)) {
+		return { kind: 'skip', rawUpper };
+	}
+
+	if (ENTITY_HINT_RE.test(cleaned)) {
+		return { kind: 'entity', rawUpper };
+	}
+
+	// Reject queries with digits unless they look like an entity (handled above)
+	if (/\d/.test(cleaned)) {
+		return { kind: 'skip', rawUpper };
+	}
+
+	const tokens = cleaned
+		.replace(/[^a-zA-Z'\-\s]/g, ' ')
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean);
+
+	if (tokens.length === 2 && tokens[0].length >= 1 && tokens[1].length >= 3) {
+		return {
+			kind: 'person_full',
+			first: tokens[0].toUpperCase(),
+			last: tokens[1].toUpperCase(),
+			rawUpper
+		};
+	}
+
+	if (tokens.length === 1 && tokens[0].length >= 4) {
+		return {
+			kind: 'person_single',
+			last: tokens[0].toUpperCase(),
+			rawUpper
+		};
+	}
+
+	return { kind: 'skip', rawUpper };
+}
+

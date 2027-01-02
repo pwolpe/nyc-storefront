@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
 	buildLandlordPortfolioSummary,
 	classifyPlutoBuildingClass,
+	computeNearbyPortfolioBuildings,
 	computePortfolioScale,
 	formatCompactMoney,
 	formatPortfolioEntityHeadline,
 	formatPortfolioFinancingPosture,
+	formatShortMiles,
 	isLikelyLenderName,
 	normalizeLenderName,
+	parseOwnerSearchQuery,
 	rollupLandlordAcris
 } from '../src/lib/landlordPortfolio.ts';
 
@@ -308,4 +311,49 @@ test('formatPortfolioEntityHeadline strips single-building seed LLC suffix on mu
 		{ title: 'A Sanieoff (240 West 15th Street LLC)', seedEntity: null }
 	);
 });
+
+test('computeNearbyPortfolioBuildings sorts vacant first then nearest across commercial and residential lots', () => {
+	const res = computeNearbyPortfolioBuildings({
+		seedBbl: '1007640061',
+		seedLat: 40.7398,
+		seedLng: -74.0011,
+		seedBorough: 'Manhattan',
+		buildings: [],
+		otherBuildings: [
+			{ bbl: '1007640061', address: '240 West 15 Street', borough: 'Manhattan', href: '/building/1007640061', isCurrent: true, lat: 40.7398, lng: -74.0011, residentialUnits: 35 },
+			{ bbl: '1004100044', address: '124 Ludlow Street', borough: 'Manhattan', href: '/building/1004100044', isCurrent: false, lat: 40.7195, lng: -73.9885, residentialUnits: 18 },
+			{ bbl: '1006080035', address: '106 West 13 Street', borough: 'Manhattan', href: '/building/1006080035', isCurrent: false, lat: 40.7372, lng: -73.9985, residentialUnits: 24 },
+			{ bbl: '1006240041', address: '296 West 12 Street', borough: 'Manhattan', href: '/building/1006240041', isCurrent: false, lat: 40.7375, lng: -74.0040, residentialUnits: 28 }
+		],
+		buildHref: (bbl) => `/building/${bbl}`
+	});
+
+	assert.equal(res.radiusMiles, 0.5);
+	assert.equal(res.nearbyCount, 2); // 106 W 13 & 296 W 12 within 0.5 mi; 124 Ludlow is ~1.5 mi away
+	assert.equal(res.siblings.length, 3);
+	assert.equal(res.siblings[0].address, '296 West 12 Street'); // ~0.22 mi
+	assert.equal(res.siblings[1].address, '106 West 13 Street'); // ~0.23 mi
+	assert.equal(res.siblings[2].address, '124 Ludlow Street');
+	assert.equal(formatShortMiles(0.04), 'Same block');
+	assert.equal(formatShortMiles(0.22), '0.2 mi');
+});
+
+test('parseOwnerSearchQuery classifies full names, surnames, LLC entities, and skips addresses/questions', () => {
+	assert.deepEqual(parseOwnerSearchQuery('Abraham Sanieoff'), {
+		kind: 'person_full',
+		first: 'ABRAHAM',
+		last: 'SANIEOFF',
+		rawUpper: 'ABRAHAM SANIEOFF'
+	});
+	assert.deepEqual(parseOwnerSearchQuery('Sanieoff'), {
+		kind: 'person_single',
+		last: 'SANIEOFF',
+		rawUpper: 'SANIEOFF'
+	});
+	assert.equal(parseOwnerSearchQuery('240 West 15th Street LLC').kind, 'entity');
+	assert.equal(parseOwnerSearchQuery('240 West 15th Street').kind, 'skip');
+	assert.equal(parseOwnerSearchQuery('Where are evictions spiking?').kind, 'skip');
+	assert.equal(parseOwnerSearchQuery('ab').kind, 'skip');
+});
+
 
