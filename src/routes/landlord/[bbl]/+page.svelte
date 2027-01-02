@@ -15,6 +15,7 @@
 		formatCompactMoney,
 		formatPortfolioEntityHeadline
 	} from '$lib/landlordPortfolio';
+	import { lenderToSlug } from '$lib/realEstateGraph';
 	import { cite } from '$lib/cite';
 	import type { SourceId } from '$lib/dataSources';
 	import {
@@ -689,6 +690,13 @@
 									</button>
 								{/each}
 								{#if selectedLender}
+									<a
+										href="/lender/{lenderToSlug(selectedLender)}"
+										class="clear-chip"
+										style="text-decoration:none;color:#1d4ed8;"
+									>
+										All NYC {selectedLender} loans →
+									</a>
 									<button
 										type="button"
 										class="clear-chip"
@@ -802,7 +810,11 @@
 											</a>
 										{/each}
 									</div>
-									{#if deal.counterpartySummary}
+									{#if deal.normalizedLender}
+										<div class="dr-party">
+											Lender: <a href="/lender/{lenderToSlug(deal.normalizedLender)}" class="dr-prop-link">{deal.normalizedLender} →</a>
+										</div>
+									{:else if deal.counterpartySummary}
 										<div class="dr-party">{deal.counterpartySummary}</div>
 									{/if}
 								</div>

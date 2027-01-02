@@ -335,6 +335,8 @@ export function formatBuildingUnitsTenureSub(opts: {
 	latestSaleYear?: string | null;
 	rentStabUnits?: number | null;
 	rentStabYear?: number | null;
+	rentStabEarliestUnits?: number | null;
+	rentStabEarliestYear?: number | null;
 }): BuildingUnitsTenureSub | null {
 	const kind = opts.ownershipKind;
 	if (!kind || kind === 'civic' || kind === 'other') return null;
@@ -364,9 +366,17 @@ export function formatBuildingUnitsTenureSub(opts: {
 		const rs = opts.rentStabUnits ?? 0;
 		if (rs > 0) {
 			const denomPart = resCount > 0 ? ` of ${resCount}` : '';
+			const trajTail =
+				opts.rentStabEarliestUnits != null &&
+				opts.rentStabEarliestYear != null &&
+				opts.rentStabYear != null &&
+				opts.rentStabEarliestYear < opts.rentStabYear &&
+				opts.rentStabEarliestUnits !== rs
+					? ` (was ${opts.rentStabEarliestUnits} in ${opts.rentStabEarliestYear})`
+					: '';
 			return {
-				label: `Rental · ${rs}${denomPart} rent-stabilized ↓`,
-				title: `Single-owner rental building — NYC reports ${rs}${denomPart} rent-stabilized apartments${opts.rentStabYear ? ` (${opts.rentStabYear})` : ''}. Click to view Ownership & Residential details.`,
+				label: `Rental · ${rs}${denomPart} rent-stabilized${trajTail} ↓`,
+				title: `Single-owner rental building — NYC reports ${rs}${denomPart} rent-stabilized apartments${opts.rentStabYear ? ` (${opts.rentStabYear})` : ''}${trajTail}. Click to view Ownership & Residential details.`,
 				clickable: true
 			};
 		}

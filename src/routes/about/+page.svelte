@@ -93,16 +93,15 @@
 					</div>
 
 					<div class="pillar">
-						<strong>One Live Citywide Picture</strong>
+						<strong>One Live NYC Real Estate Tape</strong>
 						<p>
-							Annual NYC DOF landlord filings (scrubbed of ~1,700 duplicate Feb/June reports and
-							corrupted 2023+ codes) update in real time with post-{dofYear} reopenings, evictions,
-							DOB/SLA filings, live Google Places checks, 5-borough
-							<a href="/pulse?view=leases">retail lease listings, For Lease window signs spotted in Street View, pre-vacancy radar, price-cut &amp; past-listing history &amp; corridor rent comps</a>,
-							and a dedicated <a href="/pulse?view=dining">Dining Radar</a> (new restaurant permits, pending
-							liquor licenses, Michelin/James Beard honors, outbound review &amp; reservation links,
-							cultural venue press &amp; live calendars, and local NYC press on storefront openings,
-							closings &amp; leases) across the
+							Annual NYC DOF storefront filings (scrubbed of ~1,700 duplicate Feb/June reports and
+							corrupted 2023+ codes) pair with a citywide <a href="/pulse?view=deals">Live Deal Tape</a>
+							(ACRIS sales, CEMA-deduplicated refinancings, foreclosures &amp; air rights), a
+							<a href="/pulse?view=development">Development &amp; Rezoning Radar</a> (DCP ZAP/ULURP,
+							DOB new buildings, demolitions &amp; office-to-residential conversions), 5-borough
+							<a href="/pulse?view=leases">retail lease listings &amp; corridor comps</a>, and a
+							<a href="/pulse?view=dining">Dining Radar</a> across the
 							<a href="/">Map</a>, <a href="/pulse">Pulse</a>, and <a href="/trends">Trends</a>.
 						</p>
 					</div>
@@ -112,21 +111,20 @@
 						<p>
 							Inspect <strong>1981–present</strong> former tenants, drag the
 							<strong>1980s ↔ Today</strong> Municipal Archives wipe slider, ask any building a
-							question over all 25+ datasets, and get instant AI diagnoses explaining <em>why</em>
-							empty spaces sit dark.
+							question over 45+ datasets, and get instant factual AI briefings tailored to every
+							building — from Midtown office towers and luxury condos to walk-up rentals and retail corners.
 						</p>
 					</div>
 
 					<div class="pillar">
-						<strong>Landlord X-Ray &amp; Building Health</strong>
+						<strong>Owners, Lenders, CMBS &amp; Building Health</strong>
 						<p>
-							Search any owner or <a href="/manager">managing agent</a> by name to trace linked
-							NYC holdings via HPD &amp; NYS DOS with nearby-block footprint counts, interactive
-							portfolio maps, MapPLUTO scale/mix, open HPD violations, and portfolio-wide ACRIS
-							sales, CEMA-deduplicated refinancings &amp; primary lenders; inspect recorded
-							commercial leases, active storefront work permits &amp; pre-permit DOB filings,
-							condo/co-op floor-by-line stacking plans, rent-stabilization history, energy grades,
-							façade safety, sidewalk sheds, and Council District scorecards.
+							Search any owner, <a href="/lender/citibank">commercial bank / lender</a>, or
+							<a href="/manager">managing agent</a> to trace linked NYC holdings, nearby-block
+							footprints, adjacent-lot assemblage air rights, interactive maps, SEC EDGAR
+							<code>ABS-EE</code> CMBS debt (occupancy, DSCR, maturity &amp; top commercial tenants),
+							ACRIS sales &amp; refinancings, DCP POPS plazas, HPD Affordable Housing &amp; AEP status,
+							condo/co-op stacking plans, rent-stabilization trajectories, energy grades, and façade safety.
 						</p>
 					</div>
 				</div>

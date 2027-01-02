@@ -28,6 +28,7 @@
 	} from '$lib/searchRescue';
 	import { parseManagerSearchQuery } from '$lib/managingAgent';
 	import { parseOwnerSearchQuery } from '$lib/landlordPortfolio';
+	import { searchLendersLocal } from '$lib/realEstateGraph';
 	import { withLens, type MapLens } from '$lib/lens';
 	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 
@@ -431,6 +432,12 @@
 		return topOwner >= 92 && topOwner >= topBiz;
 	});
 
+	const lenderHits = $derived(
+		query.trim().length >= 2 && !looksLikePureStreetAddress(query.trim()) && !looksLikeQuestion(query.trim())
+			? searchLendersLocal(query)
+			: []
+	);
+
 	function findClusterForCoord(lng: number, lat: number) {
 		let hitCluster = clustersData.clusters.features.find((f) => {
 			if (!f.geometry?.coordinates?.length) return false;
@@ -631,6 +638,20 @@
 			} finally {
 				searching = false;
 			}
+			return;
+		}
+
+		// Strong NYC lender / bank match (e.g. "Citibank", "JPMorgan", "Signature Bank", "Madison Realty")
+		if (
+			!isPureAddress &&
+			lenderHits.length > 0 &&
+			lenderHits[0].score >= 97 &&
+			freshBiz.length === 0 &&
+			localClusters.length === 0
+		) {
+			const targetHref = lenderHits[0].href;
+			closeSearch();
+			await goto(targetHref);
 			return;
 		}
 
@@ -862,6 +883,16 @@
 				});
 			}
 		}
+		for (let i = 0; i < lenderHits.length; i++) {
+			const hit = lenderHits[i];
+			items.push({
+				id: `lender:${i}`,
+				run: async () => {
+					closeSearch();
+					await goto(hit.href);
+				}
+			});
+		}
 		const pushOwners = () => {
 			for (let i = 0; i < ownerHits.length; i++) {
 				const hit = ownerHits[i];
@@ -1024,6 +1055,7 @@
 	const showDropdown = $derived(
 		open &&
 			(query.trim().length === 0 ||
+				lenderHits.length > 0 ||
 				ownerHits.length > 0 ||
 				visibleManagerHits.length > 0 ||
 				bizHits.length > 0 ||
@@ -1163,9 +1195,9 @@
 						}
 					}}
 					onkeydown={onInputKeydown}
-					placeholder="Address, business, or ask…"
+					placeholder="Address, owner, bank, or ask…"
 					role="combobox"
-					aria-label="Search NYC addresses, businesses, managing agents, or ask a question"
+					aria-label="Search NYC addresses, buildings, owners, lenders, businesses, or ask a question"
 					aria-expanded={showDropdown}
 					aria-controls="topbar-search-listbox"
 					aria-autocomplete="list"
@@ -1318,6 +1350,34 @@
 										</a>
 									{/each}
 								{/if}
+							</div>
+						{/if}
+
+						<!-- Instant NYC Real Estate Lenders / Banks (ACRIS Mortgages & CEMAs) -->
+						{#if lenderHits.length > 0}
+							<div class="drop-sec">
+								<div class="drop-kicker">Lenders &amp; Banks · NYC ACRIS</div>
+								{#each lenderHits as hit, i}
+									{@const navId = `lender:${i}`}
+									<a
+										href={hit.href}
+										role="option"
+										aria-selected={activeNavId === navId}
+										data-nav-id={navId}
+										class="drop-row"
+										class:active={activeNavId === navId}
+										onmouseenter={() => setActiveById(navId)}
+										onclick={() => closeSearch()}
+									>
+										<div class="dr-copy">
+											<strong>{hit.name}</strong>
+											<span>{hit.category} · View NYC financed properties &amp; borrowers</span>
+										</div>
+										<span class="dr-badge mgr-badge">
+											{activeNavId === navId ? '↵' : 'Lender'}
+										</span>
+									</a>
+								{/each}
 							</div>
 						{/if}
 

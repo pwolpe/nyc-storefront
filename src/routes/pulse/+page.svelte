@@ -5,6 +5,10 @@
 	import type { PageData } from './$types';
 	import type {
 		ClusterProps,
+		DealTapeKind,
+		DealTapeResponse,
+		DevelopmentRadarKind,
+		DevelopmentRadarResponse,
 		DiningHonorItem,
 		DiningRadarApiResponse,
 		DiningRadarItem
@@ -12,6 +16,7 @@
 	import type { LivePulseResponse, PulsePointProps } from '$lib/server/pulseIndex';
 	import type { VerifiedChangeEvent } from '$lib/server/changeLog';
 	import { deltaPts, deltaTone, numFmt, pct, signedNum } from '$lib/format';
+	import { formatCompactMoney } from '$lib/landlordPortfolio';
 	import { computeCurrentCityState } from '$lib/currentCityState';
 	import { getLivePeriodLabels } from '$lib/currentVacancy';
 	import { liveSignals } from '$lib/liveSignals.svelte';
@@ -46,7 +51,7 @@
 	let recentChanges = $state<VerifiedChangeEvent[]>([]);
 	let loading = $derived(!liveSignals.loadedPulse);
 
-	type ViewMode = 'all' | 'dining' | 'leases';
+	type ViewMode = 'all' | 'deals' | 'development' | 'dining' | 'leases';
 	type DiningLane = 'just_opened' | 'liquor_pending' | 'honors' | 'buildout' | 'all_radar';
 	type HonorTierFilter = 'all' | 'stars' | 'bib' | 'beard';
 	type KindFilter = 'all' | 'reopened' | 'closed' | 'redev' | 'opening' | 'buildout';
@@ -63,6 +68,16 @@
 	let diningData = $state<DiningRadarApiResponse | null>(null);
 	let diningLoading = $state(false);
 	let diningError = $state('');
+
+	let dealsData = $state<DealTapeResponse | null>(null);
+	let dealsLoading = $state(false);
+	let dealsError = $state('');
+	let dealKindFilter = $state<'all' | DealTapeKind>('all');
+
+	let devData = $state<DevelopmentRadarResponse | null>(null);
+	let devLoading = $state(false);
+	let devError = $state('');
+	let devKindFilter = $state<'all' | DevelopmentRadarKind>('all');
 
 	let kindFilter = $state<KindFilter>('all');
 	let dateFilter = $state<DateFilter>('all');
@@ -107,6 +122,64 @@
 		}
 	}
 
+	async function ensureDealsTape() {
+		if (dealsData || dealsLoading) return;
+		dealsLoading = true;
+		dealsError = '';
+		try {
+			const res = await fetch('/api/deals-tape');
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			dealsData = (await res.json()) as DealTapeResponse;
+		} catch {
+			dealsError = 'Could not load NYC Deal Tape.';
+		} finally {
+			dealsLoading = false;
+		}
+	}
+
+	async function ensureDevRadar() {
+		if (devData || devLoading) return;
+		devLoading = true;
+		devError = '';
+		try {
+			const res = await fetch('/api/development-radar');
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			devData = (await res.json()) as DevelopmentRadarResponse;
+		} catch {
+			devError = 'Could not load Development Radar.';
+		} finally {
+			devLoading = false;
+		}
+	}
+
+	const filteredDeals = $derived.by(() => {
+		const list = dealsData?.deals ?? [];
+		const q = search.trim().toLowerCase();
+		return list.filter((d) => {
+			if (dealKindFilter !== 'all' && d.kind !== dealKindFilter) return false;
+			if (boroFilter !== 'All' && d.borough !== boroFilter) return false;
+			if (q) {
+				const hay = `${d.address} ${d.borough} ${d.assetClassLabel} ${d.party1 || ''} ${d.party2 || ''} ${d.normalizedLender || ''}`.toLowerCase();
+				if (!hay.includes(q)) return false;
+			}
+			return true;
+		});
+	});
+
+	const filteredDevItems = $derived.by(() => {
+		const list = devData?.items ?? [];
+		const q = search.trim().toLowerCase();
+		return list.filter((it) => {
+			if (devKindFilter !== 'all' && it.kind !== devKindFilter) return false;
+			if (boroFilter !== 'All' && it.borough !== boroFilter) return false;
+			if (q) {
+				const hay = `${it.title} ${it.subtitle} ${it.borough} ${it.kindLabel} ${it.applicantOrOwner || ''}`.toLowerCase();
+				if (!hay.includes(q)) return false;
+			}
+			return true;
+		});
+	});
+
 	function syncLeaseUrlParams() {
 		if (typeof window === 'undefined' || viewMode !== 'leases') return;
 		const u = new URL(window.location.href);
@@ -125,6 +198,10 @@
 		showCount = 40;
 		if (next === 'dining') {
 			untrack(() => ensureDiningRadar());
+		} else if (next === 'deals') {
+			untrack(() => ensureDealsTape());
+		} else if (next === 'development') {
+			untrack(() => ensureDevRadar());
 		} else if (next === 'leases') {
 			untrack(() => {
 				void liveSignals.ensureListings();
@@ -134,7 +211,7 @@
 		}
 		if (typeof window !== 'undefined') {
 			const u = new URL(window.location.href);
-			if (next === 'dining' || next === 'leases') u.searchParams.set('view', next);
+			if (next !== 'all') u.searchParams.set('view', next);
 			else u.searchParams.delete('view');
 			if (next !== 'leases') {
 				u.searchParams.delete('filter');
@@ -243,7 +320,13 @@
 		const qView = $page.url.searchParams.get('view');
 		const qLane = $page.url.searchParams.get('lane');
 		const qTier = $page.url.searchParams.get('tier');
-		if (qView === 'dining') {
+		if (qView === 'deals') {
+			viewMode = 'deals';
+			untrack(() => ensureDealsTape());
+		} else if (qView === 'development') {
+			viewMode = 'development';
+			untrack(() => ensureDevRadar());
+		} else if (qView === 'dining') {
 			viewMode = 'dining';
 			if (
 				qLane === 'just_opened' ||
@@ -614,7 +697,11 @@
 			<div class="ph-top">
 				<div>
 					<span class="kicker">
-						{#if viewMode === 'dining'}
+						{#if viewMode === 'deals'}
+							NYC Real Estate Deal Tape · ACRIS Recorded Sales, Refis, Foreclosures &amp; Air Rights
+						{:else if viewMode === 'development'}
+							NYC Development Radar · DCP ZAP/ULURP, DOB New Builds, Conversions &amp; Air Rights
+						{:else if viewMode === 'dining'}
 							NYC Dining Radar · Public Municipal Permits &amp; Honors
 						{:else if viewMode === 'leases'}
 							NYC Retail Leases · Commercial Broker Portals
@@ -623,7 +710,11 @@
 						{/if}
 					</span>
 					<h1>
-						{#if viewMode === 'dining'}
+						{#if viewMode === 'deals'}
+							Latest NYC property sales, refinancings &amp; distress
+						{:else if viewMode === 'development'}
+							Rezonings, new towers, conversions &amp; air rights
+						{:else if viewMode === 'dining'}
 							Restaurants opening soon, just opened &amp; honored
 						{:else if viewMode === 'leases'}
 							Active NYC retail storefronts for lease right now
@@ -632,7 +723,11 @@
 						{/if}
 					</h1>
 					<p class="ph-sub">
-						{#if viewMode === 'dining'}
+						{#if viewMode === 'deals'}
+							Live citywide ACRIS tape across multifamily, office, retail, condos, and land — CEMA-deduplicated with clickable buildings, owners, and NYC lender portfolios.
+						{:else if viewMode === 'development'}
+							Active NYC Planning ULURP rezonings, DOB NOW new-building and demolition filings, commercial-to-residential conversions, and recorded ACRIS air-rights transfers.
+						{:else if viewMode === 'dining'}
 							Early restaurant openings tracked from NYC DOHMH permits and NYS liquor license filings —
 							paired with what used to be in each room, plus official Michelin Guide NYC &amp; James Beard
 							winners.
@@ -654,7 +749,25 @@
 						class:active={viewMode === 'all'}
 						onclick={() => setViewMode('all')}
 					>
-						All Storefronts
+						Storefronts
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={viewMode === 'deals'}
+						class:active={viewMode === 'deals'}
+						onclick={() => setViewMode('deals')}
+					>
+						Deals &amp; Debt
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={viewMode === 'development'}
+						class:active={viewMode === 'development'}
+						onclick={() => setViewMode('development')}
+					>
+						Development
 					</button>
 					<button
 						type="button"
@@ -663,7 +776,7 @@
 						class:active={viewMode === 'dining'}
 						onclick={() => setViewMode('dining')}
 					>
-						★ Dining Radar
+						★ Dining
 					</button>
 					<button
 						type="button"
@@ -677,7 +790,53 @@
 				</div>
 			</div>
 
-			{#if viewMode === 'leases'}
+			{#if viewMode === 'deals'}
+				<div class="dining-kpi-strip">
+					<div class="dk-card active" data-cite="acris">
+						<span class="ib-kicker">Tracked Volume</span>
+						<strong>{dealsData ? formatCompactMoney(dealsData.totalVolume) : '…'}</strong>
+						<small>{dealsData ? `${numFmt(dealsData.totalDeals)} deduplicated deals` : 'Loading live ACRIS tape…'}</small>
+					</div>
+					<div class="dk-card">
+						<span class="ib-kicker">Sales ($2M+)</span>
+						<strong class="reopened">{dealsData ? numFmt(dealsData.counts.sale) : '…'}</strong>
+						<small>Recorded NYC deeds</small>
+					</div>
+					<div class="dk-card">
+						<span class="ib-kicker">Financings / Refis</span>
+						<strong>{dealsData ? numFmt(dealsData.counts.financing) : '…'}</strong>
+						<small>CEMA-deduplicated ($3M+)</small>
+					</div>
+					<div class="dk-card">
+						<span class="ib-kicker">Foreclosures &amp; Air Rights</span>
+						<strong>{dealsData ? `${dealsData.counts.foreclosure} LPNS · ${dealsData.counts.air_rights} air` : '…'}</strong>
+						<small>Lis Pendens &amp; dev rights</small>
+					</div>
+				</div>
+			{:else if viewMode === 'development'}
+				<div class="dining-kpi-strip">
+					<div class="dk-card active">
+						<span class="ib-kicker">Active ULURP</span>
+						<strong>{devData ? numFmt(devData.counts.ulurp) : '…'}</strong>
+						<small>NYC Planning rezonings</small>
+					</div>
+					<div class="dk-card">
+						<span class="ib-kicker">New Buildings</span>
+						<strong class="reopened">{devData ? numFmt(devData.counts.new_building) : '…'}</strong>
+						<small>Latest DOB NOW NB filings</small>
+					</div>
+					<div class="dk-card">
+						<span class="ib-kicker">Conversions</span>
+						<strong>{devData ? numFmt(devData.counts.conversion) : '…'}</strong>
+						<small>Alteration CO adding 5+ units</small>
+					</div>
+					<div class="dk-card">
+						<span class="ib-kicker">Demos &amp; Air Rights</span>
+						<strong>{devData ? `${devData.counts.demolition} demo · ${devData.counts.air_rights} air` : '…'}</strong>
+						<small>Site prep &amp; ACRIS transfers</small>
+					</div>
+				</div>
+			{:else if viewMode === 'leases'}
 				<div class="dining-kpi-strip">
 					<div class="dk-card active" data-cite="context_listings" data-cite-field="Active NYC retail broker listings">
 						<span class="ib-kicker">Active Retail Leases</span>
@@ -824,7 +983,277 @@
 			</section>
 		{/if}
 
-		{#if viewMode === 'leases'}
+		{#if viewMode === 'deals'}
+			<section class="feed-card surface">
+				<div class="filters">
+					<div class="pill-group" role="tablist" aria-label="Filter NYC real estate deals">
+						<button
+							type="button"
+							role="tab"
+							aria-selected={dealKindFilter === 'all'}
+							class="fpill"
+							class:active={dealKindFilter === 'all'}
+							onclick={() => (dealKindFilter = 'all')}
+						>
+							All ({dealsData?.totalDeals ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={dealKindFilter === 'sale'}
+							class="fpill"
+							class:active={dealKindFilter === 'sale'}
+							onclick={() => (dealKindFilter = 'sale')}
+						>
+							Sales ({dealsData?.counts.sale ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={dealKindFilter === 'financing'}
+							class="fpill"
+							class:active={dealKindFilter === 'financing'}
+							onclick={() => (dealKindFilter = 'financing')}
+						>
+							Financings ({dealsData?.counts.financing ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={dealKindFilter === 'foreclosure'}
+							class="fpill"
+							class:active={dealKindFilter === 'foreclosure'}
+							onclick={() => (dealKindFilter = 'foreclosure')}
+						>
+							Foreclosures ({dealsData?.counts.foreclosure ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={dealKindFilter === 'air_rights'}
+							class="fpill"
+							class:active={dealKindFilter === 'air_rights'}
+							onclick={() => (dealKindFilter = 'air_rights')}
+						>
+							Air Rights ({dealsData?.counts.air_rights ?? 0})
+						</button>
+					</div>
+					<div class="sub-filters">
+						<div class="pill-group">
+							{#each BOROUGHS as b (b)}
+								<button
+									type="button"
+									class="fpill sm"
+									class:active={boroFilter === b}
+									onclick={() => (boroFilter = b)}
+								>
+									{b}
+								</button>
+							{/each}
+						</div>
+						<input
+							type="search"
+							class="filter-input"
+							placeholder="Filter by address, asset class, owner, or lender…"
+							bind:value={search}
+						/>
+					</div>
+				</div>
+
+				{#if dealsLoading}
+					<div class="tape-empty">Loading live NYC ACRIS recordings across all 5 boroughs…</div>
+				{:else if dealsError}
+					<div class="tape-empty">{dealsError}</div>
+				{:else if filteredDeals.length === 0}
+					<div class="tape-empty">No recent ACRIS deals match these filters.</div>
+				{:else}
+					<div class="tape-list">
+						{#each filteredDeals.slice(0, showCount) as d (d.documentId + ':' + d.bbl)}
+							<div class="tape-row">
+								<div class="tr-left">
+									<span class="badge kind-{d.kind === 'sale' ? 'reopened' : d.kind === 'foreclosure' ? 'closed' : d.kind === 'air_rights' ? 'redev' : 'opening'}">{d.label}</span>
+									<span class="tr-date">{d.date}</span>
+								</div>
+								<div class="tr-main">
+									<div class="tr-top">
+										<a
+											href={d.buildingHref}
+											class="tr-addr"
+											onmouseenter={() => warmBuilding(d.bbl)}
+										>
+											{d.address}
+										</a>
+										<span class="tr-tag">{d.assetClassLabel}</span>
+										<span class="tr-boro">{d.borough}</span>
+									</div>
+									<div class="tr-meta">
+										{#if d.kind === 'financing' && d.normalizedLender && d.lenderSlug}
+											<span>Lender: <a href="/lender/{d.lenderSlug}" class="tr-link">{d.normalizedLender} →</a></span>
+										{:else if d.party2 && d.kind === 'sale'}
+											<span>Buyer: <a href={d.landlordHref} class="tr-link">{d.party2}</a></span>
+										{:else if d.party1}
+											<span>Party: <a href={d.landlordHref} class="tr-link">{d.party1}</a></span>
+										{/if}
+										{#if d.bldgArea}
+											<span>· {numFmt(d.bldgArea)} sq ft</span>
+										{/if}
+										{#if d.residentialUnits && d.residentialUnits > 0}
+											<span>· {d.residentialUnits} units</span>
+										{/if}
+										{#if d.pricePerSqft}
+											<span>· ${numFmt(d.pricePerSqft)}/sf</span>
+										{/if}
+									</div>
+								</div>
+								<div class="tr-amt">
+									<strong>{d.amount ? formatCompactMoney(d.amount) : '—'}</strong>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</section>
+		{:else if viewMode === 'development'}
+			<section class="feed-card surface">
+				<div class="filters">
+					<div class="pill-group" role="tablist" aria-label="Filter NYC development filings">
+						<button
+							type="button"
+							role="tab"
+							aria-selected={devKindFilter === 'all'}
+							class="fpill"
+							class:active={devKindFilter === 'all'}
+							onclick={() => (devKindFilter = 'all')}
+						>
+							All ({devData?.items.length ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={devKindFilter === 'ulurp'}
+							class="fpill"
+							class:active={devKindFilter === 'ulurp'}
+							onclick={() => (devKindFilter = 'ulurp')}
+						>
+							ULURP Rezonings ({devData?.counts.ulurp ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={devKindFilter === 'new_building'}
+							class="fpill"
+							class:active={devKindFilter === 'new_building'}
+							onclick={() => (devKindFilter = 'new_building')}
+						>
+							New Buildings ({devData?.counts.new_building ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={devKindFilter === 'conversion'}
+							class="fpill"
+							class:active={devKindFilter === 'conversion'}
+							onclick={() => (devKindFilter = 'conversion')}
+						>
+							Conversions ({devData?.counts.conversion ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={devKindFilter === 'demolition'}
+							class="fpill"
+							class:active={devKindFilter === 'demolition'}
+							onclick={() => (devKindFilter = 'demolition')}
+						>
+							Demolitions ({devData?.counts.demolition ?? 0})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={devKindFilter === 'air_rights'}
+							class="fpill"
+							class:active={devKindFilter === 'air_rights'}
+							onclick={() => (devKindFilter = 'air_rights')}
+						>
+							Air Rights ({devData?.counts.air_rights ?? 0})
+						</button>
+					</div>
+					<div class="sub-filters">
+						<div class="pill-group">
+							{#each BOROUGHS as b (b)}
+								<button
+									type="button"
+									class="fpill sm"
+									class:active={boroFilter === b}
+									onclick={() => (boroFilter = b)}
+								>
+									{b}
+								</button>
+							{/each}
+						</div>
+						<input
+							type="search"
+							class="filter-input"
+							placeholder="Filter by address, project, or applicant…"
+							bind:value={search}
+						/>
+					</div>
+				</div>
+
+				{#if devLoading}
+					<div class="tape-empty">Loading NYC Planning ULURP, DOB NOW new builds, conversions &amp; air rights…</div>
+				{:else if devError}
+					<div class="tape-empty">{devError}</div>
+				{:else if filteredDevItems.length === 0}
+					<div class="tape-empty">No development filings match these filters.</div>
+				{:else}
+					<div class="tape-list">
+						{#each filteredDevItems.slice(0, showCount) as it (it.id)}
+							<div class="tape-row">
+								<div class="tr-left">
+									<span class="badge kind-{it.kind === 'ulurp' ? 'redev' : it.kind === 'conversion' ? 'reopened' : it.kind === 'demolition' ? 'closed' : 'opening'}">{it.kindLabel}</span>
+									<span class="tr-date">{it.date}</span>
+								</div>
+								<div class="tr-main">
+									<div class="tr-top">
+										{#if it.buildingHref}
+											<a
+												href={it.buildingHref}
+												class="tr-addr"
+												onmouseenter={() => it.bbl && warmBuilding(it.bbl)}
+											>
+												{it.title}
+											</a>
+										{:else if it.externalUrl}
+											<a href={it.externalUrl} target="_blank" rel="noopener noreferrer" class="tr-addr">
+												{it.title} ↗
+											</a>
+										{:else}
+											<strong class="tr-addr">{it.title}</strong>
+										{/if}
+										<span class="tr-boro">{it.borough}</span>
+									</div>
+									<div class="tr-meta">
+										<span>{it.subtitle}</span>
+										{#if it.applicantOrOwner}
+											<span>· {it.applicantOrOwner}</span>
+										{/if}
+										{#if it.externalUrl && it.buildingHref}
+											<span>· <a href={it.externalUrl} target="_blank" rel="noopener noreferrer" class="tr-link">ZAP Filing ↗</a></span>
+										{/if}
+									</div>
+								</div>
+								<div class="tr-amt">
+									{#if it.metricBadge}
+										<span class="tr-tag">{it.metricBadge}</span>
+									{/if}
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</section>
+		{:else if viewMode === 'leases'}
 			<div class="pulse-grid">
 				<section class="feed-card surface">
 					<div class="filters">
@@ -2551,16 +2980,140 @@
 		grid-template-columns: 98px minmax(0, 1fr) auto;
 	}
 
+	.sub-filters {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+		margin-top: 8px;
+	}
+
+	.sub-filters .filter-input {
+		min-width: 260px;
+		padding: 6px 11px;
+		border-radius: 8px;
+		border: 1px solid rgba(23, 23, 23, 0.16);
+		font-size: 13px;
+		background: #fff;
+	}
+
+	.tape-empty {
+		padding: 36px 20px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--ink-muted, #6b6860);
+	}
+
+	.tape-list {
+		display: flex;
+		flex-direction: column;
+	}
+
+	.tape-row {
+		display: grid;
+		grid-template-columns: 155px minmax(0, 1fr) auto;
+		gap: 14px;
+		align-items: center;
+		padding: 12px 16px;
+		border-top: 1px solid var(--rule, rgba(23, 23, 23, 0.08));
+	}
+
+	.tape-row:first-child {
+		border-top: none;
+	}
+
+	.tr-left {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 4px;
+	}
+
+	.tr-date {
+		font-size: 11.5px;
+		color: var(--ink-muted, #6b6860);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.tr-main {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		min-width: 0;
+	}
+
+	.tr-top {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
+	.tr-addr {
+		font-size: 14.5px;
+		font-weight: 650;
+		color: var(--ink, #171717);
+		text-decoration: none;
+	}
+
+	.tr-addr:hover {
+		color: #1d4ed8;
+		text-decoration: underline;
+	}
+
+	.tr-tag {
+		font-size: 11px;
+		font-weight: 600;
+		padding: 2px 8px;
+		border-radius: 999px;
+		background: var(--quiet, #f2f0ea);
+		color: var(--ink, #2d2b27);
+		white-space: nowrap;
+	}
+
+	.tr-boro {
+		font-size: 12px;
+		color: var(--ink-muted, #6b6860);
+	}
+
+	.tr-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		font-size: 12.5px;
+		color: var(--ink-muted, #5c5952);
+		line-height: 1.4;
+	}
+
+	.tr-link {
+		color: #1d4ed8;
+		text-decoration: none;
+		font-weight: 550;
+	}
+
+	.tr-link:hover {
+		text-decoration: underline;
+	}
+
+	.tr-amt strong {
+		font-size: 15px;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
+	}
+
 	@media (max-width: 900px) {
 		.dining-kpi-strip {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 		}
 		.site-row.dining-row,
-		.site-row.lease-row {
+		.site-row.lease-row,
+		.tape-row {
 			grid-template-columns: 1fr;
 			gap: 8px;
 		}
-		.sr-left-col {
+		.sr-left-col,
+		.tr-left {
 			flex-direction: row;
 			align-items: center;
 			gap: 8px;

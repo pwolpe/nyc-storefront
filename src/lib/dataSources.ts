@@ -68,8 +68,13 @@ export type SourceId =
 	| 'dob_sheds'
 	| 'hpd_violations'
 	| 'hpd_litigation'
+	| 'hpd_affordable'
+	| 'hpd_aep'
 	| 'dob_complaints'
 	| 'hpd_bedbugs'
+	| 'sec_cmbs'
+	| 'dcp_zap'
+	| 'dcp_pops'
 	| 'google_street_view'
 	| 'mapillary'
 	| 'kartaview'
@@ -685,6 +690,66 @@ export const DATA_SOURCES: Record<SourceId, DataSourceDef> = {
 		trustTier: 'official_record',
 		portal: 'nyc',
 		datasetId: 'wz6d-d3jb'
+	},
+	hpd_affordable: {
+		id: 'hpd_affordable',
+		name: 'HPD Affordable Housing Production by Building',
+		shortName: 'NYC HPD',
+		agency: 'NYC Housing Preservation & Development',
+		cadence: 'Quarterly updates',
+		trustTier: 'official_record',
+		portal: 'nyc',
+		datasetId: 'hg8x-zxpr',
+		aboutGroup: 'ownership',
+		aboutLabel: 'HPD Affordable Housing Production by Building'
+	},
+	hpd_aep: {
+		id: 'hpd_aep',
+		name: 'HPD Alternative Enforcement Program (AEP)',
+		shortName: 'NYC HPD AEP',
+		agency: 'NYC Housing Preservation & Development',
+		cadence: 'Annual designation & status updates',
+		trustTier: 'official_record',
+		portal: 'nyc',
+		datasetId: 'hcir-3275',
+		aboutGroup: 'ownership',
+		aboutLabel: 'HPD Alternative Enforcement Program (AEP)'
+	},
+	sec_cmbs: {
+		id: 'sec_cmbs',
+		name: 'SEC EDGAR ABS-EE Commercial Mortgage (CMBS) Filings',
+		shortName: 'SEC EDGAR CMBS',
+		agency: 'U.S. Securities and Exchange Commission',
+		cadence: 'Monthly servicer tapes (EX-102)',
+		trustTier: 'official_record',
+		url: 'https://www.sec.gov/edgar/search/#/forms=ABS-EE',
+		caveat: 'Loan-level occupancy, NOI, DSCR, maturity, special servicing, and top commercial tenant leases for CMBS-securitized properties.',
+		aboutGroup: 'ownership',
+		aboutLabel: 'SEC EDGAR ABS-EE CMBS Debt, Occupancy, DSCR & Top Commercial Tenants'
+	},
+	dcp_zap: {
+		id: 'dcp_zap',
+		name: 'NYC Planning Zoning Application Portal (ZAP / ULURP)',
+		shortName: 'NYC DCP ZAP',
+		agency: 'NYC Dept. of City Planning',
+		cadence: 'Daily updates',
+		trustTier: 'official_record',
+		portal: 'nyc',
+		datasetId: 'hgx4-8ukb',
+		aboutGroup: 'blocks',
+		aboutLabel: 'NYC Planning ZAP / ULURP Rezonings & Land Use Actions'
+	},
+	dcp_pops: {
+		id: 'dcp_pops',
+		name: 'NYC Privately Owned Public Spaces (POPS)',
+		shortName: 'NYC DCP POPS',
+		agency: 'NYC Dept. of City Planning',
+		cadence: 'Periodic updates',
+		trustTier: 'official_record',
+		portal: 'nyc',
+		datasetId: 'rvih-nhyn',
+		aboutGroup: 'blocks',
+		aboutLabel: 'NYC Privately Owned Public Spaces (POPS)'
 	},
 
 	// ── Street & Archival Imagery ────────────────────────────────────────

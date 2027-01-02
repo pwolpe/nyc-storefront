@@ -2041,3 +2041,302 @@ export interface ResidentialProfile {
 	lpcArchitecture?: BuildingLpcArchitecture | null;
 	managingAgent?: ResidentialManagingAgent | null;
 }
+
+// ── All-NYC Real Estate Graph: Lenders, Deal Tape, Development, CMBS & Building Intel ──
+
+export type RealEstateAssetClass =
+	| 'office'
+	| 'multifamily'
+	| 'condo_coop'
+	| 'retail'
+	| 'mixed_use'
+	| 'hotel'
+	| 'industrial_auto'
+	| 'development_land'
+	| 'other';
+
+export interface LenderSearchHit {
+	name: string;
+	slug: string;
+	href: string;
+	category: string;
+	score: number;
+}
+
+export interface LenderDealItem {
+	documentId: string;
+	date: string;
+	docType: string;
+	label: string;
+	amount: number | null;
+	bbl: string;
+	address: string;
+	borough: string;
+	assetClass: RealEstateAssetClass;
+	assetClassLabel: string;
+	bldgArea: number | null;
+	residentialUnits: number | null;
+	borrower: string | null;
+	borrowerHref: string | null;
+	buildingHref: string;
+	lat: number | null;
+	lng: number | null;
+	collapsedDocCount: number;
+	isRefinance: boolean;
+}
+
+export interface LenderBorrowerSummary {
+	name: string;
+	dealCount: number;
+	totalAmount: number;
+	latestDate: string;
+	sampleBbl: string;
+	href: string;
+}
+
+export interface LenderPortfolioResponse {
+	slug: string;
+	name: string;
+	matchedPatterns: string[];
+	summaryLine: string;
+	totalDeals: number;
+	totalVolume: number;
+	uniqueBuildings: number;
+	medianLoan: number | null;
+	latestFilingDate: string | null;
+	boroughCounts: Record<string, number>;
+	assetClassCounts: Array<{ assetClass: RealEstateAssetClass; label: string; count: number; volume: number }>;
+	topBorrowers: LenderBorrowerSummary[];
+	deals: LenderDealItem[];
+	mapPoints: Array<{
+		bbl: string;
+		address: string;
+		borough: string;
+		lat: number;
+		lng: number;
+		vacant: number;
+		total: number;
+		bldgArea: number | null;
+		residentialUnits: number | null;
+		href: string;
+		isCurrent?: boolean;
+	}>;
+}
+
+export type DealTapeKind = 'sale' | 'financing' | 'foreclosure' | 'air_rights';
+
+export interface DealTapeItem {
+	documentId: string;
+	date: string;
+	kind: DealTapeKind;
+	docType: string;
+	label: string;
+	amount: number | null;
+	pricePerSqft: number | null;
+	bbl: string;
+	address: string;
+	borough: string;
+	assetClass: RealEstateAssetClass;
+	assetClassLabel: string;
+	bldgArea: number | null;
+	residentialUnits: number | null;
+	party1: string | null;
+	party2: string | null;
+	normalizedLender: string | null;
+	lenderSlug: string | null;
+	buildingHref: string;
+	landlordHref: string;
+	collapsedDocCount: number;
+}
+
+export interface DealTapeResponse {
+	generatedAt: string;
+	windowDays: number;
+	totalDeals: number;
+	totalVolume: number;
+	counts: {
+		sale: number;
+		financing: number;
+		foreclosure: number;
+		air_rights: number;
+	};
+	deals: DealTapeItem[];
+}
+
+export interface CmbsTenantLease {
+	name: string;
+	sqft: number | null;
+	leaseExpiration: string | null;
+}
+
+export interface CmbsLoanIntel {
+	trustName: string;
+	cik: string;
+	accessionNumber: string;
+	filingDate: string;
+	secUrl: string;
+	propertyName: string;
+	propertyAddress: string;
+	propertyTypeCode: string | null;
+	netRentableSqft: number | null;
+	originators: string | null;
+	primaryServicer: string | null;
+	originalLoanAmount: number | null;
+	currentBalance: number | null;
+	interestRatePct: number | null;
+	maturityDate: string | null;
+	isInterestOnly: boolean;
+	valuationAtSecuritization: number | null;
+	mostRecentValuation: number | null;
+	occupancyAtSecuritizationPct: number | null;
+	mostRecentOccupancyPct: number | null;
+	noiAtSecuritization: number | null;
+	mostRecentNoi: number | null;
+	mostRecentRevenue: number | null;
+	mostRecentOpex: number | null;
+	financialsPeriodEnd: string | null;
+	dscrAtSecuritization: number | null;
+	mostRecentDscr: number | null;
+	specialServicerTransferDate: string | null;
+	masterServicerReturnDate: string | null;
+	inSpecialServicing: boolean;
+	paymentStatusCode: string | null;
+	isWatchlistOrDistressed: boolean;
+	topTenants: CmbsTenantLease[];
+}
+
+export interface ZapZoningAction {
+	projectId: string;
+	projectName: string;
+	projectBrief: string | null;
+	projectStatus: string;
+	publicStatus: string | null;
+	ulurpNon: string | null;
+	actions: string | null;
+	primaryApplicant: string | null;
+	certifiedDate: string | null;
+	zapUrl: string;
+}
+
+export interface PopsSpaceInfo {
+	popsNumber: string;
+	publicSpaceType: string;
+	sizeRequired: string | null;
+	hoursRequired: string | null;
+	amenitiesRequired: string | null;
+	yearCompleted: string | null;
+	developer: string | null;
+	architect: string | null;
+}
+
+export interface AffordableHousingInfo {
+	projectName: string;
+	constructionType: string | null;
+	startDate: string | null;
+	totalUnits: number;
+	affordableUnits: number;
+	extremelyLowUnits: number;
+	veryLowUnits: number;
+	lowIncomeUnits: number;
+	moderateIncomeUnits: number;
+	middleIncomeUnits: number;
+	extendedAffordability: boolean;
+}
+
+export interface HpdAepStatus {
+	status: string;
+	startDate: string | null;
+	round: string | null;
+	bcViolationsAtStart: number | null;
+	isActive: boolean;
+}
+
+export interface AirRightsTransferItem {
+	documentId: string;
+	date: string;
+	docType: string;
+	label: string;
+	amount: number | null;
+	counterparty: string | null;
+}
+
+export interface CommercialFitoutFiling {
+	jobFilingNumber: string;
+	filingDate: string;
+	jobType: string;
+	filingStatus: string;
+	workOnFloor: string | null;
+	estimatedCost: number | null;
+	proposedStories: number | null;
+	proposedDwellingUnits: number | null;
+	ownerBusiness: string | null;
+	applicantName: string | null;
+	isConversionCandidate: boolean;
+	isNewBuildingOrDemo: boolean;
+}
+
+export interface AdjacentAssemblageLot {
+	bbl: string;
+	lotNumber: number;
+	address: string;
+	ownerName: string;
+	lotAreaSqft: number | null;
+	bldgAreaSqft: number | null;
+	unusedFarSqft: number;
+	matchReason: 'same_owner' | 'same_principal';
+	href: string;
+}
+
+export interface AdjacentAssemblageSummary {
+	adjacentLots: AdjacentAssemblageLot[];
+	combinedLotAreaSqft: number;
+	combinedExistingSqft: number;
+	combinedUnusedAirRightsSqft: number;
+	summaryLine: string;
+}
+
+export interface BuildingRealEstateIntel {
+	bbl: string;
+	assetClass: RealEstateAssetClass;
+	assetClassLabel: string;
+	zapActions: ZapZoningAction[];
+	pops: PopsSpaceInfo | null;
+	affordableHousing: AffordableHousingInfo | null;
+	hpdAep: HpdAepStatus | null;
+	airRightsTransfers: AirRightsTransferItem[];
+	majorFilings: CommercialFitoutFiling[];
+	assemblage: AdjacentAssemblageSummary | null;
+	cmbs: CmbsLoanIntel | null;
+	aiSynthesis?: string | null;
+}
+
+export type DevelopmentRadarKind = 'ulurp' | 'new_building' | 'demolition' | 'conversion' | 'air_rights';
+
+export interface DevelopmentRadarItem {
+	id: string;
+	kind: DevelopmentRadarKind;
+	kindLabel: string;
+	date: string;
+	title: string;
+	subtitle: string;
+	bbl: string | null;
+	address: string;
+	borough: string;
+	buildingHref: string | null;
+	externalUrl: string | null;
+	metricBadge: string | null;
+	applicantOrOwner: string | null;
+}
+
+export interface DevelopmentRadarResponse {
+	generatedAt: string;
+	counts: {
+		ulurp: number;
+		new_building: number;
+		demolition: number;
+		conversion: number;
+		air_rights: number;
+	};
+	items: DevelopmentRadarItem[];
+}
+

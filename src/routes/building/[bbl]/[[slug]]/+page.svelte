@@ -98,8 +98,12 @@
 		computeNearbyPortfolioBuildings,
 		formatPortfolioEntityHeadline,
 		formatPortfolioFinancingPosture,
-		formatShortMiles
+		formatShortMiles,
+		normalizeLenderName
 	} from '$lib/landlordPortfolio';
+	import { classifyBuildingArchetype } from '$lib/buildingIntel';
+	import { lenderToSlug } from '$lib/realEstateGraph';
+	import type { BuildingRealEstateIntel } from '$lib/types';
 	import { blockHref, buildingHref, clusterHref } from '$lib/urls';
 	import { liveSignals } from '$lib/liveSignals.svelte';
 	import {
@@ -127,6 +131,7 @@
 	} from '$lib/tenantStatus';
 	import TopBar from '$lib/components/TopBar.svelte';
 	import BuildingHeroVisual from '$lib/components/BuildingHeroVisual.svelte';
+	import BuildingRealEstateIntelCard from '$lib/components/BuildingRealEstateIntelCard.svelte';
 	import ResidentialStackingPlan from '$lib/components/ResidentialStackingPlan.svelte';
 	import NycGradePlacard from '$lib/components/NycGradePlacard.svelte';
 	import LeaseMarketXray from '$lib/components/LeaseMarketXray.svelte';
@@ -1031,6 +1036,72 @@
 
 	const hasInterestingXray = $derived(Boolean(xray && xray.totalBuildings >= 2));
 	const xrayFinancingPosture = $derived(formatPortfolioFinancingPosture(xrayAcris));
+
+	// 🏛️ All-NYC Real Estate Intelligence (SEC EDGAR CMBS, ZAP/ULURP, POPS, Air Rights, Assemblage, Affordable, AEP, Major Fit-Outs)
+	const buildingIntelClientCache = new Map<string, BuildingRealEstateIntel>();
+	let buildingIntel = $state<BuildingRealEstateIntel | null>(null);
+
+	$effect(() => {
+		const targetBbl = dossierBbl;
+		if (!targetBbl) {
+			buildingIntel = null;
+			return;
+		}
+		const d = untrack(() => dossier);
+		if (!d || d.bbl !== targetBbl) return;
+
+		const portfolioBbls = xray?.bbl === targetBbl
+			? [
+					...(xray.buildings ?? []).map((b) => b.bbl),
+					...(xray.otherBuildings ?? []).map((b) => b.bbl)
+				]
+					.filter((x) => /^[1-5]\d{9}$/.test(x) && x !== targetBbl)
+					.slice(0, 12)
+			: [];
+		const cacheKey = `${targetBbl}:${portfolioBbls.slice(0, 6).sort().join(',')}`;
+		const cached = buildingIntelClientCache.get(cacheKey) ?? buildingIntelClientCache.get(`${targetBbl}:`);
+		if (cached && (portfolioBbls.length === 0 || buildingIntelClientCache.has(cacheKey))) {
+			buildingIntel = cached;
+			return;
+		}
+
+		const controller = new AbortController();
+		const params = new URLSearchParams({
+			bbl: targetBbl,
+			address: d.address || '',
+			bldgClass: d.bldgClass || '',
+			bldgArea: String(d.bldgAreaSqft || 0)
+		});
+		if (portfolioBbls.length > 0) {
+			params.set('portfolioBbls', portfolioBbls.join(','));
+		}
+
+		fetch(`/api/building-intel?${params.toString()}`, { signal: controller.signal })
+			.then((r) => (r.ok ? r.json() : null))
+			.then((res: BuildingRealEstateIntel | null) => {
+				if (!controller.signal.aborted && res?.bbl === targetBbl) {
+					buildingIntelClientCache.set(cacheKey, res);
+					buildingIntel = res;
+				}
+			})
+			.catch(() => {});
+
+		return () => controller.abort();
+	});
+
+	const buildingArchetype = $derived(
+		dossier
+			? classifyBuildingArchetype({
+					bldgClass: dossier.bldgClass,
+					residentialUnits: dossier.unitsRes,
+					commercialUnits: Math.max(0, (dossier.unitsTotal ?? 0) - (dossier.unitsRes ?? 0)),
+					officeArea: null,
+					retailArea: dossier.retailAreaSqft ?? null,
+					bldgArea: dossier.bldgAreaSqft ?? null,
+					storefrontCount: dossier.dofHistory?.[0]?.total ?? 0
+				})
+			: null
+	);
 
 	function summarizeRecords(rows: Array<{ label: string; open: boolean; amount?: number }>, cap: number) {
 		const byLabel = new Map<string, number>();
@@ -3412,7 +3483,9 @@
 					salesCount: residentialProfile.stats.salesCount,
 					latestSaleYear: residentialProfile.sales?.[0]?.date?.slice(0, 4) ?? null,
 					rentStabUnits: residentialProfile.rentStabilization?.latestUnits ?? null,
-					rentStabYear: residentialProfile.rentStabilization?.latestYear ?? null
+					rentStabYear: residentialProfile.rentStabilization?.latestYear ?? null,
+					rentStabEarliestUnits: residentialProfile.rentStabilization?.earliestUnits ?? null,
+					rentStabEarliestYear: residentialProfile.rentStabilization?.earliestYear ?? null
 				})
 			: null
 	);
@@ -5532,6 +5605,10 @@
 						{/if}
 					{:else if currentStatus}
 						<span class="status-pill tone-{currentStatus.tone}" use:cite={{ source: 'dof_storefronts', asOf: `${latestDofYear} filing` }}>{currentStatus.label}</span>
+					{:else if buildingArchetype && buildingArchetype.isNonRetailDominant}
+						<span class="status-pill tone-context" use:cite={{ source: 'mappluto', field: `bldgclass: ${dossier.bldgClass || ''}` }}>
+							{buildingArchetype.label}{#if dossier.bldgAreaSqft && dossier.bldgAreaSqft >= 50000}{' · '}{numFmt(dossier.bldgAreaSqft)} sq ft{/if}
+						</span>
 					{/if}
 					{#if activeListing && (!liveReconciliation || liveReconciliation.status === 'closed' || liveReconciliation.status === 'vacant')}
 						{#if activeListing.status === 'for_lease'}
@@ -6234,6 +6311,11 @@
 								{@render xrayDrawerBlock()}
 							{/if}
 						</div>
+					{/if}
+
+					<!-- 3a-iii. Adaptive All-NYC Real Estate Intelligence (CMBS, Assemblage, ZAP/ULURP, Air Rights, Fit-Outs, POPS, Affordable, AEP) -->
+					{#if !isTenantScopedView && !isSpaceScopedView && buildingIntel}
+						<BuildingRealEstateIntelCard intel={buildingIntel} />
 					{/if}
 
 					<!-- 3b. Promote Commercial Leases first when actively For Lease / Vacant -->
@@ -7205,7 +7287,15 @@
 															No price listed
 														</span>
 													{/if}
-													{#if doc.partySummary}
+													{#if doc.kind === 'mortgage' && doc.party2 && normalizeLenderName(doc.party2)}
+														{@const normLender = normalizeLenderName(doc.party2)!}
+														<span
+															class="er-desc acris-party"
+															use:cite={{ source: 'acris', field: 'ACRIS Real Property Parties (636b-3b5g)', asOf: doc.date || undefined }}
+														>
+															Lender: <a href="/lender/{lenderToSlug(normLender)}" class="acris-link">{normLender} →</a>
+														</span>
+													{:else if doc.partySummary}
 														<span
 															class="er-desc acris-party"
 															use:cite={{ source: 'acris', field: 'ACRIS Real Property Parties (636b-3b5g)', asOf: doc.date || undefined }}

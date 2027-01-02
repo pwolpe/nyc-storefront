@@ -224,6 +224,63 @@
     "clickLenderChip": "Citibank"
   },
   {
+    "id": "245-park-ave-office",
+    "label": "245 Park Ave — Midtown Office Tower with adaptive Office pill, SEC EDGAR ABS-EE CMBS debt/occupancy/DSCR/top tenants & NYC POPS",
+    "path": "/building/1013010001/245-park-avenue",
+    "waitForSelector": ".re-intel .cmbs-block",
+    "mustIncludeText": [
+      "245 Park",
+      "SEC EDGAR CMBS",
+      "Occupancy",
+      "DSCR",
+      "Societe Generale",
+      "Top Commercial Tenants"
+    ],
+    "mustNotIncludeText": ["standing proudly", "boasts", "vibrant"]
+  },
+  {
+    "id": "lender-citibank",
+    "label": "/lender/citibank — Lender Intelligence page with KPI volume, MapLibre portfolio map, top borrowers linking to /landlord, and CEMA-deduplicated financing ledger",
+    "path": "/lender/citibank",
+    "isStaticPage": true,
+    "waitForSelector": ".deal-list .deal-row",
+    "mustIncludeText": [
+      "Citibank",
+      "Tracked loan volume",
+      "Recent financings",
+      "Financed Properties Map",
+      "Top Active Borrowers",
+      "Recorded NYC Financings"
+    ],
+    "mustNotIncludeText": ["standing proudly", "vibrant"]
+  },
+  {
+    "id": "pulse-deals",
+    "label": "/pulse?view=deals — Live citywide NYC Real Estate Deal Tape (ACRIS sales, refinancings, foreclosures & air rights)",
+    "path": "/pulse?view=deals",
+    "isStaticPage": true,
+    "waitForSelector": ".tape-list .tape-row",
+    "mustIncludeText": [
+      "Latest NYC property sales, refinancings",
+      "Tracked Volume",
+      "Sales ($2M+)",
+      "Financings / Refis"
+    ]
+  },
+  {
+    "id": "pulse-development",
+    "label": "/pulse?view=development — NYC Development Radar (DCP ZAP/ULURP, DOB New Buildings, Conversions, Demolitions & Air Rights)",
+    "path": "/pulse?view=development",
+    "isStaticPage": true,
+    "waitForSelector": ".tape-list .tape-row",
+    "mustIncludeText": [
+      "Rezonings, new towers, conversions & air rights",
+      "Active ULURP",
+      "New Buildings",
+      "Conversions"
+    ]
+  },
+  {
     "id": "about",
     "label": "/about — Public data source sync & page integrity",
     "path": "/about",
@@ -234,7 +291,10 @@
       "NYC Dining Reviews & Reservations",
       "NYC Cultural Venues & Live Schedules",
       "NYC Openings, Closings & Retail Lease Press",
-      "CEMA-deduplicated refinancings"
+      "CEMA-deduplicated refinancings",
+      "SEC EDGAR ABS-EE CMBS",
+      "ZAP / ULURP",
+      "Privately Owned Public Spaces"
     ]
   }
 ]
